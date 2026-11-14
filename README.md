@@ -4,6 +4,7 @@ Plugins for Claude Code that keep long sessions on track.
 
 | Plugin                           | What it does                                                                                       |
 | -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [haskell](haskell/README.md)     | Gives Claude Haskell navigation, and a ghcid tool that reports the latest errors when asked.       |
 | [rootcause](rootcause/README.md) | Finds the root causes of a defect before the session fixes it, and shows them as a live graph.     |
 | [runway](runway/README.md)       | Switches subscriptions before a usage limit stops the work, and resumes a session a limit stopped. |
 | [threads](threads/README.md)     | Keeps a session's lines of thought as threads, with their questions, in a pane beside the chat.    |
@@ -20,6 +21,7 @@ they use its plugin hooks modules, which change between releases.
 
 ```
 claude plugin marketplace add jmcarthur/claude-plugins
+claude plugin install haskell@jmcarthur
 claude plugin install rootcause@jmcarthur
 claude plugin install runway@jmcarthur
 claude plugin install threads@jmcarthur

@@ -3,8 +3,13 @@
   "owner": {
     "name": "jmcarthur"
   },
-  "description": "Plugins for Claude Code: rootcause, runway, threads and tidy.",
+  "description": "Plugins for Claude Code: haskell, rootcause, runway, threads and tidy.",
   "plugins": [
+    {
+      "name": "haskell",
+      "source": "./haskell",
+      "description": "Haskell for Claude Code: navigation through haskell-language-server, and a ghcid tool that returns the latest errors and warnings when Claude asks."
+    },
     {
       "name": "rootcause",
       "source": "./rootcause",

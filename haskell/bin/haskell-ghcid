@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Runs ghcid in the background for a Haskell project, and reports its latest errors and warnings.
+
+  haskell-ghcid start [PATH]   make sure the project's ghcid runs, and return at once
+  haskell-ghcid check [PATH]   the latest errors and warnings, waiting for a reload in progress
+  haskell-ghcid stop [PATH]    stop the project's ghcid
+  haskell-ghcid repl           run GHCi on the cabal project in the current folder, as ghcid does
+
+PATH is a file or folder in the project (default: the current folder). The project root is the
+nearest folder upward with a cabal.project or stack.yaml file, else the nearest with a *.cabal or
+.ghcid file.
+
+One supervisor per project root runs `ghcid --server --server-socket SOCKET`, which reloads as files
+change. In a cabal project with no .ghcid file, ghcid's command is `haskell-ghcid repl`, which runs
+`cabal repl --enable-multi-repl` on every local component that GHCi can load together. It stops ghcid a few minutes after no Claude Code process that used the project still runs.
+check sends {"type":"diagnostics"} on the socket, which a ghcid with the diagnostics request answers
+once no reload is running or pending.
+
+Environment: GHCID, the ghcid to run (default: ghcid on the PATH); HASKELL_PLUGIN_DIR, where the
+servers keep their files (default ~/.claude/haskell); HASKELL_GHCID_IDLE, the seconds ghcid stays up
+with no Claude Code process left (default 300).
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(os.path.realpath(__file__)).parent.parent / 'lib'))
+from haskell_project import find_root
+
+FORK_URL = 'https://github.com/jmcarthur/ghcid'
+INSTALL = f'git clone {FORK_URL}, then cabal install --overwrite-policy=always in the clone, or set GHCID to its ghcid'
+# Folders whose contents ghcid need not watch: build output, tools' state, and hidden folders.
+SKIP_DIRS = {'dist', 'dist-newstyle', 'node_modules'}
+HASKELL = ('.hs', '.lhs', '.hs-boot')
+CHECK_TIMEOUT = 280.0
+IDLE = 300.0
+POLL = 5.0
+MAX_CHARS = 8000
+LOG_TAIL = 40
+# cabal-install's --enable-multi-repl, and GHC's several home units in one GHCi.
+MULTI_REPL_CABAL = (3, 12)
+MULTI_REPL_GHC = (9, 4)
+CABAL_PROJECT_FILES = ('cabal.project', 'cabal.project.local', 'cabal.project.freeze')
+OVERRIDE = "To choose what ghcid loads, write a .ghcid file in the project root (see the haskell plugin's README)."
+
+
+class Failure(Exception):
+    """A check that could not get diagnostics, with what to tell the caller."""
+
+
+def state_root():
+    return pathlib.Path(os.environ.get('HASKELL_PLUGIN_DIR') or pathlib.Path.home() / '.claude' / 'haskell')
+
+
+class Server:
+    """The files of one project root's server: SERVERS/<hash of the root>/."""
+
+    def __init__(self, root, base=None):
+        self.root = pathlib.Path(root)
+        key = hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
+        self.dir = (base or state_root()) / 'servers' / key
+        self.socket = self.dir / 'ghcid.sock'
+        self.log = self.dir / 'ghcid.log'
+        self.lock = self.dir / 'supervisor.lock'
+        self.clients = self.dir / 'clients.json'
+        self.pid = self.dir / 'supervisor.pid'
+        self.ended = self.dir / 'ended.json'
+
+    def make(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / 'root').write_text(str(self.root) + '\n')
+
+    def is_running(self):
+        """Whether a supervisor holds the lock."""
+        try:
+            fd = os.open(self.lock, os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+
+    def register(self, process):
+        """Adds a Claude Code process (pid, start time) to the processes that keep the server up."""
+        if process is None:
+            return
+        with self._locked_clients() as clients:
+            entry = {'pid': process[0], 'start': process[1]}
+            if entry not in clients:
+                clients.append(entry)
+
+    def live_clients(self):
+        with self._locked_clients() as clients:
+            clients[:] = [c for c in clients if is_alive(c['pid'], c['start'])]
+            return list(clients)
+
+    def _locked_clients(self):
+        server = self
+
+        class Held:
+            def __enter__(self):
+                server.make()
+                self.fd = os.open(server.dir / 'clients.lock', os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+                try:
+                    self.clients = json.loads(server.clients.read_text())
+                except (OSError, ValueError):
+                    self.clients = []
+                return self.clients
+
+            def __exit__(self, *exc):
+                tmp = server.clients.with_suffix('.tmp')
+                tmp.write_text(json.dumps(self.clients))
+                os.replace(tmp, server.clients)
+                os.close(self.fd)
+
+        return Held()
+
+    def log_tail(self, lines=LOG_TAIL):
+        try:
+            text = self.log.read_text(errors='replace')
+        except OSError:
+            return ''
+        return '\n'.join(strip_ansi(text).rstrip().splitlines()[-lines:])
+
+
+def strip_ansi(text):
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == '\x1b' and i + 1 < len(text) and text[i + 1] == '[':
+            j = i + 2
+            while j < len(text) and not ('@' <= text[j] <= '~'):
+                j += 1
+            i = j + 1
+        else:
+            out.append(text[i])
+            i += 1
+    return ''.join(out)
+
+
+# Processes: the Claude Code process that runs this command, and whether one still runs.
+
+def process_of(pid):
+    """The command name, parent pid and start time of a running process, or None."""
+    try:
+        stat = pathlib.Path(f'/proc/{pid}/stat').read_text()
+    except OSError:
+        return None if pathlib.Path('/proc/self/stat').exists() else ps_of(pid)
+    head, _, rest = stat.rpartition(')')
+    fields = rest.split()
+    return None if fields[0] in ('Z', 'X') else (head.partition('(')[2], int(fields[1]), fields[19])
+
+
+def ps_of(pid):
+    try:
+        out = subprocess.run(['ps', '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm=', '-p', str(pid)],
+                             capture_output=True, text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (os.path.basename(' '.join(out[6:])), int(out[0]), ' '.join(out[1:6])) if len(out) >= 7 else None
+
+
+def is_alive(pid, start):
+    # The start time tells a live process from a later one that reuses its pid.
+    found = process_of(pid)
+    return found is not None and found[2] == start
+
+
+def claude_process():
+    """The pid and start time of the Claude Code process this command runs under, or None."""
+    pid = os.getppid()
+    for _ in range(32):
+        found = process_of(pid)
+        if found is None:
+            break
+        # A release of Claude Code runs as .../claude/versions/<version>, so its command name is the
+        # version: the executable's path tells it.
+        try:
+            name = os.readlink(f'/proc/{pid}/exe')
+        except OSError:
+            name = found[0]
+        if 'claude' in name.lower():
+            return pid, found[2]
+        if found[1] <= 1:
+            break
+        pid = found[1]
+    env = os.environ.get('CLAUDE_PID', '')
+    found = process_of(int(env)) if env.isdigit() else None
+    return (int(env), found[2]) if found else None
+
+
+# The supervisor.
+
+def source_dirs(root):
+    """The folders under ROOT that hold Haskell sources, for ghcid to watch: a change to a module that
+    is not loaded, because a module it imports failed, then still starts a reload."""
+    found = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        # Build output, and the folders tools keep their state in, whose names start with . or _.
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and d[0] not in '._']
+        if any(f.endswith(HASKELL) for f in filenames):
+            rel = os.path.relpath(dirpath, root)
+            top = rel.split(os.sep)[0]
+            found.add(top)
+    # A source at the root itself would make ghcid watch the whole tree; ghcid watches the loaded
+    # modules there anyway.
+    found.discard('.')
+    return sorted(found)
+
+
+def is_stack(root):
+    """Whether ghcid would run stack here: a stack.yaml with a .stack-work beside it, in ROOT or its
+    parent."""
+    return any((d / 'stack.yaml').is_file() and (d / '.stack-work').is_dir() for d in (root, root.parent))
+
+
+def cabal_files(root):
+    """The files that shape ROOT's cabal project: its cabal.project files, and the .cabal files at the
+    root and one folder down."""
+    found = [root / n for n in CABAL_PROJECT_FILES if (root / n).is_file()]
+    found += sorted(root.glob('*.cabal'))
+    for d in sorted(root.iterdir()):
+        if d.is_dir() and d.name not in SKIP_DIRS and d.name[0] not in '._':
+            found += sorted(d.glob('*.cabal'))
+    return found
+
+
+def uses_own_command(root):
+    """Whether the plugin chooses ghcid's command: in a cabal project with no .ghcid file. ghcid reads
+    a .ghcid file itself, and runs stack ghci in a stack project."""
+    return (not (root / '.ghcid').exists() and not is_stack(root)
+            and any(n == 'cabal.project' or n.endswith('.cabal') for n in os.listdir(root)))
+
+
+def ghcid_command(server):
+    ghcid = os.environ.get('GHCID') or shutil.which('ghcid')
+    if not ghcid:
+        raise Failure(f'ghcid is not installed, or not on the PATH. Install the fork with the diagnostics request: {INSTALL}.')
+    own = []
+    if uses_own_command(server.root):
+        # ghcid restarts the command when one of these files changes, so the targets follow the project.
+        own = [f'--command={shlex.join([sys.executable, os.path.realpath(__file__), "repl"])}',
+               *(f'--restart={os.path.relpath(f, server.root)}' for f in cabal_files(server.root))]
+    return [ghcid, '--server', f'--server-socket={server.socket}', *own,
+            *(f'--reload={d}' for d in source_dirs(server.root))]
+
+
+# The GHCi command for a cabal project.
+
+def version(text):
+    """The numbers of a version such as 3.16.0.0 or ghc-9.14.1, as a tuple."""
+    return tuple(int(n) for n in re.findall(r'\d+', text.strip().rpartition('-')[2]))
+
+
+def cabal_plan(root):
+    """Cabal's plan for ROOT, from dist-newstyle/cache/plan.json, after a dry-run build when the plan is
+    older than one of the project's cabal files. Returns (plan, None), or (None, why not)."""
+    path = root / 'dist-newstyle' / 'cache' / 'plan.json'
+    try:
+        fresh = path.stat().st_mtime >= max(f.stat().st_mtime for f in cabal_files(root))
+    except (OSError, ValueError):
+        fresh = False
+    if not fresh:
+        run = subprocess.run(['cabal', 'build', '--dry-run', 'all'], cwd=root, stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True)
+        if run.returncode:
+            return None, f'cabal build --dry-run all failed:\n{(run.stdout + run.stderr).strip()}'
+    try:
+        return json.loads(path.read_text()), None
+    except (OSError, ValueError) as e:
+        return None, f'could not read {path}: {e}'
+
+
+def repl_targets(plan):
+    """The local components to load, and those left out, each as (target, the local executables it
+    needs). A component that needs a local executable built (a build-tool-depends on it) is left out:
+    cabal repl loads that executable rather than building it."""
+    local = [u for u in plan.get('install-plan') or []
+             if u.get('style') == 'local' and u.get('component-name') != 'setup']
+    names = {}
+    for u in local:
+        component = u.get('component-name')
+        pkg = u.get('pkg-name')
+        # A package that cabal builds as a whole, such as one with a custom Setup, has no component name.
+        names[u['id']] = (pkg if component is None else
+                          f'{pkg}:lib:{pkg}' if component == 'lib' else f'{pkg}:{component}')
+    loaded, left_out = [], []
+    for u in local:
+        needs = set(u.get('exe-depends') or [])
+        for c in (u.get('components') or {}).values():
+            needs |= set(c.get('exe-depends') or [])
+        needs = sorted(names[i] for i in needs if i in names)
+        (left_out if needs else loaded).append((names[u['id']], needs))
+    return sorted(loaded), sorted(left_out)
+
+
+def repl_command(root, cabal_version):
+    """The cabal repl command for ROOT, and notes on what it leaves out or why it loads only cabal's
+    default component."""
+    if cabal_version < MULTI_REPL_CABAL:
+        return ['cabal', 'repl'], [f'cabal {".".join(map(str, cabal_version))} has no --enable-multi-repl (it needs {".".join(map(str, MULTI_REPL_CABAL))}), so this loads only the default component.']
+    plan, why = cabal_plan(root)
+    if plan is None:
+        return ['cabal', 'repl'], [f'{why}\nSo this loads only the default component.']
+    ghc = version(plan.get('compiler-id') or '')
+    if ghc < MULTI_REPL_GHC:
+        return ['cabal', 'repl'], [f"{plan.get('compiler-id')} cannot load several components in one GHCi (it needs GHC {'.'.join(map(str, MULTI_REPL_GHC))}), so this loads only the default component."]
+    loaded, left_out = repl_targets(plan)
+    notes = [f'Left out {t}: it needs the local executable {", ".join(needs)} built, which cabal repl does not do.'
+             for t, needs in left_out]
+    if not loaded:
+        return ['cabal', 'repl'], notes
+    # No -fno-code: GHCi then puts each loaded module in scope as *Module. Under -fno-code it imports
+    # the first one instead, which fails when that is a module a component does not expose, and with
+    # it every later change to GHCi's scope, ghcid's own imports included.
+    return ['cabal', 'repl', '--enable-multi-repl', *(t for t, _ in loaded)], notes
+
+
+def repl(root, stderr):
+    """Runs GHCi on ROOT's cabal project in place of this process, for ghcid."""
+    cabal = shutil.which('cabal')
+    if not cabal:
+        print('haskell-ghcid: cabal is not on the PATH.', file=stderr)
+        return 1
+    found = subprocess.run([cabal, '--numeric-version'], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    command, notes = repl_command(root, version(found.stdout) if found.returncode == 0 else ())
+    for note in notes:
+        print(f'haskell-ghcid: {note}', file=stderr)
+    print(f'haskell-ghcid: running {shlex.join(command)}', file=stderr, flush=True)
+    os.execv(cabal, command)
+
+
+def supervise(server):
+    """Runs ghcid for the server's root until no Claude Code process that used it has run for IDLE
+    seconds, or until ghcid exits. Holds the lock while it runs."""
+    server.make()
+    fd = os.open(server.lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    server.pid.write_text(f'{os.getpid()}\n')
+    idle = float(os.environ.get('HASKELL_GHCID_IDLE') or IDLE)
+    try:
+        server.ended.unlink()
+    except OSError:
+        pass
+    try:
+        server.socket.unlink()
+    except OSError:
+        pass
+    stopping = []
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+    try:
+        command = ghcid_command(server)
+    except Failure as e:
+        server.ended.write_text(json.dumps({'error': str(e)}))
+        return 0
+    with open(server.log, 'wb') as log:
+        log.write(('$ ' + ' '.join(command) + '\n').encode())
+        log.flush()
+        child = subprocess.Popen(command, cwd=server.root, stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+    last_seen = last_poll = time.monotonic()
+    reason = None
+    while True:
+        try:
+            code = child.wait(timeout=0.25)
+            reason = 'exited'
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if stopping:
+            reason = 'stopped'
+            break
+        now = time.monotonic()
+        if now - last_poll < POLL:
+            continue
+        last_poll = now
+        if server.live_clients():
+            last_seen = now
+        elif now - last_seen > idle:
+            reason = 'idle'
+            break
+    if reason != 'exited':
+        child.terminate()
+        try:
+            code = child.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            code = child.wait()
+    server.ended.write_text(json.dumps({'code': code, 'reason': reason}))
+    try:
+        server.socket.unlink()
+    except OSError:
+        pass
+    return 0
+
+
+def start(server, process):
+    """Registers the Claude Code process, and starts the supervisor unless one runs."""
+    server.make()
+    server.register(process)
+    if server.is_running():
+        return
+    try:
+        server.ended.unlink()
+    except OSError:
+        pass
+    # The grandchild leaves the caller's session and pipes, so it outlives the call.
+    child = os.fork()
+    if child:
+        os.waitpid(child, 0)
+        # Wait until the supervisor holds its lock, so a check right after this sees it running.
+        deadline = time.monotonic() + 5
+        while not server.is_running() and not server.ended.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    null = os.open(os.devnull, os.O_RDWR)
+    for f in (0, 1, 2):
+        os.dup2(null, f)
+    try:
+        supervise(server)
+    finally:
+        os._exit(0)
+
+
+def stop(server):
+    try:
+        pid = int(server.pid.read_text())
+    except (OSError, ValueError):
+        return False
+    if not server.is_running():
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    deadline = time.monotonic() + 20
+    while server.is_running() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return True
+
+
+# The check.
+
+def ended_failure(server):
+    """Why the server stopped, as a Failure, when it has."""
+    try:
+        ended = json.loads(server.ended.read_text())
+    except (OSError, ValueError):
+        return None
+    if ended.get('error'):
+        return Failure(ended['error'])
+    tail = server.log_tail()
+    if 'server-socket' in tail and ('Unknown flag' in tail or 'unrecognized' in tail.lower()):
+        return Failure(f'This ghcid has no --server-socket: it is not the fork with the diagnostics request. Install it: {INSTALL}.')
+    return Failure(f"ghcid stopped (exit code {ended.get('code')}). The end of its output:\n{tail}")
+
+
+def request(server, timeout):
+    """Sends the diagnostics request and returns the reply's payload."""
+    deadline = time.monotonic() + timeout
+    while True:
+        failure = ended_failure(server) if not server.is_running() else None
+        if failure:
+            raise failure
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect(str(server.socket))
+            break
+        except OSError:
+            sock.close()
+        if time.monotonic() > deadline:
+            raise Failure(still_loading(server, timeout))
+        time.sleep(0.2)
+    with sock:
+        sock.sendall(b'{"type":"diagnostics"}\n')
+        pending = b''
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Failure(still_loading(server, timeout))
+            sock.settimeout(min(left, 1.0))
+            try:
+                chunk = sock.recv(65536)
+            except socket.timeout:
+                if not server.is_running():
+                    raise ended_failure(server) or Failure('ghcid stopped before it answered.')
+                continue
+            if not chunk:
+                raise ended_failure(server) or Failure('ghcid closed the connection before it answered.')
+            pending += chunk
+            while b'\n' in pending:
+                line, pending = pending.split(b'\n', 1)
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                kind = message.get('type')
+                if kind == 'diagnostics':
+                    return message.get('payload') or {}
+                if kind == 'err':
+                    raise Failure(f"ghcid refused the diagnostics request ({message.get('payload')}): it is not the fork with that request. Install it: {INSTALL}.")
+
+
+def still_loading(server, timeout):
+    return f'ghcid is still loading or reloading after {timeout:g} s; check again shortly. The end of its output:\n{server.log_tail(15)}'
+
+
+def relative(file, root):
+    try:
+        return os.path.relpath(file, root) if os.path.isabs(file) else file
+    except ValueError:
+        return file
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def render(payload, root, max_chars=MAX_CHARS):
+    """The reply as compact text: a count line, then each message, errors first, cut at max_chars."""
+    if payload.get('state') == 'failed':
+        output = strip_ansi(payload.get('output') or '').rstrip()
+        return f'ghcid could not load the project:\n{output}\n\n{OVERRIDE}' if output else f'ghcid could not load the project.\n\n{OVERRIDE}'
+    messages = payload.get('messages') or []
+    modules = payload.get('modules')
+    loaded = f' ({plural(modules, "module")})' if isinstance(modules, int) else ''
+    errors = [m for m in messages if m.get('severity') == 'error']
+    warnings = [m for m in messages if m.get('severity') != 'error']
+    if not messages:
+        return f'All good{loaded}'
+    head = ', '.join(p for p in (plural(len(errors), 'error') if errors else '',
+                                 plural(len(warnings), 'warning') if warnings else '') if p) + loaded
+    # Each message is a block, after a blank line. Warnings that do not all fit that way get a line
+    # each, in one block, so that a long run of one kind leaves room for the others.
+    blocks = [(entry(m, root), '\n\n') for m in errors + warnings]
+    if len(head) + sum(len(t) + 2 for t, _ in blocks) > max_chars:
+        blocks = blocks[:len(errors)] + [(brief(m, root), '\n') for m in warnings]
+        if warnings:
+            blocks[len(errors)] = (blocks[len(errors)][0], '\n\n')
+    text, shown = head, 0
+    for block, sep in blocks:
+        if shown > 0 and len(text) + len(sep) + len(block) > max_chars:
+            break
+        text += sep + block
+        shown += 1
+    left = (errors + warnings)[shown:]
+    if left:
+        e = sum(1 for m in left if m.get('severity') == 'error')
+        w = len(left) - e
+        text += f"\n\n… {plural(len(left), 'more message')} not shown ({', '.join(p for p in (plural(e, 'error') if e else '', plural(w, 'warning') if w else '') if p)})."
+    return text
+
+
+def entry(m, root):
+    file = relative(m.get('file') or '', root)
+    line, col = (list(m.get('start') or [0, 0]) + [0, 0])[:2]
+    severity = 'error' if m.get('severity') == 'error' else 'warning'
+    where = f'{file}:{line}:{col}' if line else file
+    text = strip_ansi(m.get('message') or '').rstrip()
+    first = text.split('\n', 1)[0]
+    # GHC's message starts with its own location header; keep it when it names this place.
+    if first.startswith(f'{file}:') or first.startswith(f"{m.get('file')}:"):
+        return text
+    return f'{where}: {severity}\n{text}' if text else f'{where}: {severity}'
+
+
+def brief(m, root, width=200):
+    """A message on one line: where, GHC's codes and flag, and the first line of its text."""
+    file = relative(m.get('file') or '', root)
+    line, col = (list(m.get('start') or [0, 0]) + [0, 0])[:2]
+    lines = [l.strip() for l in strip_ansi(m.get('message') or '').split('\n')]
+    codes = ' '.join(re.findall(r'\[[^\]]+\]', lines[0]))
+    gist = next((l for l in lines[1:] if l), '')
+    severity = 'error' if m.get('severity') == 'error' else 'warning'
+    text = ' '.join(p for p in (f'{file}:{line}:{col}: {severity}' if line else f'{file}: {severity}', codes, gist) if p)
+    return text if len(text) <= width else text[:width - 1] + '…'
+
+
+def check(server, process, timeout, max_chars):
+    start(server, process)
+    return render(request(server, timeout), server.root, max_chars)
+
+
+def parser():
+    p = argparse.ArgumentParser(prog='haskell-ghcid', description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = p.add_subparsers(dest='command', required=True)
+    for name, text in (('start', "make sure the project's ghcid runs"),
+                       ('check', 'the latest errors and warnings'),
+                       ('stop', "stop the project's ghcid")):
+        c = commands.add_parser(name, help=text)
+        c.add_argument('path', nargs='?', help='a file or folder in the project (default: the current folder)')
+        if name == 'check':
+            c.add_argument('--timeout', type=float, default=CHECK_TIMEOUT,
+                           help=f'seconds to wait for ghcid (default {CHECK_TIMEOUT:g})')
+            c.add_argument('--max-chars', type=int, default=MAX_CHARS,
+                           help=f'cut the report at about this many characters (default {MAX_CHARS})')
+    commands.add_parser('repl', help='run GHCi on the cabal project in the current folder, as ghcid does')
+    s = commands.add_parser('supervise', help=argparse.SUPPRESS)
+    s.add_argument('root')
+    return p
+
+
+def main(argv, stdout, stderr):
+    args = parser().parse_args(argv)
+    if args.command == 'supervise':
+        return supervise(Server(pathlib.Path(args.root).resolve()))
+    if args.command == 'repl':
+        return repl(pathlib.Path.cwd(), stderr)
+    server = Server(find_root(args.path))
+    try:
+        if args.command == 'start':
+            start(server, claude_process())
+            print(server.root, file=stdout)
+        elif args.command == 'stop':
+            print('Stopped.' if stop(server) else 'Not running.', file=stdout)
+        else:
+            print(check(server, claude_process(), args.timeout, args.max_chars), file=stdout)
+    except Failure as e:
+        print(e, file=stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:], sys.stdout, sys.stderr))

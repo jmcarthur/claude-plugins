@@ -1,5 +1,5 @@
 #!/bin/sh
-# Type-check a plugin's TypeScript: sh bin/typecheck [plugin dir ...] (default: rootcause runway threads tidy).
+# Type-check a plugin's TypeScript: sh bin/typecheck [plugin dir ...] (default: haskell rootcause runway threads tidy).
 # The tsconfig in each plugin extends .claude-plugin/types/, which Claude Code writes only
 # in an interactive session and which is not in the repo. So this uses the engine
 # declarations (claude-code.d.ts) that the bundled plugin-authoring skill unpacks under
@@ -13,7 +13,7 @@ if [ -z "$decl" ]; then
   echo "typecheck: no claude-code.d.ts found. Start a Claude Code session and invoke the plugin-authoring skill, then retry." >&2
   exit 2
 fi
-[ $# -gt 0 ] || set -- rootcause runway threads tidy
+[ $# -gt 0 ] || set -- haskell rootcause runway threads tidy
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 status=0

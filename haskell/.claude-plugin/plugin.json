@@ -1,0 +1,28 @@
+{
+  "name": "haskell",
+  "version": "0.3.0",
+  "description": "Haskell for Claude Code: navigation through haskell-language-server, and a ghcid tool that returns the latest errors and warnings when Claude asks.",
+  "author": {
+    "name": "jmcarthur"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/jmcarthur/claude-plugins",
+  "lspServers": {
+    "haskell-language-server": {
+      "command": "python3",
+      "args": [
+        "-I",
+        "${CLAUDE_PLUGIN_ROOT}/bin/haskell-lsp",
+        "haskell-language-server-wrapper",
+        "--lsp"
+      ],
+      "extensionToLanguage": {
+        ".hs": "haskell",
+        ".lhs": "literate haskell",
+        ".hs-boot": "haskell"
+      },
+      "startupTimeout": 180000,
+      "diagnostics": false
+    }
+  }
+}

@@ -9,10 +9,12 @@ Run these before sending a change:
 
 ```
 sh bin/typecheck
+claude plugin test haskell
 claude plugin test rootcause
 claude plugin test runway
 claude plugin test threads
 claude plugin test tidy
+python3 -m unittest discover -s haskell/tests
 python3 -m unittest discover -s rootcause/tests
 python3 -m unittest discover -s runway/tests
 python3 -m unittest discover -s tidy/tests
@@ -46,6 +48,27 @@ npx prettier --check .
 - Claude Code asks for approval on a Bash command with a `{` followed by a quote
   before the next `}`, even under an allow rule. Text that tells the session to
   give a command structured input uses `key: value` lines, not JSON.
+
+## haskell
+
+- `claude plugin test haskell` runs the hooks module's tests;
+  `python3 -m unittest discover -s haskell/tests` runs the command's, against a
+  fake ghcid that speaks the server protocol. They start real background
+  supervisors under a scratch `HASKELL_PLUGIN_DIR` and stop them at the end.
+- The command speaks to ghcid's `--server` socket: newline-delimited JSON, a
+  request `{"type":"diagnostics"}` and its reply of the same type, among the
+  `diag` lines the server pushes after each reload. The request and
+  `--server-socket` come from the ghcid fork that the README names; stock ghcid
+  answers the request with an `err` line, and the command says to install the
+  fork.
+- `haskell/tests/test_haskell_lsp.py` tests `haskell-lsp` against a stand-in for
+  haskell-language-server, and, when `haskell-language-server-wrapper` is on the
+  `PATH`, against the real one: rooted at one scratch project, it asks about a
+  file of a sibling project, which a single haskell-language-server answers with
+  nothing. That case takes a few seconds.
+- `haskell/lib/haskell_project.py` holds the project-root rule that both
+  commands use. They load it from their own path, as they run under
+  `python3 -I`.
 
 ## rootcause
 
