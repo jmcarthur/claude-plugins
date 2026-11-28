@@ -1,7 +1,7 @@
 {
   "name": "threads",
-  "version": "0.42.8",
-  "description": "Keeps a session's lines of thought as threads, each with its history and the questions waiting on you, in a pane beside the chat.",
+  "version": "0.73.5",
+  "description": "Keeps a session's lines of thought as threads, listed above the prompt with the questions waiting on you; pressing one filters the conversation to it.",
   "author": {
     "name": "jmcarthur"
   },
@@ -11,8 +11,14 @@
   "userConfig": {
     "band": {
       "type": "boolean",
-      "title": "Band above the prompt",
-      "description": "Show the band above the prompt with waiting questions and unread threads.",
+      "title": "List of threads above the prompt",
+      "description": "List the threads in the band above the prompt.",
+      "default": true
+    },
+    "server": {
+      "type": "boolean",
+      "title": "Local server for the browser",
+      "description": "Run the local server that shows every session's threads in a browser, and deliver the messages sent from there to this session.",
       "default": true
     }
   }

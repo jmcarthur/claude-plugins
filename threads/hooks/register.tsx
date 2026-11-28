@@ -1,82 +1,96 @@
-import { atom, derive, read, update } from "claude-code";
+import { atom, memberOf, read, update } from "claude-code";
 import type {
   Atom,
   EngineEventOf,
   EngineInterface,
   Register,
+  RenderElement,
   RenderInput,
   Timer,
+  UiScrollArgs,
 } from "claude-code";
 
 type SessionAppendInput = EngineEventOf["session.append"];
 type ToolCallInput = EngineEventOf["tool.call"];
-type PaneInput = RenderInput<"Pane">;
 
-import type { Outgoing, PaneView, Place, SortKey, Split, View } from "../types";
+import type { Boot, RowIndex, SortKey, View } from "../types";
 import { statusParts, verbColors } from "./color";
+import { queuedIn } from "./outbox";
 import {
   answerMessage,
   answersIn,
-  answerOf,
-  answerShape,
+  draftHas,
+  draftedOn,
+  isStaleDraft,
+  versionOf,
   ask,
+  blockShown,
   changeThread,
   displayText,
   emptyBook,
   entryText,
-  eventText,
   fileUntagged,
+  filtered,
+  firstOnscreen,
+  firstUnreadOf,
+  holds,
+  isOffscreen,
   joinTurn,
   joinPicks,
+  noteCompaction,
+  notesOnly,
+  noteQueued,
+  clearOnItsWay,
   noteTyped,
+  markRead,
   markRow,
-  markSeen,
-  markSent,
-  restoreSent,
+  offscreenAt,
   optionsOf,
   ordered,
+  promptsAt,
   sortedBy,
   stateOf,
+  STATUS_MAX,
+  CHANGED_MAX,
   MAIN,
   promptContext,
   promptRefs,
   recordReply,
+  attachFiles,
+  diffFilesPaths,
   settle,
   unfile,
   startTurn,
   stopProblems,
-  rowThreadsIndex,
+  rowBook,
+  rowIndexOf,
+  rowThreads,
+  messagesByRow,
+  unreadIds,
   isRead,
-  subEntries,
   subUnread,
-  findIn,
   linkTags,
+  sharedLinks,
   sectionTarget,
-  holdersOf,
-  historyOf,
-  fromOf,
   threadOf,
   readBook,
   unread,
   verbsOf,
   waitingOn,
+  heldQuestions,
   questionOf,
-  tagList,
   type Book,
   type Draft,
   type Entry,
+  type Filter,
+  type Message,
   type Outcome,
+  type FileSnap,
   type Question,
   type Ref,
   type Thread,
 } from "./model";
 
-const PANE = "threads";
-const TITLE = "Threads";
-// Rows the docked message field takes at the pane's foot: a rule and the field.
-const FIELD_ROWS = 2;
-// Rows of a summary the docked head shows before it cuts the rest behind Details.
-const SUMMARY_ROWS = 4;
 // Each session's book is also kept in `$.store` under its id, so `--resume` in a new process finds it.
 // Books untouched for this long are dropped from the store.
 const KEEP_MS = 30 * 24 * 3600_000;
@@ -90,39 +104,179 @@ const view = atom(
   { selected: null, showClosed: false } as View,
   { shape: "view-3" },
 );
-const paneView = atom(
-  { plugin: "threads", key: "paneView" } as const,
-  {} as PaneView,
-  { shape: "pane-view-1" },
+// What the book said of the latest compaction when this process started, set once per process: the
+// state outlives a reload of the module, and a new process starts with none.
+const boot = atom(
+  { plugin: "threads", key: "boot" } as const,
+  { before: 0, kept: [] } as Boot,
+  { shape: "boot-1" },
 );
-const split = atom({ plugin: "threads", key: "split" } as const, {} as Split, {
-  shape: "split-1",
-});
-// The store's key for the list's rows above a thread, kept for every session.
-const LIST_ROWS = "listRows";
 const drafts = atom(
   { plugin: "threads", key: "drafts" } as const,
   {} as Record<string, Draft>,
   { shape: "drafts-1" },
+);
+// The outbox's messages this session's followers submitted and have not acked yet. A submission
+// resolves only once its prompt enters, and the engine keeps a queued prompt across a reload of the
+// module, whose new follower is printed the entry again: the record outlives the module, so the new
+// follower acks it rather than submitting it a second time.
+const submitted = atom(
+  { plugin: "threads", key: "submitted" } as const,
+  { session: "", ids: [] } as { session: string; ids: number[] },
+  { shape: "submitted-1" },
 );
 // Moves on every AGE_TICK so that the thread list, which alone reads it, redraws its ages.
 const AGE_TICK = 30_000;
 const tick = atom({ plugin: "threads", key: "tick" } as const, 0, {
   shape: "tick-1",
 });
-// The threads holding each reply row's sections, which every reply row of the transcript draws from:
-// computed once per version of the book, not once per row.
-const replyThreads = derive([book], rowThreadsIndex);
-// What the pane sent that no prompt row holds yet, drawn dim in its threads until one does.
-const outbox = atom(
-  { plugin: "threads", key: "outbox" } as const,
-  [] as Outgoing[],
-  { shape: "outbox-2" },
+// The questions whose rows the filtered main view has on screen, by id, as the rows last said: the band
+// draws their ids inverted, to show the person's place.
+const cardsShown = atom(
+  { plugin: "threads", key: "cardsShown" } as const,
+  [] as string[],
+  { shape: "cards-shown-1" },
 );
+// The questions on screen as the rows last said, written to cardsShown a moment later in one write, as
+// the read marks are (noteSeen): rows report from inside their drawing.
+const cardsShownNow = new Set<string>();
+let cardsTimer: unknown;
+const flushCards = ($: EngineInterface, after = CARDS_MS) => {
+  cardsTimer ??= $.clock.after(after, () => {
+    cardsTimer = undefined;
+    void update($, cardsShown, () => [...cardsShownNow].sort()).catch(
+      (error) => {
+        writeFailed($, "note which cards are on screen", error);
+        flushCards($, RETRY_MS);
+      },
+    );
+  });
+};
+const CARDS_MS = 50;
+const noteCard = ($: EngineInterface, id: string, isShown: boolean) => {
+  if (cardsShownNow.has(id) === isShown) return;
+  if (isShown) cardsShownNow.add(id);
+  else cardsShownNow.delete(id);
+  flushCards($);
+};
+const clearCards = ($: EngineInterface) => {
+  if (cardsShownNow.size === 0) return;
+  cardsShownNow.clear();
+  flushCards($);
+};
+// What the transcript's rows draw from, apart from the book, which none of them reads: a row's drawing
+// reads its state whole on every draw, and a long session's book takes milliseconds to read. Each row
+// reads the index and its own messages, written from the book after each change of it (syncRows), so a
+// change redraws only the rows it changed.
+const rowIndex = atom(
+  { plugin: "threads", key: "rowIndex" } as const,
+  // As the book's initial value is indexed.
+  { threads: [MAIN], questions: [] } as RowIndex,
+  { shape: "row-index-1" },
+);
+const ROWS_SHAPE = "rows-1";
+const QUESTIONS_SHAPE = "questions-1";
+// A row's member is keyed by the row's requestId; a question's by the question's id.
+const rows = atom(
+  { plugin: "threads", key: "rows" } as const,
+  [] as Message[],
+  {
+    shape: ROWS_SHAPE,
+  },
+);
+const questionsById = atom(
+  { plugin: "threads", key: "questions" } as const,
+  null as Question | null,
+  { shape: QUESTIONS_SHAPE },
+);
+
+// Whose transcript the main view shows, as the band last said: a subagent's, opened from the tasks
+// list, holds none of the threads, so while one is in view the rows draw as the engine's own, the band
+// steps aside, and a prompt goes on untouched. Only the band is told the view; it writes it here a
+// moment later, as it may not write while it draws.
+const viewing = atom(
+  { plugin: "threads", key: "viewing" } as const,
+  {} as { agentId?: string },
+  { shape: "viewing-1" },
+);
+const VIEW_MS = 50;
+// What the band last said is in view. The band compares it with the note at every drawing and writes
+// the note until the two agree, so a write that fails, or a module that starts anew, is made good.
+let viewingWanted: string | undefined;
+let viewingTimer: unknown;
+const noteViewing = (
+  $: EngineInterface,
+  agentId: string | undefined,
+  stored: string | undefined,
+) => {
+  viewingWanted = agentId;
+  if (agentId !== stored) writeViewing($, VIEW_MS);
+};
+const writeViewing = ($: EngineInterface, after: number) => {
+  viewingTimer ??= $.clock.after(after, () => {
+    viewingTimer = undefined;
+    const want = viewingWanted;
+    void update($, viewing, () =>
+      want === undefined ? {} : { agentId: want },
+    ).then(
+      (v) => {
+        if (v.agentId !== viewingWanted) writeViewing($, VIEW_MS);
+      },
+      (error) => {
+        writeFailed($, "note which transcript is in view", error);
+        writeViewing($, RETRY_MS);
+      },
+    );
+  });
+};
+
+// Says each distinct failure once in the transcript, as a dim notice the model does not read, so a
+// fault in a live session shows rather than leaving rows drawn as the engine draws them.
+const logged = new Set<string>();
+const logOnce = ($: EngineInterface, text: string, key = text) => {
+  if (logged.has(key)) return;
+  logged.add(key);
+  $.ui.log(text);
+};
+// A write made from a timer that a drawing set is refused while a drawing is under way, which in a long
+// session is most of the time: such a write is tried again this much later, until it lands.
+const RETRY_MS = 1000;
+// Says why a write failed: in the debug log when a drawing was under way, as it is tried again; else
+// once in the transcript.
+const writeFailed = ($: EngineInterface, what: string, error: unknown) => {
+  if (/while ui\.render is being dispatched/.test(String(error)))
+    $.ui.log(
+      `threads: could not ${what} during a drawing, tries again: ${String(error)}`,
+      {
+        to: "debug",
+      },
+    );
+  else logOnce($, `threads could not ${what}: ${String(error)}`, what);
+};
+
+// A drawing or prompt hook that failed (threw, or outran its budget) leaves its row, or the prompt, to
+// the engine, and says so once for each hook and kind of failure.
+const hookFailed = <E, R>(
+  $: EngineInterface,
+  what: string,
+  e: E,
+  next: ((e: E) => R) & { error: { kind: string; message?: string } },
+): R => {
+  const { kind, message } = next.error;
+  logOnce(
+    $,
+    `threads failed ${what} (${kind}${message === undefined ? "" : `: ${message}`}), and left it to the engine`,
+    `${what}:${kind}`,
+  );
+  return next(e);
+};
+
+const inAgentView = async ($: EngineInterface) =>
+  (await read($, viewing)).agentId !== undefined;
 
 // What this module last read or wrote of the book, the drafts and the view. A press that sends the
 // person's words must call $.prompt.submit before it awaits anything (see submit), so it builds the
-// message from these: what the pane drew, and any change already on its way.
+// message from these: what the band and cards drew, and any change already on its way.
 type Tracked = typeof book | typeof drafts | typeof view;
 const seen = new Map<unknown, unknown>();
 const lastOf = <T,>(a: Atom<T>): T | undefined => seen.get(a) as T | undefined;
@@ -131,18 +285,38 @@ function track<T>(
   a: Atom<T> & Tracked,
   fn: (value: T) => T,
 ): Promise<T> {
+  if (a === book)
+    return writeBook($, fn as never).then(({ value }) => value as T);
   if (seen.has(a)) seen.set(a, fn(seen.get(a) as T));
   // Each atom is named at its own call: the engine lists what a module reads and writes from them.
   const updating = (
-    a === book
-      ? update($, book, fn as never)
-      : a === drafts
-        ? update($, drafts, fn as never)
-        : update($, view, fn as never)
+    a === drafts ? update($, drafts, fn as never) : update($, view, fn as never)
   ) as Promise<T>;
   return updating.then((value) => {
     seen.set(a, value);
+    if (a === drafts) publishDrafts($);
     return value;
+  });
+}
+
+// The drafts in the store as well, a moment after they change, for the local server to show on the
+// browser's cards what the band's cards hold.
+let draftsTimer: Timer | undefined;
+const DRAFTS_MS = 500;
+function publishDrafts($: EngineInterface) {
+  draftsTimer?.cancel();
+  draftsTimer = $.clock.after(DRAFTS_MS, () => {
+    draftsTimer = undefined;
+    void (async () => {
+      try {
+        await $.store.set(
+          `drafts:${await sessionIdOf($)}`,
+          await look($, drafts),
+        );
+      } catch (error) {
+        writeFailed($, "keep the drafts for the browser", error);
+      }
+    })();
   });
 }
 function look<T>($: EngineInterface, a: Atom<T> & Tracked): Promise<T> {
@@ -164,35 +338,75 @@ const TOOL = {
 const OWN_TOOLS: ReadonlySet<string> = new Set(Object.values(TOOL));
 
 // The one statement of what a status holds, used by the method and both tool descriptions.
-const STATUS_RULE =
-  'The status is one short line saying what is happening on the thread now, starting with a present-tense verb as if after an implied "I am" ("Testing the fix.", "Waiting on the build."); never what is done, which the history keeps; keep it short.';
+const STATUS_RULE = `The status is one short line saying what is happening on the thread now, starting with a present-tense verb as if after an implied "I am" ("Testing the fix.", "Waiting on the build."); never what is done, which the history keeps; at most ${STATUS_MAX} characters.`;
+
+// What a close's outcome holds: the list shows it as the closed thread's status.
+const OUTCOME_RULE = `The outcome is one short line of what the work came to, starting with a past-tense verb, at most ${STATUS_MAX} characters, which the list shows as the closed thread's status ("Merged in #212.", "Fixed 9 typos.", "Dropped: the bug was upstream."), not a present-tense verb and not a noun ("Ledger released" draws "Ledger" as its verb).`;
 
 const SECTION_ID = "threads:method";
 const SECTION = `# Threads
 
-This session keeps its lines of thought as threads. The user reads them in a pane beside the chat, often after being away, so each thread must make sense on its own. A thread's history holds every part of your replies tagged with it, and the user's messages filed under it.
+This session keeps its lines of thought as threads. The user reads one thread at a time, often after being away, by filtering the conversation down to it, so each thread must make sense on its own. A thread's history holds every part of your replies tagged with it, and the user's messages filed under it.
 
-- Tag every reply. Start it with a line holding only a thread's tag, such as \`[[main]]\` or \`[[parser-errors]]\`, and start a new tag line wherever the reply moves to another thread. A line of several tags (\`[[a]] [[b]]\`) files the section under each. Text before a turn's first tag line belongs to no thread. An inline \`[[id]]\` in a sentence refers to that thread, and a question's id (q3) to that question: in the transcript each draws as a link that opens it in the pane, so name threads and questions that way wherever you mention them.
-- \`[[main]]\` is the session as a whole: its goal and overall progress. Open a thread with \`mcp__threads__thread\` (a short kebab-case id and a title) whenever a question or a piece of work comes up that can be settled on its own, and file under it the messages of the user's that led to it, from this turn or earlier ones (\`mcp__threads__file\`), so that it holds what it answers. Give it a summary and a status. The summary says what the thread is: what it is about or for (the question it answers or the work it does, and why), in a few sentences a reader coming back cold can follow; change it when the thread's scope changes. ${STATUS_RULE} Keep it current without being asked: update it the moment what is happening changes (you start the next step, or the user answers a question it waits on), so it never says it waits on something already done. The list shows every thread's status and a change is not unread, so a status update is how you report progress: prefer it to a progress message in the thread, and write a message only for what the user needs to read. Subagents and background jobs belong to the thread whose work they do: tag what you say about them with it.
+- Tag every reply. Start it with a line holding only a thread's tag, such as \`[[main]]\` or \`[[parser-errors]]\`, and start a new tag line wherever the reply moves to another thread. A line of several tags (\`[[a]] [[b]]\`) files the section under each. Text before a turn's first tag line belongs to no thread. An inline \`[[id]]\` in a sentence refers to that thread, and a question's id (q3) to that question: in the transcript each draws as a link that filters the conversation to it, so name threads and questions that way wherever you mention them.
+- \`[[main]]\` is the session as a whole: its goal and overall progress. Open a thread with \`mcp__threads__thread\` (a short kebab-case id and a title) whenever a question or a piece of work comes up that can be settled on its own, and file under it the messages of the user's that led to it, from this turn or earlier ones (\`mcp__threads__file\`), so that it holds what it answers. Give it a summary and a status: every open thread but \`[[main]]\` has one. The summary says what the thread is: what it is about or for (the question it answers or the work it does, and why), in a few sentences a reader coming back cold can follow; change it when the thread's scope changes. ${STATUS_RULE} While questions of the thread wait on the user, its status is theirs, derived from them ("Waiting on q3, q6"), and you cannot set it; asking drops the status you set before. Once none waits (the user answered), set its status again in the same step. Keep it current without being asked: update it the moment what is happening changes (you start the next step), so it never says it waits on something already done. The list shows every thread's status and a change is not unread, so a status update is how you report progress: prefer it to a progress message in the thread, and write a message only for what the user needs to read. Subagents and background jobs belong to the thread whose work they do: tag what you say about them with it.
 - Put what a thread needs in that thread. When a question depends on something explained elsewhere (a plan, a diff, findings), tag that explanation with both threads, or restate it under the thread that asks.
 - Each question has a subthread of its own within its thread, named by its id: the question, its answers, and what is said about it. Tag a section about a question with its id beside its thread's tag, such as \`[[parser-errors]] [[q3]]\`, when you ask it, clarify it or discuss it; the user's messages that open with \`q3:\` or \`[[q3]]\` go there by themselves. To add an earlier message, give the id to \`mcp__threads__file\`. A question's id never names a thread.
-- Ask the user every question with \`mcp__threads__ask\`, never with AskUserQuestion, giving the context needed to answer it cold. A question is free text, a choice (pick one option) or a checklist (check any of them): give options for the last two, and kind checklist for a checklist. Mark the option you recommend with recommended: true, one per choice, and say why in its description; leave it off only when you truly have no view. When the user asks about a question instead of answering it, answer them, then revise the question with \`mcp__threads__ask\` (revise: its id), giving the whole question again with what you clarified in its text, context or options, so that it waits on them again as it should now read.
+- Ask the user every question with \`mcp__threads__ask\`, never with AskUserQuestion, giving the context needed to answer it cold. A question is free text, a choice (pick one option) or a checklist (check any of them): give options for the last two, and kind checklist for a checklist. Mark the option you recommend with recommended: true, one per choice, and say why in its description; leave it off only when you truly have no view. When the user asks about a question instead of answering it, answer them, then revise the question with \`mcp__threads__ask\` (revise: its id), giving the whole question again with what you clarified in its text, context or options, and in changed one line on what this version changes, so that it waits on them again as it should now read.
 - When you wait on the user to do things themselves (run a command, log in, review a file, try something out), ask them as a checklist of to-dos under the thread that waits, one option per to-do, saying in each what to do and how. When the user sends the ones done, settle the question with them and, if any are left, ask again at once with the remaining to-dos and any new ones; retract it when nothing is left to do. Ask it under the thread it settles: a decision of its own (which library, whether to approve a plan) gets a thread of its own, opened first, not \`[[main]]\`. Write the question in your reply as well, under its thread's tag, with its id (q3).
-- Whenever a thread waits on the user (a decision, a confirmation, a check, their verdict on an explanation, a look, a reload, a yes: anything that blocks on them), ask it with \`mcp__threads__ask\` in the same step. Only open questions show as waiting on the user, in the pane and in the band above the prompt when it is on, so a wait with no question goes unseen. The status says what is happening on the thread and may say it waits ("Waiting on q3", "Awaiting the build"); one that says it waits on the user with no open question holds the turn until you ask or change it.
-- Keep the threads current without being asked. When the user answers a question, or the work makes it moot, settle it at once with \`mcp__threads__settle\` (its answer, or a retraction with the reason), and update its thread's status in the same step. A question the user tables, declines or defers is retracted, not answered. When you open a thread for a piece of work, say in its summary what finishes it (merged, released, the user confirms the result). When work finishes (a release, a confirmed result, a closed thread), check every open thread that it finishes, not only the threads this turn is tagged with, and close each with \`mcp__threads__thread\` and its outcome, or update its status with what is left; tag the text that reports a thread finishing with that thread too. The prompt's context names threads idle for a few prompts: close each that is done, and update the status of one whose status no longer says what is happening. One whose status is still accurate needs nothing: never write a message in a thread only to say that nothing changed.
-- The user may open a message with a thread's tag, or a question's id (\`q3: yes\`), to say what it answers; messages sent from a thread in the pane open with its tag. A message with neither is filed under \`[[main]]\` alone. When a message of the user's is about other threads as well, file it there too with \`mcp__threads__file\` (prompts: true), where it shows as sent under its own threads. To file an earlier message, or a section of an earlier reply, under another thread, give \`quote\` with words from it.`;
+- Whenever a thread waits on the user (a decision, a confirmation, a check, their verdict on an explanation, a look, a reload, a yes: anything that blocks on them), ask it with \`mcp__threads__ask\` in the same step. Only open questions show as waiting on the user (not one on hold), in the list of threads above the prompt, so a wait with no question goes unseen. A thread's status may say it waits on something other than the user ("Awaiting the build"); one that says it waits on the user with no open question holds the turn until you ask or change it, and so does an open thread with no status.
+- Keep the threads current without being asked. When the user answers a question, or the work makes it moot, settle it at once with \`mcp__threads__settle\` (its answer, or a retraction with the reason), and update its thread's status in the same step. A question the user tables or declines is retracted, not answered. One the user defers but still wants kept (later, not now) goes on hold instead, with \`mcp__threads__settle\` and hold: the reason: it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set again; ask it again (revise) when its time comes, which lifts the hold. So does one the user sends back to you with work to do before they can answer it (a change to make, a fix, more to show them): it waits on your work, not on them, so hold it with that work as the reason, and ask it again (revise) with the result once the work is done. When you open a thread for a piece of work, say in its summary what finishes it (merged, released, the user confirms the result). When work finishes (a release, a confirmed result, a closed thread), check every open thread that it finishes, not only the threads this turn is tagged with, and close each with \`mcp__threads__thread\` and its outcome, or update its status with what is left. ${OUTCOME_RULE} Tag the text that reports a thread finishing with that thread too. The prompt's context names threads idle for a few prompts: close each that is done, and update the status of one whose status no longer says what is happening. One whose status is still accurate needs nothing: never write a message in a thread only to say that nothing changed. When your reply works under a thread whose status you have not set for a few prompts, the end of the turn asks you to update it, or to set it again unchanged if it is still accurate.
+- The user may open a message with a thread's tag, or a question's id (\`q3: yes\`), to say what it answers; messages the user sends while the conversation is filtered to a thread open with its tag. A message with neither is filed under \`[[main]]\` alone. When a message of the user's is about other threads as well, file it there too with \`mcp__threads__file\` (prompts: true), where it shows as sent under its own threads. To file an earlier message, or a section of an earlier reply, under another thread, give \`quote\` with words from it.
+- An answer line can name the version of the question it answers, \`q3 (v2): yes\`: v1 as first asked, and one more for each revision. A line with no version answers the latest. When it names a version the question no longer asks, judge whether the answer still holds before you settle the question with it. While the user's answer to a question is on its way, the question cannot be revised: wait for the answer. A message's context may list messages the user sent before it that are still queued behind the turn: read them as coming first, and act on each once.`;
+
+// How to show a diff, in a section of its own so that a session asked about diffs finds it.
+const DIFFS_ID = "threads:diffs";
+const DIFFS = `# Showing diffs
+
+The threads web page draws a diff in a message, a question's context or an option's preview: a header per file with its counts, line numbers, removed and added lines colored, and the words that changed within a line marked. The user can pop it out to the window's width. In the terminal it stays plain text. Show a change as a diff whenever the user is to read or judge one (a fix, a proposed edit, what a command changed), and choose the kind by where its two versions are:
+
+- Two files on disk (a file and its backup, one file in two checkouts, copies from before and after a step): write a \`\`\`diff-files block holding one \`old: <path>\` line and one \`new: <path>\` line, each relative to the working directory or absolute. The plugin copies both files when it records the text, so the diff keeps showing what you showed even after the files change, and the page diffs the copies itself, so the user can expand it to the whole file or view it side by side. A path that does not exist reads as empty, which shows a file added or removed. Each file must be text of at most 1 MiB. Use one block per pair of files; a message can hold several, between other text.
+- A change that a tool can print (uncommitted work in version control, a commit, two files compared with \`diff\`): run it (\`git diff\`, \`git show\`, \`diff -u old new\`) and paste its output unchanged in a \`\`\`diff block. Keep its \`---\`, \`+++\` and \`@@\` lines, which give the file names and line numbers, and never retype, trim or reorder its lines: a diff the user reads as real must be real.
+- A change that exists nowhere yet (a proposal, an option's sketch): write a \`\`\`diff block yourself, each line starting with \`-\`, \`+\` or a space. File and hunk headers are optional; without them no line numbers show.
+
+When both versions are on disk, prefer \`\`\`diff-files: it is the only kind the user can see in its whole context.`;
+
+// What else the web page draws: diagrams and math.
+const DRAWING_ID = "threads:drawing";
+const DRAWING = `# Diagrams and math
+
+The threads web page draws a \`\`\`mermaid block as a Mermaid diagram (a flowchart, a sequence, a state machine) with a button that shows its source, and draws TeX math as GitHub does: \`$$...$$\` on lines of its own or a \`\`\`math block for display math, \`$...$\` within a line, with each dollar against the math (\`$x^2$\`, never \`$ x $\`), so prices such as $5 stay text; write \`\\$\` for a dollar that must not start math. Draw a diagram wherever a flow, a structure or an order of steps is easier to see than to read, and write a formula as math; in the terminal both stay as written, so they add to the sentences around them rather than replace them.`;
+
+// Where to put files for the user to browse, naming the session's own shared folder.
+const SHARED_ID = "threads:shared";
+const sharedSection = (folder: string) => `# Sharing files
+
+The user can browse one folder of this session's in the threads web page: \`${folder}/\`. To show the user files (a report, generated pages or images, logs, a set of outputs), write them there, in subfolders as you like, and link them in a message with a \`shared:\` address relative to that folder: \`[the report](shared:report/)\` for a folder, \`[summary](shared:report/summary.md)\` for a file. The page opens the link in a file browser that shows the folder as it is now (text with line numbers, Markdown rendered, images), and in the terminal the link opens the real path. Nothing outside the folder can be browsed, so copy files there rather than linking elsewhere, and keep out of it what the user should not see in a browser. Shared files are shown, never run: an HTML page shows as its source. Show a picture (a screenshot, a chart, a rendered page, an animation) in the message itself, not as a link to it: write it there and use an image link, \`![a chart of the runs](shared:charts/runs.png)\`, in a reply or a question's context alike. The page draws it at the message's width and a press opens it larger; in the terminal it is a link to the file. A video (MP4, WebM, MOV) shows the same way, \`![the run, recorded](shared:clips/run.webm)\`, as a player in the message. Link a folder or a text file; inline each image or video you mean the user to look at.`;
+
+// The system prompt's sections this plugin adds, by id; the shared folder's once the session's is known.
+const sectionsFor = (folder: string | undefined): Record<string, string> => ({
+  [SECTION_ID]: SECTION,
+  [DIFFS_ID]: DIFFS,
+  [DRAWING_ID]: DRAWING,
+  ...(folder === undefined ? {} : { [SHARED_ID]: sharedSection(folder) }),
+});
+
+// A line that runs a slash command: a name after the slash, then a space or the end.
+const SLASH_COMMAND = /^\/[\w:.-]+(\s|$)/;
 
 const ASK_REFUSED =
   "[threads] Do not use AskUserQuestion in this session: every call is refused. Ask the user with mcp__threads__ask instead, under the thread the question belongs to, with the context needed to answer it cold and the options; then write the question in your reply under that thread's tag and end the turn.";
 
 const THREAD_DESCRIPTION =
-  "Open, update or close one thread of this session. A new id needs a title. Set summary to what the thread is, about or for (the question or work, and why), in a few sentences a reader coming back cold can follow, and status: " +
+  "Open, update or close one thread of this session. A new id needs a title and a status. Set summary to what the thread is, about or for (the question or work, and why), in a few sentences a reader coming back cold can follow, and status: " +
   STATUS_RULE +
-  " The list shows the status, so keep it current as the work moves, in place of progress messages; neither change marks the thread unread. A wait on the user is an open question (ask), which the list counts beside the thread. close takes the outcome the thread closes with; reopen opens a closed thread again.";
+  " The list shows the status, so keep it current as the work moves, in place of progress messages; neither change marks the thread unread. A wait on the user is an open question (ask), which the list counts beside the thread; while one waits, the thread's status is derived from its questions and cannot be set (a question on hold waits on nobody). Setting the status again unchanged confirms it is still accurate. close takes the outcome the thread closes with: " +
+  OUTCOME_RULE +
+  " reopen opens a closed thread again.";
 const ASK_DESCRIPTION =
-  "Ask the user a question under a thread. Use this for every question to the user, instead of AskUserQuestion. Give context: what the user needs to answer it cold (the plan, the trade-off, what each option leads to). Give options when the answer is a choice, each with a label, a description of what it means or leads to, and, where seeing it helps, a Markdown preview (a code sketch, a mockup, a diff), and mark the one you recommend with recommended: true; set kind to choice (pick one, the default) or checklist (pick any: which of these to do, which files to keep, or the user's own to-dos that you wait on, re-asked with what is left after each answer). The user can always add a note or answer in their own words. The question waits in the thread's pane and does not block the turn: the answer comes as a later message. Returns the question's id; write the question in your reply too, under the thread's tag, citing the id. With revise: an open question's id, it replaces that question in place instead, after the user asked about it.";
+  "Ask the user a question under a thread. Use this for every question to the user, instead of AskUserQuestion. Give context: what the user needs to answer it cold (the plan, the trade-off, what each option leads to). Give options when the answer is a choice, each with a label, a description of what it means or leads to, and, where seeing it helps, a Markdown preview (a code sketch, a mockup, or a change as a ```diff or ```diff-files block, which the web page draws as a diff), and mark the one you recommend with recommended: true; set kind to choice (pick one, the default) or checklist (pick any: which of these to do, which files to keep, or the user's own to-dos that you wait on, re-asked with what is left after each answer). The user can always add a note or answer in their own words. The question waits where you asked it, in the list of threads, and above the prompt while the conversation is filtered to its thread, and does not block the turn: the answer comes as a later message. Returns the question's id; write the question in your reply too, under the thread's tag, citing the id. With revise: an open question's id, it replaces that question in place instead, after the user asked about it, and changed says in one line what the new version changes.";
 const SETTLE_DESCRIPTION =
-  "Settle a question once the user answered it (answer: the answer as they gave it) or once it no longer needs answering (retract: why). Answer only when the reply answers what the question asked. When the user tables, declines or defers it, or says they cannot or will not answer it, retract it with their words as the reason, and ask again later if it still matters. Settle each question as soon as it is answered or moot, without being asked. To correct a question settled the wrong way, settle it again the other way.";
+  "Settle a question once the user answered it (answer: the answer as they gave it) or once it no longer needs answering (retract: why). Answer only when the reply answers what the question asked. When the user tables or declines it, or says they cannot or will not answer it, retract it with their words as the reason. When they defer it but it still matters (later, not now), or send it back to you with work to do before they can answer it, put it on hold instead (hold: why): it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set; ask it again with revise when its time comes, which lifts the hold. Settle each question as soon as it is answered or moot, without being asked. To correct a question settled the wrong way, settle it again the other way.";
 const FILE_DESCRIPTION =
   "File this turn's untagged reply text (written before any [[thread]] tag line) under the threads it was about. With prompts: true, file instead the user's message of this turn under these threads as well, for a message that is about them too; it shows there as sent under its own threads. When the turn holds several messages of the user's (sent while it ran), give quote for each one instead. With quote: words from one block of this turn's untagged text, file that block alone; or words from an earlier message of the user's or section of your reply, from any turn, file that one under these threads as well, in its place in their history. A question's id (q3) among the threads files into its subthread, within its thread. With unfile: true and quote, take a message filed there by mistake out of these threads instead; it stays where it was sent or written. Do not repeat the text.";
 
@@ -224,6 +438,340 @@ const keeping: { isStale: boolean; timer?: Timer; sessionId?: string } = {
 };
 
 // The session's id, read once: a session that ends forgets it, for the one after /clear.
+// The follower of this session's outbox (see outbox.ts), and how to end its child. A /clear goes on
+// under a new session, which gets a follower of its own.
+let following: { stop?: () => void } | undefined;
+// A follower that ended, or could not start, starts again this much later.
+const FOLLOW_RETRY_MS = 5000;
+
+// Notes a message as submitted, or as acked or failed, in this session's record. A write that fails
+// costs only the guard against a second submission after a reload, so it never holds a message back.
+const noteSubmitted = (
+  $: EngineInterface,
+  session: string,
+  id: number,
+  isOn: boolean,
+) =>
+  update($, submitted, (s) => {
+    const ids = (s.session === session ? s.ids : []).filter((i) => i !== id);
+    return { session, ids: isOn ? [...ids, id] : ids };
+  }).catch((error) => writeFailed($, "note a submitted message", error));
+
+// Submits each message the browser queued for this session as the person's own prompt, applies each
+// read mark and draft made there, and runs a reload of the plugins asked for there, then acks it so it is
+// not delivered again. A message whose submission
+// failed stays queued, and the next follower prints it again; one an earlier module submitted is the
+// engine's already, and is only acked.
+async function followOutbox($: EngineInterface, session: string) {
+  const me: NonNullable<typeof following> = {};
+  following = me;
+  const bin = `${$.plugin.root}/bin/threads-server`;
+  const done = new Set<number>();
+  while (following === me) {
+    try {
+      let printed = "";
+      const stream = $.process.spawn({
+        argv: ["python3", "-I", bin, "follow", session],
+      });
+      me.stop = () => void stream.return(undefined as never);
+      for await (const piece of stream) {
+        if (piece.stream !== "stdout") continue;
+        const { messages, rest } = queuedIn(printed + piece.text);
+        printed = rest;
+        // The read marks and drafts applied, acked together once the piece is done.
+        const applied: number[] = [];
+        for (const m of messages) {
+          if (done.has(m.id)) continue;
+          done.add(m.id);
+          if (m.kind === "read") {
+            await change($, (b) => markRead(b, m.ids));
+            applied.push(m.id);
+            continue;
+          }
+          if (m.kind === "draft") {
+            const d = m.draft;
+            await track($, drafts, (all) => {
+              const { [m.question]: _, ...rest } = all;
+              return d === null ? rest : { ...rest, [m.question]: d };
+            });
+            applied.push(m.id);
+            continue;
+          }
+          const before = await read($, submitted).catch(() => undefined);
+          if (m.kind === "command") {
+            // The reload replaces this module, follower and all, so the entry is noted and acked before
+            // it runs, and its note stays: a follower of the new module that is printed it before the ack
+            // lands only acks it, and never runs it twice.
+            if (before?.session === session && before.ids.includes(m.id)) {
+              await $.process.run([
+                "python3",
+                "-I",
+                bin,
+                "ack",
+                session,
+                `${m.id}`,
+              ]);
+              await noteSubmitted($, session, m.id, false);
+              continue;
+            }
+            await noteSubmitted($, session, m.id, true);
+            await $.process.run([
+              "python3",
+              "-I",
+              bin,
+              "ack",
+              session,
+              `${m.id}`,
+            ]);
+            void $.command
+              .run({ command: m.command })
+              .catch((error) =>
+                $.ui.toast(
+                  `threads: the page asked for /${m.command}, which did not run: ${String(error)}`,
+                  { timeoutMs: 10_000 },
+                ),
+              );
+            continue;
+          }
+          if (before?.session === session && before.ids.includes(m.id)) {
+            await $.process.run([
+              "python3",
+              "-I",
+              bin,
+              "ack",
+              session,
+              `${m.id}`,
+            ]);
+            await noteSubmitted($, session, m.id, false);
+            continue;
+          }
+          // The browser built the answers from the drafts it showed, so they are done with: the prompt
+          // must not join their picks in again.
+          const answered = new Set(answersIn(await look($, book), m.text));
+          if (answered.size > 0)
+            await track($, drafts, (all) =>
+              Object.fromEntries(
+                Object.entries(all).filter(([id]) => !answered.has(id)),
+              ),
+            );
+          // From here until its prompt row arrives, the answer is on its way.
+          await change($, (b, now) => noteQueued(b, m.text, now)).catch(
+            () => undefined,
+          );
+          await noteSubmitted($, session, m.id, true);
+          try {
+            await $.prompt.submit({ text: m.text, asUser: true });
+          } catch (error) {
+            done.delete(m.id);
+            await noteSubmitted($, session, m.id, false);
+            await change($, (b) =>
+              clearOnItsWay(b, promptRefs(b, m.text).questions),
+            ).catch(() => undefined);
+            throw error;
+          }
+          await $.process.run([
+            "python3",
+            "-I",
+            bin,
+            "ack",
+            session,
+            `${m.id}`,
+          ]);
+          await noteSubmitted($, session, m.id, false);
+        }
+        if (applied.length > 0)
+          await $.process.run([
+            "python3",
+            "-I",
+            bin,
+            "ack",
+            session,
+            ...applied.map((id) => `${id}`),
+          ]);
+      }
+    } catch (error) {
+      $.ui.log(
+        `threads: the outbox follower stopped, and starts again: ${String(error)}`,
+        { to: "debug" },
+      );
+    }
+    if (following !== me) return;
+    await new Promise<void>((resolve) => {
+      $.clock.after(FOLLOW_RETRY_MS, resolve);
+    });
+  }
+}
+
+const stopFollowing = () => {
+  following?.stop?.();
+  following = undefined;
+};
+
+// Whether a turn of the main conversation runs, in the store, for the local server to say whether Claude
+// is working. A subagent's turn is not the session's.
+async function noteWorking($: EngineInterface, isWorking: boolean) {
+  try {
+    await $.store.set(`working:${await sessionIdOf($)}`, isWorking);
+  } catch (error) {
+    writeFailed($, "note whether Claude is working", error);
+  }
+  // A session after /clear has no session.start: its first turn names the version.
+  await noteVersion($);
+}
+
+// The plugin version this module loaded, from the manifest as the module first reads it: a module that loads
+// again, after /reload-plugins, reads it again. The local server shows it beside the session, so a session
+// that runs older code than the server can be told to reload.
+let loadedVersion: Promise<string | undefined> | undefined;
+let versionNotedFor: string | undefined;
+async function noteVersion($: EngineInterface) {
+  loadedVersion ??= $.fs
+    .read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+    .then((text) => {
+      const v = (JSON.parse(text) as { version?: unknown }).version;
+      return typeof v === "string" ? v : undefined;
+    })
+    .catch(() => undefined);
+  try {
+    const session = await sessionIdOf($);
+    if (versionNotedFor === session) return;
+    const version = await loadedVersion;
+    if (version === undefined) return;
+    await $.store.set(`version:${session}`, version);
+    // These hooks run a reload the page asks for, so the page may offer its button for this session.
+    await $.store.set(`reloads:${session}`, true);
+    versionNotedFor = session;
+  } catch (error) {
+    writeFailed($, "note the plugin version", error);
+  }
+}
+
+// The background work still in flight when the main conversation's turn ended (subagents, background
+// commands, monitors), in the store, so that the local server can tell a session that waits on it from
+// an idle one. Each Stop says it again, and the session's end clears it.
+type Background = { type: string; description: string };
+const BACKGROUND_TEXT_MAX = 200;
+async function noteBackground($: EngineInterface, tasks: unknown) {
+  const kept: Background[] = (Array.isArray(tasks) ? tasks : []).flatMap(
+    (t) => {
+      const x = t as { type?: unknown; description?: unknown };
+      return typeof x?.type === "string"
+        ? [
+            {
+              type: x.type,
+              description:
+                typeof x.description === "string"
+                  ? x.description.slice(0, BACKGROUND_TEXT_MAX)
+                  : "",
+            },
+          ]
+        : [];
+    },
+  );
+  try {
+    await $.store.set(`background:${await sessionIdOf($)}`, kept);
+  } catch (error) {
+    writeFailed($, "note the background work", error);
+  }
+}
+
+// The record of which texts of this plugin's sections the session's system prompt carries. The engine
+// renders the prompt at a session's start and at each compaction, and keeps it: a reload does not
+// render it again, and a prompt.compose call is no proof of a render sent, since the engine calls it
+// again when the tools change and goes on sending the prompt it has. So the record is written only
+// where the prompt is known to hold this module's texts: at the first start of the process, after a
+// compaction, and when sectionUpdates brings the sections.
+// Each section by a digest of its text (FNV-1a and the length), which keeps the record of a session a
+// few dozen characters.
+const digest = (text: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++)
+    h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return `${h.toString(16)}:${text.length}`;
+};
+const digestsOf = (sections: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(sections).map(([id, text]) => [id, digest(text)]),
+  );
+
+async function noteSections($: EngineInterface) {
+  try {
+    await $.store.set(
+      `sections:${await sessionIdOf($)}`,
+      digestsOf(sectionsFor(await sharedFolder($))),
+    );
+  } catch (error) {
+    // A failed record costs the sections sent again later, never the sections themselves.
+    writeFailed($, "note the instructions the system prompt carries", error);
+  }
+}
+
+// The sections of this plugin's that the session's system prompt carries in an earlier text, each as
+// a context entry that replaces it, recorded as delivered. A session with none recorded gets them
+// all, once.
+async function sectionUpdates($: EngineInterface): Promise<string[]> {
+  const key = `sections:${await sessionIdOf($)}`;
+  const sections = sectionsFor(await sharedFolder($));
+  const digests = digestsOf(sections);
+  let changed: [string, string][];
+  try {
+    const sent = ((await $.store.get(key)) ?? {}) as Record<string, string>;
+    changed = Object.entries(sections).filter(
+      ([id]) => sent[id] !== digests[id],
+    );
+    if (changed.length === 0) return [];
+    await $.store.set(key, digests);
+  } catch (error) {
+    writeFailed($, "bring the changed instructions", error);
+    return [];
+  }
+  return changed.map(
+    ([, text]) =>
+      `[threads] The threads plugin's instructions changed after this session's system prompt was written. This section replaces its "${text.split("\n", 1)[0].replace(/^# /, "")}" section; follow this text where the two differ:\n\n${text}`,
+  );
+}
+
+// What the model reads beside a prompt of the person's: the threads, and each changed section once.
+const personsContext = async ($: EngineInterface, b: Book, text: string) => [
+  promptContext(b, text, true),
+  ...(await sectionUpdates($)),
+];
+
+// The session's shared folder, which `threads-server shared` makes and names, once per session id; undefined
+// when it could not.
+const sharedFolders = new Map<string, Promise<string | undefined>>();
+async function sharedFolder($: EngineInterface): Promise<string | undefined> {
+  let session: string;
+  try {
+    session = await sessionIdOf($);
+  } catch {
+    return undefined;
+  }
+  let found = sharedFolders.get(session);
+  if (found === undefined) {
+    found = $.process
+      .run([
+        "python3",
+        "-I",
+        `${$.plugin.root}/bin/threads-server`,
+        "shared",
+        session,
+      ])
+      .then((r) => {
+        const path = r.exitCode === 0 ? r.stdout.trim() : "";
+        return path.startsWith("/") && !path.includes("\n") ? path : undefined;
+      })
+      .catch((error: unknown) => {
+        $.ui.log(`threads: making the shared folder failed: ${String(error)}`, {
+          to: "debug",
+        });
+        return undefined;
+      });
+    sharedFolders.set(session, found);
+  }
+  return found;
+}
+
 async function sessionIdOf($: EngineInterface) {
   keeping.sessionId ??= await $.session.id();
   return keeping.sessionId;
@@ -268,7 +816,10 @@ function markStale($: EngineInterface) {
   keeping.isStale = true;
   keeping.timer ??= $.clock.after(FLUSH_MS, () => {
     keeping.timer = undefined;
-    void save($).catch(() => undefined);
+    void save($).catch((error) => {
+      writeFailed($, "keep the threads in the store", error);
+      markStale($);
+    });
   });
 }
 
@@ -277,9 +828,130 @@ async function change(
   fn: (b: Book, now: number) => Book,
 ): Promise<Book> {
   const now = await $.clock.now();
-  const b = await track($, book, (b) => datedMain(fn(b, now), now));
-  markStale($);
-  return b;
+  const { value, isChanged } = await writeBook($, (b) =>
+    datedMain(fn(b, now), now),
+  );
+  if (isChanged) markStale($);
+  return value;
+}
+
+// Writes the book as `update` would, but not when `fn` gives back the book it was given: every write
+// redraws whatever read the book, changed or not. A write brings the rows' state up to date.
+async function writeBook(
+  $: EngineInterface,
+  fn: (b: Book) => Book,
+): Promise<{ value: Book; isChanged: boolean }> {
+  if (seen.has(book)) seen.set(book, fn(seen.get(book) as Book));
+  for (;;) {
+    const held = (await $.state.get({ plugin: "threads", key: "book" })) as {
+      value?: { shape?: string; value?: Book };
+      version: number;
+    };
+    const stored = held.value;
+    const current =
+      stored !== undefined &&
+      stored.shape === book.shape &&
+      stored.value !== undefined
+        ? stored.value
+        : book.initial;
+    const next = fn(current);
+    if (next === current) {
+      seen.set(book, current);
+      return { value: current, isChanged: false };
+    }
+    const { isSet } = await $.state.set(
+      { plugin: "threads", key: "book" },
+      { shape: book.shape, value: next } as never,
+      { ifVersion: held.version },
+    );
+    if (isSet) {
+      seen.set(book, next);
+      await syncRows($);
+      return { value: next, isChanged: true };
+    }
+  }
+}
+
+// What this module last wrote of the rows' state, by key, as JSON: a key is written again only when
+// what it holds changed. A new module, or the session after /clear, writes every key again.
+const rowsWritten = new Map<string, string>();
+// One sync at a time, each from the book as it stands when it starts: a sync asked for while one runs
+// waits for it, and asks made meanwhile share that one.
+let rowsSync: Promise<void> = Promise.resolve();
+let rowsQueued: Promise<void> | undefined;
+// A sync to try again the keys whose writes failed.
+let rowsRetry: unknown;
+function syncRows($: EngineInterface): Promise<void> {
+  rowsQueued ??= rowsSync.then(() => {
+    rowsQueued = undefined;
+    return writeRows($).catch((error) =>
+      $.ui.log(`threads: the rows' state is behind: ${String(error)}`, {
+        to: "debug",
+      }),
+    );
+  });
+  rowsSync = rowsQueued;
+  return rowsQueued;
+}
+// Forgets what was written, for a state that starts anew: the next sync writes every key.
+function resetRows($: EngineInterface) {
+  rowsWritten.clear();
+  return syncRows($);
+}
+
+async function writeRows($: EngineInterface) {
+  const [b, o] = await Promise.all([read($, book), readBoot($)]);
+  const writes: Promise<unknown>[] = [];
+  // Each write names its key at its own call: the engine lists what a module reads and writes.
+  // A key counts as written once its write lands: one that fails is written again at the next sync.
+  const put = (key: string, value: unknown, write: () => Promise<unknown>) => {
+    const json = JSON.stringify(value);
+    if (rowsWritten.get(key) === json) return;
+    rowsWritten.set(key, json);
+    writes.push(
+      write().catch((error) => {
+        if (rowsWritten.get(key) === json) rowsWritten.delete(key);
+        writeFailed($, "write the rows' state", error);
+        rowsRetry ??= $.clock.after(RETRY_MS, () => {
+          rowsRetry = undefined;
+          void syncRows($);
+        });
+      }),
+    );
+  };
+  const index = rowIndexOf(b, o);
+  put("index", index, () =>
+    $.state.set(
+      { plugin: "threads", key: "rowIndex" },
+      { shape: rowIndex.shape!, value: index },
+    ),
+  );
+  const putRow = (uuid: string, ms: Message[]) =>
+    put(`row:${uuid}`, ms, () =>
+      $.state.set(
+        { plugin: "threads", key: "rows", id: uuid },
+        { shape: ROWS_SHAPE, value: ms },
+      ),
+    );
+  const putQuestion = (id: string, q: Question | null) =>
+    put(`q:${id}`, q, () =>
+      $.state.set(
+        { plugin: "threads", key: "questions", id },
+        { shape: QUESTIONS_SHAPE, value: q },
+      ),
+    );
+  const rows = messagesByRow(b);
+  for (const [uuid, ms] of rows) putRow(uuid, ms);
+  const questions = new Set(b.questions.map((q) => q.id));
+  for (const q of b.questions) putQuestion(q.id, q);
+  // A row or question that the book no longer holds reads as holding nothing.
+  for (const key of [...rowsWritten.keys()]) {
+    if (key.startsWith("row:") && !rows.has(key.slice(4)))
+      putRow(key.slice(4), []);
+    if (key.startsWith("q:") && !questions.has(key.slice(2)))
+      putQuestion(key.slice(2), null);
+  }
+  await Promise.all(writes);
 }
 
 // The book's initial value is made before any clock, so its main is undated (0) until a hook dates it:
@@ -318,8 +990,11 @@ async function restore($: EngineInterface) {
   const stored = (await $.store.get(`book:${id}`)) as
     Parameters<typeof readBook>[0] | undefined;
   // A book in the store or in the state, in any shape either may hold, reads in Book's shapes.
-  if (isFresh && stored && Array.isArray(stored.threads))
+  if (isFresh && stored && Array.isArray(stored.threads)) {
     await track($, book, () => readBook(stored));
+    // The store keeps it again in the shape it now reads in.
+    markStale($);
+  }
   // A fresh session's main is dated by its start.
   else if (isFresh && current.threads[0].createdAt === 0)
     await track($, book, (b) => datedMain(b, now));
@@ -329,49 +1004,25 @@ async function restore($: EngineInterface) {
     // that unloaded.
     if (!isFresh) markStale($);
   }
-  // The list's rows above a thread, as the person last set them in any session.
-  const listRows = await $.store.get(LIST_ROWS);
-  if (typeof listRows === "number")
-    await update($, split, (s) => ({ ...s, listRows }));
   const index = ((await $.store.get(INDEX)) ?? {}) as Record<string, number>;
   const kept: Record<string, number> = { [id]: now };
   for (const [sid, at] of Object.entries(index)) {
     if (sid === id) continue;
-    if (now - at > KEEP_MS) await $.store.delete(`book:${sid}`);
+    if (now - at > KEEP_MS)
+      for (const key of [
+        "book",
+        "drafts",
+        "working",
+        "background",
+        "sections",
+        "version",
+        "reloads",
+      ])
+        await $.store.delete(`${key}:${sid}`);
     else kept[sid] = at;
   }
   await $.store.set(INDEX, kept);
 }
-
-// A card's first line, its title: the bold id, a button to the question's subthread unless the card is
-// drawn there already, and once settled, Answered or Retracted with its age.
-const cardTitle = (
-  ui: Ui,
-  q: Question,
-  key: string,
-  onOpen: (() => void) | undefined,
-  state?: { text: string; color?: string; dim?: boolean; ago?: string },
-) => {
-  const { Box, Button, Text } = ui;
-  return (
-    <Box flexDirection="row" marginBottom={1}>
-      {onOpen === undefined ? (
-        <Text bold>{q.id}</Text>
-      ) : (
-        <Button key={key} plain onPress={onOpen}>
-          <Text bold>{q.id}</Text>
-        </Button>
-      )}
-      {state !== undefined && <Text dimColor> ─ </Text>}
-      {state !== undefined && (
-        <Text bold color={state.color} dimColor={state.dim}>
-          {state.text}
-        </Text>
-      )}
-      {state?.ago !== undefined && <Text dimColor> · {state.ago}</Text>}
-    </Box>
-  );
-};
 
 // A status with its leading verb in the verb's own color and the rest dim.
 const statusText = (
@@ -415,13 +1066,9 @@ export const ago = (now: number, at: number) => {
           : `${Math.min(999, Math.round(d / 365))}y`;
 };
 
-// Shows a thread at its first unread message, under the Unread line, or at its latest when it has none: a
-// docked thread scrolls itself (lift 0 is its foot), and an inline pane is moved to the Unread line or its end.
-// Entering a thread or leaving it, the user has seen what it holds.
-// With a question, it shows the question's subthread within the thread, which reads only what it holds.
-// It is a new place in the pane's history, unless `move` says it is Back or Forward.
-// A closed thread's row stays among the open threads' while it is unread, and while the view
-// shows it, if it was unread when the user opened it; read and left, it moves into the closed fold.
+// A closed thread's row stays among the open threads' while it is unread, and while the main view is
+// filtered to it, if it was unread when the user filtered to it; read and left, it moves into the closed
+// fold.
 function isAboveFold(b: Book, v: View, t: Thread): boolean {
   return t.status === "open" || unread(b, t) > 0 || v.keptUp === t.id;
 }
@@ -444,357 +1091,250 @@ async function hideFolded($: EngineInterface) {
     await select($, null);
 }
 
+// The filter a view sets on the main view: none while it shows the whole conversation.
+const filterOf = (v: View): Filter | undefined =>
+  v.selected === null
+    ? undefined
+    : {
+        thread: v.selected,
+        ...(v.question === undefined ? {} : { question: v.question }),
+      };
+
+// What this module last read of `boot`, for a press that scrolls before it awaits anything.
+let bootSeen: Boot | undefined;
+async function readBoot($: EngineInterface): Promise<Boot> {
+  bootSeen = await read($, boot);
+  return bootSeen;
+}
+
+// The rows of the main view on screen now, by uuid, as their drawings last said.
+const onScreen = new Set<string>();
+
+// The main view's size in cells, as its rows last said: where the middle of the screen is.
+const viewSize = { rows: 40, columns: 100 };
+
+// Rows an entry of the filtered main view takes, roughly: its text wrapped at the width, and the blank
+// line under it; an event's one line.
+const rowsOfEntry = (x: Entry, cols: number) =>
+  x.kind === "event"
+    ? 1
+    : x.text
+        .split("\n")
+        .reduce(
+          (n, line) =>
+            n + Math.max(1, Math.ceil(line.length / Math.max(1, cols - 4))),
+          1,
+        );
+
+// Where to move the main view so that a filter's first unread message comes near the middle of the
+// screen. Either the earliest row before it whose rows, with those between, come to about half the
+// screen goes to the top, or, when the rows before it cannot come near that (one too tall to leave it on
+// screen), its own row goes to the middle; whichever leaves it nearer the middle. A row is one engine row
+// whatever parts of it the filter shows.
+const aboveMiddle = (
+  b: Book,
+  o: Boot,
+  f: Filter,
+  first: Message,
+  size: { rows: number; columns: number },
+): UiScrollArgs => {
+  const entries = filtered(b, f);
+  const at = entries.indexOf(first);
+  if (at < 0) return { to: { requestId: first.uuid! }, block: "center" };
+  const half = Math.floor(size.rows / 2);
+  // The rows the first unread message's own row takes from it down.
+  let own = 0;
+  for (const x of entries.slice(at)) {
+    if (x.kind === "event" || x.uuid !== first.uuid) break;
+    own += rowsOfEntry(x, size.columns);
+  }
+  let row = first.uuid!;
+  let height = 0;
+  for (const x of entries.slice(0, at).reverse()) {
+    if (x.kind !== "event" && (x.uuid === undefined || isOffscreen(o, x)))
+      break;
+    const h = rowsOfEntry(x, size.columns);
+    if (height + h > size.rows - 4) break;
+    height += h;
+    if (x.kind !== "event") row = x.uuid!;
+    if (height >= half) break;
+  }
+  const centred = half - Math.floor(own / 2);
+  return own < size.rows && Math.abs(centred - half) < Math.abs(height - half)
+    ? { to: { requestId: first.uuid! }, block: "center" }
+    : { to: { requestId: row }, block: "start" };
+};
+
+// Where the main view moves to as the filter changes. Filtered to a thread, its first unread message
+// goes near the middle of the screen, or, with nothing unread, its latest row to the foot; one from before
+// a compaction is in the Earlier block above the first row. Shown whole again, the main view keeps at
+// its top the earliest row the filter had on screen.
+export const scrollFor = (
+  b: Book,
+  o: Boot,
+  to: Filter | undefined,
+  shown: ReadonlySet<string>,
+  size: { rows: number; columns: number },
+): UiScrollArgs | undefined => {
+  if (to === undefined) {
+    const top = b.messages.find(
+      (m) => m.uuid !== undefined && shown.has(m.uuid),
+    );
+    return top?.uuid === undefined
+      ? undefined
+      : { to: { requestId: top.uuid }, block: "start" };
+  }
+  const first = firstUnreadOf(b, to);
+  if (first !== undefined && isOffscreen(o, first)) {
+    const top = firstOnscreen(b, o);
+    return top?.uuid === undefined
+      ? undefined
+      : { to: { requestId: top.uuid }, block: "start" };
+  }
+  if (first?.uuid !== undefined) return aboveMiddle(b, o, to, first, size);
+  const latest = filtered(b, to)
+    .filter(
+      (x): x is Message =>
+        x.kind !== "event" && x.uuid !== undefined && !isOffscreen(o, x),
+    )
+    .at(-1);
+  return latest?.uuid === undefined
+    ? undefined
+    : { to: { requestId: latest.uuid }, block: "end" };
+};
+
+// Moves the main view to a waiting question's card, where Claude asked it, during the person's press. A
+// question asked without a known row goes by the row its card last drew in.
+const cardRow = new Map<string, string>();
+function jumpToCard($: EngineInterface, q: Question) {
+  const row = q.askedIn ?? cardRow.get(q.id);
+  if (row === undefined) return say($, `threads: ${q.id}'s card is not drawn.`);
+  try {
+    void $.ui
+      .scroll({ to: { requestId: row }, block: "center" })
+      .catch(() => undefined);
+  } catch {
+    // A surface that cannot scroll its main view: the card is where Claude asked it.
+  }
+}
+
+// Filters the main view to a thread, or to a question's subthread in it, or (null) shows the whole
+// conversation again, and moves the main view to where `scrollFor` says, or to `at`. A press calls it
+// before it awaits anything: the engine moves the main view only while the person's own gesture is
+// dispatched, so the move is worked out from what the module last drew.
+function filterTo(
+  $: EngineInterface,
+  id: string | null,
+  question?: string,
+  at?: UiScrollArgs,
+) {
+  const b = lastOf(book);
+  const target =
+    at ??
+    (b === undefined || bootSeen === undefined
+      ? undefined
+      : scrollFor(
+          b,
+          bootSeen,
+          id === null
+            ? undefined
+            : { thread: id, ...(question === undefined ? {} : { question }) },
+          onScreen,
+          viewSize,
+        ));
+  if (target !== undefined) void $.ui.scroll(target).catch(() => undefined);
+  return select($, id, question);
+}
+
+// Sets the filter, which the main view's rows draw from. The divider marks the first message unread when
+// the filter came.
 async function select(
   $: EngineInterface,
   id: string | null,
   question?: string,
-  anchor?: number,
-  move?: Move,
 ) {
+  // The rows redraw for the new filter, and those on screen say so again.
+  clearCards($);
   const was = await look($, view);
-  // The field points back at the new view's own thread, keeping what was typed as the note it was for.
-  await keepTyped($, was);
-  const left = was.question ?? was.selected;
   const b = await look($, book);
   const parent = id === null ? undefined : threadOf(b, id);
   const q =
-    question === undefined || id === null
+    question === undefined || parent === undefined
       ? undefined
-      : questionOf(b, question, id);
-  const entries =
+      : questionOf(b, question, parent.id);
+  const first =
     parent === undefined
-      ? []
-      : q === undefined
-        ? historyOf(b, parent.id)
-        : subEntries(b, q);
-  const firstAt =
-    parent === undefined ? -1 : entries.findIndex((x) => !isRead(b, parent, x));
-  const first = firstAt >= 0 ? entries[firstAt] : undefined;
-  // Opening marks the thread read, so a closed thread that was above the fold is kept there until
-  // the user leaves it.
+      ? undefined
+      : firstUnreadOf(b, {
+          thread: parent.id,
+          ...(q === undefined ? {} : { question: q.id }),
+        });
+  // A closed thread above the fold is kept there while the filter shows it, as it is read.
   const keptUp =
     parent?.status === "closed" && isAboveFold(b, was, parent)
       ? parent.id
       : undefined;
-  const seen = [left, q?.id ?? id].filter((x): x is string => x !== null);
-  if (seen.length > 0) await change($, (b) => markSeen(b, seen));
-  await update($, paneView, () => ({
-    lift: 0,
-    details: false,
-    toUnread: first !== undefined || anchor !== undefined ? true : undefined,
-  }));
+  const selected = parent === undefined ? null : parent.id;
   await track($, view, (v) => ({
     ...v,
-    ...travelled(v, { selected: id, question: q?.id }, move),
-    // A closed thread in the fold has its row in the list only while the fold is open, so opening
-    // one opens it.
+    // A filter shows in the band, so filtering, from a tag in the conversation, shows it again.
+    ...(selected === null ? {} : { bandHidden: false }),
+    // A closed thread in the fold has its row in the list only while the fold is open, so filtering
+    // to one opens it.
     ...(parent?.status === "closed" && keptUp === undefined
       ? { showClosed: true }
       : {}),
     keptUp,
-    selected: id,
+    selected,
     question: q?.id,
-    noteFor: undefined,
     unreadFrom: first?.id,
-    anchor,
   }));
-  if (id === null) return;
-  if (anchor !== undefined || first !== undefined)
-    await $.ui
-      .scroll({
-        in: PANE,
-        to: { key: anchor !== undefined ? ANCHOR : UNREAD },
-        block: "start",
-      })
-      .catch(() => undefined);
-  else await toEnd($);
 }
-
-const ANCHOR = "anchor";
-
-// How the pane reached a place: by Back or Forward, or else as a new place.
-type Move = "back" | "forward";
-
-// How many places Back and Forward each keep.
-const MAX_PLACES = 50;
-
-const placeOf = (v: View): Place => ({
-  selected: v.selected,
-  ...(v.question === undefined ? {} : { question: v.question }),
-});
-
-const isSame = (a: Place, b: Place) =>
-  a.selected === b.selected && a.question === b.question;
-
-// The pane's history once it goes from the view's place to another: Back takes the latest place
-// behind and puts this one ahead, Forward the other way round, and a new place goes behind with
-// nothing left ahead, as a browser's does. Staying put changes nothing.
-const travelled = (
-  v: View,
-  to: Place,
-  move?: Move,
-): Pick<View, "back" | "forward"> => {
-  const here = placeOf(v);
-  const back = v.back ?? [];
-  const forward = v.forward ?? [];
-  if (move === "back")
-    return {
-      back: back.slice(0, -1),
-      forward: [...forward, here].slice(-MAX_PLACES),
-    };
-  if (move === "forward")
-    return {
-      back: [...back, here].slice(-MAX_PLACES),
-      forward: forward.slice(0, -1),
-    };
-  if (isSame(here, to)) return { back, forward };
-  return { back: [...back, here].slice(-MAX_PLACES), forward: [] };
-};
-
-// Goes Back or Forward in the pane's history, when there is a place that way.
-async function travel($: EngineInterface, move: Move) {
-  const v = await look($, view);
-  const to = (move === "back" ? v.back : v.forward)?.at(-1);
-  if (to !== undefined)
-    await select($, to.selected, to.question, undefined, move);
-}
-
-// The pane's Back and Forward, ← and →: each dim, and pressing it does nothing, while there is no
-// place that way, so the two keep their places in the focus ring.
-const travelButtons = ($: EngineInterface, ui: Ui, v: View) => {
-  const { Button } = ui;
-  const button = (move: Move, glyph: string) => {
-    const isOpen = ((move === "back" ? v.back : v.forward) ?? []).length > 0;
-    return (
-      <Button
-        key={`hist:${move}`}
-        plain
-        dimColor={!isOpen}
-        onPress={() => void (isOpen ? travel($, move) : undefined)}
-      >
-        {glyph}
-      </Button>
-    );
-  };
-  return [button("back", "←"), button("forward", "→")];
-};
-
-// The keys of a drawing's focusable elements, in the order the ring walks them.
-export const focusables = (el: unknown, out: string[] = []): string[] => {
-  if (Array.isArray(el)) {
-    for (const x of el) focusables(x, out);
-    return out;
-  }
-  if (el === null || typeof el !== "object") return out;
-  const x = el as {
-    type?: unknown;
-    props?: { key?: unknown };
-    children?: unknown;
-  };
-  if (x.type === "Button" || x.type === "Input" || x.type === "Select")
-    out.push(typeof x.props?.key === "string" ? x.props.key : "");
-  focusables(x.children, out);
-  return out;
-};
 
 // The bullet opening a reply. Claude Code draws ⏺ on macOS and ● elsewhere, where ⏺ can draw as an
 // emoji; a plugin cannot read the platform, so ●, which every terminal draws as text.
 const BULLET = "●";
 
-// Opens the pane at a message in a thread or subthread, from the main view.
-async function jumpTo(
-  $: EngineInterface,
-  thread: string,
-  question: string | undefined,
-  anchor: number,
-) {
-  await select($, thread, question, anchor);
-  await $.ui.open({ id: PANE, title: TITLE });
-  await $.ui
-    .scroll({ in: PANE, to: { key: ANCHOR }, block: "start" })
-    .catch(() => undefined);
+// Filters the main view to the thread, or the question's subthread, that a reference in a reply names.
+function openRef($: EngineInterface, ref: Ref) {
+  return filterTo($, ref.thread, ref.question);
 }
 
-const UNREAD = "unread";
-
-// What the pane's field writes to: a question's note while pointed at it, else the subthread's question
-// or the thread.
-const fieldTarget = (v: View) =>
-  v.noteFor !== undefined ? `note:${v.noteFor}` : `${v.question ?? v.selected}`;
-
-// The key of the pane's message field: its target, and the target's generation. The engine keeps a
-// field's text by its key, across redraws and unmounts, empties it on Enter, and draws `value` only when
-// it differs from what it last drew under that key. So a note's field, which must open on the kept
-// note, takes a key never drawn before each time it is pointed at; a thread's field moves on only when
-// it sends, and pointing at a question and back returns to its own key, with what was typed there.
-const fieldKey = (v: View) =>
-  `msg:${fieldTarget(v)}:${v.fieldGens?.[fieldTarget(v)] ?? 0}`;
-
-// The view's field generations with a target's moved on, so its field draws under a fresh key.
-const bumpGen = (v: View, target: string) => ({
-  ...v.fieldGens,
-  [target]: (v.fieldGens?.[target] ?? 0) + 1,
-});
-
-// What the pane's field holds as typed, by the field's key: kept outside every atom, so a key typed
-// draws nothing, and read only when the card's ✎ keeps the note it holds.
-let typed: { key: string; text: string } | undefined;
-
-// What the field holds as typed for the question it is pointed at, when it was typed under the key the
-// view draws now; undefined when nothing was.
-const typedFor = (v: View): string | undefined =>
-  v.noteFor !== undefined && typed?.key === fieldKey(v)
-    ? typed.text
-    : undefined;
-
-// Keeps what the field holds, typed and not entered, as the note of the question it is pointed at, as
-// Enter does.
-async function keepTyped($: EngineInterface, v: View) {
-  const text = typedFor(v);
-  if (v.noteFor !== undefined && text !== undefined)
-    await note($, v.noteFor, text.trim());
+// Filters the main view to a question's subthread, from its card.
+function openSubthread($: EngineInterface, q: Question) {
+  return filterTo($, q.thread, q.id);
 }
-
-// Points the pane's field at a question for its note, or back at the thread when it was already, and
-// puts the keyboard there. Moved on, it keeps what the field holds as the note of the question it was at, as Enter
-// does.
-async function noteIn($: EngineInterface, q: Question) {
-  // What was typed for the question it was pointed at is kept, whichever card's ✎ moves it.
-  await keepTyped($, await look($, view));
-  const v = await track($, view, (w) => ({
-    ...w,
-    noteFor: w.noteFor === q.id ? undefined : q.id,
-    // Pointed at, the note's field opens on the kept note; pointed back, the thread's keeps its text.
-    ...(w.noteFor === q.id ? {} : { fieldGens: bumpGen(w, `note:${q.id}`) }),
-  }));
-  typed = undefined;
-  // A press in the pane leaves the keyboard where it was, often in the prompt: the pane asks for it
-  // first. The engine grants it only over an empty prompt, so typed text there is never taken from.
-  await $.ui.open({ id: PANE, title: TITLE, focus: true });
-  await $.ui
-    .focus({ requestId: PANE, key: fieldKey(v) })
-    .catch(() => undefined);
-}
-
-// Opens the pane at the thread, or the question's subthread, that a reference in a reply names.
-async function openRef($: EngineInterface, ref: Ref) {
-  await select($, ref.thread, ref.question);
-  await $.ui.open({ id: PANE, title: TITLE, focus: true });
-}
-
-// Opens a question's subthread, from its card in the pane or in the main view, which opens the pane.
-async function openSubthread(
-  $: EngineInterface,
-  q: Question,
-  site: "pane" | "transcript",
-) {
-  await select($, q.thread, q.id);
-  if (site === "transcript") await $.ui.open({ id: PANE, title: TITLE });
-}
-
-// Moves the pane's window to its end: a nicety that a surface with no window to move refuses.
-const toEnd = ($: EngineInterface) =>
-  $.ui.scroll({ in: PANE, to: "end" }).catch(() => undefined);
-
-// Rows a block of text takes at a width, roughly: Markdown wraps at words, so a little more than cut.
-const rowsOf = (text: string, cols: number) =>
-  text
-    .split("\n")
-    .reduce(
-      (n, line) =>
-        n + Math.max(1, Math.ceil(line.length / Math.max(1, cols - 4))),
-      0,
-    );
-
-// The first rows of a long text, cut at a word with an ellipsis, as Markdown wraps it roughly.
-const cutRows = (text: string, cols: number, rows: number) => {
-  const width = Math.max(1, cols - 4);
-  const kept: string[] = [];
-  let left = rows;
-  for (const line of text.split("\n")) {
-    const need = Math.max(1, Math.ceil(line.length / width));
-    if (need <= left) {
-      kept.push(line);
-      left -= need;
-      continue;
-    }
-    const room = left * width - 1;
-    const cut = line.slice(0, room);
-    const atWord = cut.lastIndexOf(" ");
-    kept.push(`${atWord > room / 2 ? cut.slice(0, atWord) : cut}…`);
-    break;
-  }
-  return kept.join("\n");
-};
 
 type Ui = ReturnType<EngineInterface["ui"]["resolve"]>;
 
 // A question's draft before anything is picked or noted.
 const NO_DRAFT: Draft = { picks: [], note: "" };
 
-// What a kept note is called on its card: the whole answer when the question has no options.
-const notePrefix = (q: Question) =>
-  optionsOf(q).length === 0 ? "Answer: " : "Note: ";
-
-// The kept note a card in the pane draws under its options: none while the field is pointed at it.
-const keptNote = (q: Question, d: Draft | undefined, noteFor?: string) =>
-  noteFor === q.id || d === undefined || d.note.trim() === ""
-    ? undefined
-    : d.note.trim();
-
-// Rows a question's card takes in the pane, roughly, as `questionCard` draws it.
-export const cardRows = (
-  q: Question,
-  d: Draft | undefined,
-  noteFor: string | undefined,
-  cols: number,
-) => {
-  const note = keptNote(q, d, noteFor);
-  const options = optionsOf(q);
-  return (
-    // The frame and the ✎ row, the title and the blank under it, and the text.
-    5 +
-    rowsOf(q.text, cols) +
-    // A kept note, and the blank under it.
-    (note === undefined ? 0 : 1 + rowsOf(`${notePrefix(q)}${note}`, cols)) +
-    rowsOf(q.context ?? "", cols) +
-    // "Pick one:" between blank lines, then each option.
-    (options.length === 0 ? 0 : 3) +
-    options.reduce(
-      (m, o) => m + 2 + (o.description ? rowsOf(o.description, cols) : 0),
-      0,
-    )
-  );
-};
-
 // An option's mark on a card: a checklist's box, or a choice's radio.
 const markOf = (q: Question, isPicked: boolean) =>
   q.multiSelect ? (isPicked ? "[x]" : "[ ]") : isPicked ? "(•)" : "( )";
 
-// The label of a card's ✎ button before a note is kept: an answer for a question without options,
-// else a note, said to go with the picks once there are some.
-const noteLabel = (q: Question, d: Draft, inPrompt: boolean) => {
-  const where = inPrompt ? " in the prompt" : "";
-  return optionsOf(q).length === 0
-    ? `✎ Answer ${q.id}${where}…`
-    : d.picks.length > 0
-      ? `✎ Add a note${where}; it goes with what you picked…`
-      : `✎ Note, or an answer of your own${inPrompt ? "," : ""}${where}…`;
-};
+// The label of a card's ✎ button: to change the note the card keeps, or else to write an answer for a
+// question without options, or a note, said to go with the picks once there are some.
+const noteLabel = (q: Question, d: Draft) =>
+  d.note.trim() !== ""
+    ? `✎ Change the note in the prompt…`
+    : optionsOf(q).length === 0
+      ? `✎ Answer ${q.id} in the prompt…`
+      : d.picks.length > 0
+        ? `✎ Add a note in the prompt; it goes with what you picked…`
+        : `✎ Note, or an answer of your own, in the prompt…`;
 
-// An open question as the user answers it: its text and context, its options to pick, a preview of the
-// last one picked, and a ✎ button for a note or an answer of their own. In the pane the button points
-// the pane's one field at the question. The transcript draws the card where Claude asked it, and a
-// transcript row never holds the keyboard (only a pane and the band, when it is on, do), so there the button starts
-// "q1: " in the prompt box for the note, and the picks made on the card join it when it is sent.
+// An open question as the user answers it, where Claude asked it in the main view: its text and context,
+// its options to pick, a preview of the last one picked, and a ✎ button for a note or an answer of their
+// own. A transcript row never holds the keyboard, so the button starts "q1: " in the prompt box for the
+// note, and the picks made on the card join it when it is sent.
 function questionCard(
   $: EngineInterface,
   ui: Ui,
   q: Question,
   draft: Draft | undefined,
-  site: "pane" | "transcript",
-  inSubthread = false,
-  noteFor?: string,
+  inSubthread: boolean,
 ) {
   const { Box, Button, Markdown, Text } = ui;
   const d = draft ?? NO_DRAFT;
@@ -802,35 +1342,27 @@ function questionCard(
   const preview = options
     .filter((o) => d.picks.includes(o.label) && o.preview)
     .at(-1)?.preview;
-  // In the pane, each question waiting draws in a frame of its own, to tell it from the next one and
-  // from the messages around it.
-  const title = cardTitle(
-    ui,
-    q,
-    `sub:${q.id}`,
-    inSubthread ? undefined : () => void openSubthread($, q, site),
-  );
   return (
-    <Box
-      key={`q:${q.id}`}
-      flexDirection="column"
-      {...(site === "pane"
-        ? { borderStyle: "round", borderColor: "warning", paddingX: 1 }
-        : {})}
-    >
-      {site === "pane" && title}
-      <Markdown text={site === "pane" ? q.text : `**${q.id}** ${q.text}`} />
-      {site !== "pane" && !inSubthread && (
+    <Box key={`q:${q.id}`} flexDirection="column">
+      <Markdown
+        text={`**${q.id}**${q.revision ? ` (${versionOf(q.revision)})` : ""} ${q.text}`}
+      />
+      {!inSubthread && (
         <Box>
           <Button
             key={`sub:${q.id}`}
             plain
             dimColor
-            onPress={() => void openSubthread($, q, site)}
+            onPress={() => void openSubthread($, q)}
           >
             ▸ {q.id}'s subthread
           </Button>
         </Box>
+      )}
+      {q.revision && q.changed && (
+        <Text dimColor>
+          Changed in {versionOf(q.revision)}: {q.changed}
+        </Text>
       )}
       {q.context && <Markdown text={q.context} />}
       {options.length > 0 && (
@@ -846,7 +1378,8 @@ function questionCard(
             <Button
               key={`opt:${q.id}:${i}`}
               plain
-              onPress={() => void pick($, q, o.label)}
+              dimColor={d.none === true}
+              onPress={() => void (d.none ? undefined : pick($, q, o.label))}
             >
               {markOf(q, isPicked)} <Text bold={isPicked}>{o.label}</Text>
               {o.recommended && <Text color="success"> (recommended)</Text>}
@@ -859,13 +1392,19 @@ function questionCard(
           </Box>
         );
       })}
-      {q.multiSelect && d.picks.length === 0 && (
-        <Box>
+      {q.multiSelect && options.length > 0 && (
+        <Box marginBottom={1}>
           <Button
             key={`none:${q.id}`}
-            label="Send with none checked"
-            onPress={() => void sendNone($, q)}
-          />
+            plain
+            dimColor={d.picks.length > 0}
+            onPress={() =>
+              void (d.picks.length > 0 ? undefined : pickNone($, q))
+            }
+          >
+            {markOf(q, d.none === true)}{" "}
+            <Text bold={d.none === true}>None of the above</Text>
+          </Button>
         </Box>
       )}
       {preview && (
@@ -873,66 +1412,72 @@ function questionCard(
           <Markdown text={preview} />
         </Box>
       )}
-      {site === "transcript" ? (
-        <Box>
-          <Button
-            key={`note:${q.id}`}
-            plain
-            dimColor
-            onPress={() => void answerInPrompt($, q)}
-          >
-            {noteLabel(q, d, true)}
-          </Button>
-        </Box>
-      ) : (
-        // The pane has one text field, at its foot: this points it at the question, so what is typed
-        // there is kept as the note, to go with the picks when the thread's answers are sent. A field
-        // in the card would sit inside its frame, and the engine cuts a field inset over 2 columns at
-        // one row instead of wrapping it.
-        <Box flexDirection="column">
-          {keptNote(q, d, noteFor) !== undefined && (
-            <Box marginBottom={1}>
-              <Text>
-                <Text dimColor>{notePrefix(q)}</Text>
-                {keptNote(q, d, noteFor)}
-              </Text>
-            </Box>
-          )}
-          <Box>
-            <Button
-              key={`note:${q.id}`}
-              plain
-              dimColor={noteFor !== q.id}
-              onPress={() => void noteIn($, q)}
-            >
-              {noteFor === q.id
-                ? "✎ Writing below; Enter or press again to keep it"
-                : d.note.trim() !== ""
-                  ? options.length === 0
-                    ? "✎ Change the answer…"
-                    : "✎ Change the note…"
-                  : noteLabel(q, d, false)}
-            </Button>
+      {d.note.trim() !== "" && (
+        <Box flexDirection="row">
+          <Text dimColor>Note: </Text>
+          <Box flexShrink={1}>
+            <Text>{d.note}</Text>
           </Box>
         </Box>
       )}
+      <Box>
+        <Button
+          key={`note:${q.id}`}
+          plain
+          dimColor
+          onPress={() => void answerInPrompt($, q)}
+        >
+          {noteLabel(q, d)}
+        </Button>
+      </Box>
     </Box>
   );
 }
 
-// Puts "q1: " in the prompt box for the user's note, on a line below what the box holds, never over it,
-// and not again while a line answers the question. The picks stay on the card, to change until the
-// message goes, when the prompt hook joins them to the note. From then on the answer goes from the
-// prompt alone: the main view's card shows no Send answer, and says to send it from the prompt.
+// Below a card: that its draft was made on a version the question no longer asks, and, while a line for the
+// note waits in the prompt, that Enter there keeps it on the card; once Send answers put the answer in
+// the prompt, that Enter there sends it.
+const cardFoot = (ui: Ui, q: Question, d: Draft | undefined) => {
+  const { Box, Text } = ui;
+  return (
+    <Box flexDirection="column">
+      {isStaleDraft(q, d) && (
+        <Text color="warning">
+          Drafted for {versionOf(d?.revision)}: check it against this version.
+          Sent as it is, it says it answers {versionOf(d?.revision)}.
+        </Text>
+      )}
+      {d?.inPrompt && (
+        <Text dimColor>
+          Your {q.id} line is in the prompt: Enter there keeps it on this card,
+          with the thread's other answers, until you press Send answers in the
+          band.
+        </Text>
+      )}
+      {d?.filled && (
+        <Text dimColor>
+          Your answer is in the prompt: Enter there sends it as it reads there.
+          A pick changed here does not change it.
+        </Text>
+      )}
+    </Box>
+  );
+};
+
+// Puts "q1: " in the prompt box for the user's note, with the note the card keeps, on a line below what
+// the box holds, never over it, and not again while a line answers the question. Enter there brings the
+// note back onto the card (notesOnly, in the prompt hook), for the band's Send answers to send with the
+// picks.
 async function answerInPrompt($: EngineInterface, q: Question) {
   const box = await $.prompt.read();
   const has = answersIn(await look($, book), box.text).includes(q.id);
+  const line = `${q.id}: ${(await look($, drafts))[q.id]?.note ?? ""}`;
   const filled = has
     ? { isFilled: true }
     : box.text.trim() === ""
-      ? await $.prompt.fill({ text: `${q.id}: ` })
+      ? await $.prompt.fill({ text: line })
       : await $.prompt.fill({
-          text: `${box.text.endsWith("\n") ? "" : "\n"}${q.id}: `,
+          text: `${box.text.endsWith("\n") ? "" : "\n"}${line}`,
           mode: "append",
         });
   if (filled.isFilled)
@@ -945,61 +1490,11 @@ async function answerInPrompt($: EngineInterface, q: Question) {
     }));
 }
 
-// The docked thread view scrolls itself above a message field pinned at its foot. Its render notes
-// here how far its content may lift, which the scroll hook clamps to.
-const foot = { pinned: false, maxLift: 0, lift: 0 };
-
-// The docked list scrolls its rows in a window of its own under its pinned titles. Its render notes
-// here the row the window starts at, the most it may, its rows and all the list's rows.
-const listWin = { lift: 0, max: 0, rows: 0, lines: 0 };
-
-// How the docked pane was last laid out: the rows from its top through the divider that are the
-// list's (all of them while no thread is open), and the most rows the list may take above a thread.
-const layout = { docked: false, listBottom: 0, maxListRows: 1 };
-
-// Where the person last put the pane's focus ring: on the list (its rows, its titles, the divider's
-// buttons) or on the thread's view.
-let focusIn: "list" | "view" = "view";
-const LIST_KEYS = /^(?:t|s|x|xs|sort|split):|^closed$/;
-
-// Rows the thread's view keeps at least below the list: its head, a row or two of history, the field.
-const MIN_VIEW_ROWS = 10;
-
-// The rows the list takes above a thread: as the person set them by dragging the divider, else its own
-// rows up to a third of the pane, within what the pane holds.
-const listRowsFor = (sp: Split, bodyRows: number) =>
-  Math.max(
-    1,
-    Math.min(
-      sp.listRows ?? Math.max(3, Math.floor((bodyRows - 3) / 3)),
-      bodyRows - 3 - MIN_VIEW_ROWS,
-    ),
-  );
-
-// Waits this long after the last resize before the store keeps it, so a drag writes it once.
-const KEEP_SPLIT_MS = 1_000;
-let splitTimer: Timer | undefined;
-
-// Sets the rows the list takes above a thread, within what the pane holds and what the list has, and
-// keeps them in the store.
-async function resize($: EngineInterface, rows: number) {
-  const n = Math.max(1, Math.min(Math.round(rows), layout.maxListRows));
-  const sp = await read($, split);
-  if (sp.listRows === n) return;
-  await update($, split, (s) => ({ ...s, listRows: n }));
-  splitTimer?.cancel();
-  splitTimer = $.clock.after(KEEP_SPLIT_MS, () => {
-    splitTimer = undefined;
-    void $.store.set(LIST_ROWS, n).catch(() => undefined);
-  });
-}
-
-// Gives the list back the rows it takes by itself, and forgets the set size in every session.
-async function autoSize($: EngineInterface) {
-  splitTimer?.cancel();
-  splitTimer = undefined;
-  await update($, split, (s) => ({ ...s, listRows: undefined }));
-  await $.store.delete(LIST_ROWS).catch(() => undefined);
+// Empties the prompt box of the notes a dropped prompt put back there, unless the person changed it
+// since. Claude Code 2.1.331 puts a dropped prompt's text back into the box once the hook has answered.
+async function emptyBox($: EngineInterface, text: string) {
+  const box = await $.prompt.read();
+  if (box.text.trim() === text.trim()) await $.prompt.fill({ text: "" });
 }
 
 async function pick($: EngineInterface, q: Question, label: string) {
@@ -1019,187 +1514,287 @@ async function pick($: EngineInterface, q: Question, label: string) {
         picks,
         note: d.note,
         ...(d.inPrompt ? { inPrompt: true as const } : {}),
+        ...(d.filled ? { filled: true as const } : {}),
+        ...draftedOn(q),
       },
     };
   });
 }
 
-// Sets a question's drafted note, as the pane's field sends it.
-async function note($: EngineInterface, id: string, text: string) {
-  await track($, drafts, (all) => ({
-    ...all,
-    [id]: { ...(all[id] ?? NO_DRAFT), note: text },
-  }));
-}
-
-// Sends a checklist with nothing checked, beside the thread's other drafted answers.
-function sendNone($: EngineInterface, q: Question) {
-  const note = lastOf(drafts)?.[q.id]?.note ?? "";
-  return sendAnswers($, q.thread, {
-    [q.id]: { picks: [], note, none: true as const },
+// Checks a checklist's None of the above, or unchecks it, keeping the note.
+async function pickNone($: EngineInterface, q: Question) {
+  await track($, drafts, (all) => {
+    const d = all[q.id] ?? NO_DRAFT;
+    return {
+      ...all,
+      [q.id]: {
+        picks: [],
+        note: d.note,
+        ...(d.none ? {} : { none: true as const }),
+        ...(d.inPrompt ? { inPrompt: true as const } : {}),
+        ...(d.filled ? { filled: true as const } : {}),
+        ...draftedOn(q),
+      },
+    };
   });
 }
 
-// Sends the thread's drafted answers as one message of the person's own, marks them sent, and clears
-// their drafts; the questions stay open until the session settles them. It submits before it awaits
-// anything (see submit), so it reads the book, drafts and view as the pane last drew them, with
-// `more` drafts on top. A message that does not enter takes back its marks and restores its drafts.
-async function sendAnswers(
-  $: EngineInterface,
-  thread: string,
-  more: Record<string, Draft> = {},
-) {
-  // Not drawn yet, they are read first, and the send is not vouched for as the person's.
-  if (lastOf(book) === undefined || lastOf(drafts) === undefined)
-    await Promise.all([look($, book), look($, drafts), look($, view)]);
-  const b = lastOf(book)!;
-  const v = lastOf(view);
-  const ds = { ...lastOf(drafts)!, ...more };
-  // What the field holds for the question it is pointed at goes too, entered or not.
-  const typedNote = v === undefined ? undefined : typedFor(v);
-  if (v?.noteFor !== undefined && typedNote !== undefined)
-    ds[v.noteFor] = { ...(ds[v.noteFor] ?? NO_DRAFT), note: typedNote.trim() };
-  const message = answerMessage(b, thread, ds);
-  if (message === undefined) return;
-  const ids = message.answered.map((a) => a.id);
-  const sending = submit($, message.text, "answers", ids);
-  const before = Object.fromEntries(
-    ids.flatMap((id) => (ds[id] === undefined ? [] : [[id, ds[id]]])),
+// Puts the thread's drafted answers in the prompt box as one message, on lines below what the box holds,
+// never over it, for the person's Enter to send. A prompt a plugin sends itself draws in the main view
+// under a label of the plugin's that no filter hides, so the person sends it as typed. A question the
+// box holds a line for already is left out. The drafts it put there are marked: Enter sends their lines
+// as they read, without the picks joined in again, and they stay on their cards until then.
+async function sendAnswers($: EngineInterface, thread: string) {
+  const [b, ds, box] = await Promise.all([
+    look($, book),
+    look($, drafts),
+    $.prompt.read(),
+  ]);
+  const inBox = new Set(answersIn(b, box.text));
+  const message = answerMessage(
+    b,
+    thread,
+    Object.fromEntries(Object.entries(ds).filter(([id]) => !inBox.has(id))),
   );
-  const wasSent = Object.fromEntries(
-    ids.map((id) => [id, questionOf(b, id)?.sent]),
-  );
-  await track($, drafts, (all) =>
-    Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))),
-  );
-  // A field pointed at a question now sent points back at the view's own thread or subthread.
-  await track($, view, (w) => ({
-    ...w,
-    noteFor:
-      w.noteFor !== undefined && ids.includes(w.noteFor)
-        ? undefined
-        : w.noteFor,
-  }));
-  await update($, paneView, (p) => ({ ...p, lift: 0 }));
-  await change($, (b, now) => markSent(b, message.answered, now));
-  const drop = await sending;
-  if (drop === undefined) return;
-  await track($, drafts, (all) => ({ ...all, ...before }));
-  await change($, (b) => restoreSent(b, wasSent));
-  say(
-    $,
-    `threads: your answers were not sent (${drop}). They are drafted on their cards again: send them once more.`,
-  );
-}
-
-// Sends text as the person's own message, kept in the outbox until its prompt row is recorded, with
-// where it was sent from and the questions it answers. It resolves with the reason when the prompt
-// does not enter, and with undefined when it does.
-//
-// It calls $.prompt.submit before it awaits anything, and so must the press or Enter that sends: the
-// engine takes a plugin's submit as the person's input only while the dispatch of their gesture
-// runs, and only then lifts the Stop that an interrupt sets. A prompt that does not enter (a hook's
-// drop, or the engine's: a Stop refuses it, and an interrupt discards one queued behind the turn)
-// leaves the outbox, and the caller gives the words back.
-async function submit(
-  $: EngineInterface,
-  text: string,
-  kind: Outgoing["kind"],
-  questions: string[],
-): Promise<string | undefined> {
-  const entering = $.prompt.submit({ text, asUser: true });
-  const out: Outgoing = {
-    text: text.trim(),
-    at: await $.clock.now(),
-    kind,
-    questions,
-  };
-  await update($, outbox, (o) => [...o, out]);
-  const entered = await entering;
-  if (entered.drop !== undefined) {
-    await update($, outbox, (o) =>
-      o.filter((x) => x.at !== out.at || x.text !== out.text),
+  if (message === undefined) {
+    say(
+      $,
+      "threads: the prompt holds these answers already: Enter sends them.",
     );
-    return entered.drop;
+    return;
   }
-  // Its row may have been recorded before it reached the outbox: then the turn it started holds it.
-  if ((await look($, book)).turn.prompt?.text === out.text)
-    await unsend($, out.text);
-  return undefined;
+  const filled =
+    box.text.trim() === ""
+      ? await $.prompt.fill({ text: message.text })
+      : await $.prompt.fill({
+          text: `${box.text.endsWith("\n") ? "" : "\n"}${message.text}`,
+          mode: "append",
+        });
+  if (!filled.isFilled) {
+    say(
+      $,
+      "threads: the prompt box did not take your answers: they are still on their cards.",
+    );
+    return;
+  }
+  const ids = message.answered.map((a) => a.id);
+  await track($, drafts, (all) => ({
+    ...all,
+    ...Object.fromEntries(
+      ids.map((id) => {
+        const { inPrompt: _, ...d } = all[id] ?? NO_DRAFT;
+        return [id, { ...d, filled: true as const }];
+      }),
+    ),
+  }));
 }
 
-// Tells the person why something they sent did not go: a toast, where the surface draws one.
+// Tells the person something the band did not do: a toast, where the surface draws one.
 function say($: EngineInterface, text: string) {
   try {
     $.ui.toast(text);
   } catch {
-    // A surface with no toasts: the words are back where the person sees them.
+    // A surface with no toasts: what the band shows says it too.
   }
 }
 
-// Gives back the words of a message from the pane's field that did not enter: into that field when
-// the pane shows it empty, or else into the prompt box, and says why.
-async function giveBack(
+// Whether a drawing of the main view filters it: everywhere but the terminal's main screen, where the
+// rows already printed into scrollback cannot be drawn again.
+const filters = (e: { viewport?: { isFullscreen?: boolean } }) =>
+  e.viewport?.isFullscreen !== false;
+
+// What the band's list says to a press where the main view cannot be filtered.
+const NO_FILTER =
+  "threads: the main view filters to a thread only in the fullscreen layout (the tui setting).";
+
+// The entries the user saw on screen in the filtered main view, kept a moment and marked read together.
+// A row names them, or how to find them in the book (`ids` a function), from inside its drawing, which
+// reads no book; those the book last seen holds as read already are left out, so a row drawn again
+// with nothing new on it writes nothing.
+const SEEN_MS = 500;
+const seenIds = new Set<number>();
+const seenLater: ((b: Book) => number[])[] = [];
+let seenTimer: Timer | undefined;
+function noteSeen(
   $: EngineInterface,
-  target: string,
-  text: string,
-  words: string,
-  drop: string,
+  ids: readonly number[] | ((b: Book) => number[]),
 ) {
-  const v = await look($, view);
-  const key = fieldKey(v);
-  const isEmpty = typed?.key !== key || typed.text.trim() === "";
-  if (fieldTarget(v) === target && v.noteFor === undefined && isEmpty) {
-    const w = await track($, view, (w) => ({
-      ...w,
-      fieldGens: bumpGen(w, target),
-    }));
-    typed = { key: fieldKey(w), text: words };
-    await update($, paneView, (p) => ({
-      ...p,
-      returned: { key: fieldKey(w), text: words },
-    }));
-    say(
-      $,
-      `threads: your message was not sent (${drop}). It is back in the pane's field: send it again.`,
-    );
-    return;
+  const b = lastOf(book);
+  if (typeof ids === "function" && b === undefined) seenLater.push(ids);
+  else {
+    const named = typeof ids === "function" ? ids(b!) : ids;
+    let isNew = false;
+    for (const id of b === undefined ? named : unreadIds(b, named))
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        isNew = true;
+      }
+    if (!isNew) return;
   }
-  const box = await $.prompt.read();
-  await $.prompt.fill(
-    box.text.trim() === "" ? { text } : { text: `\n${text}`, mode: "append" },
+  flushSeen($, SEEN_MS);
+}
+// Marks what was on screen read, a moment later in one change; a change that fails keeps the entries
+// for the next try.
+function flushSeen($: EngineInterface, after: number) {
+  seenTimer ??= $.clock.after(after, () => {
+    seenTimer = undefined;
+    const all = [...seenIds];
+    const later = seenLater.splice(0);
+    seenIds.clear();
+    void change($, (b) =>
+      markRead(b, [...all, ...later.flatMap((find) => find(b))]),
+    ).catch((error) => {
+      writeFailed($, "mark what was on screen read", error);
+      for (const id of all) seenIds.add(id);
+      seenLater.push(...later);
+      flushSeen($, RETRY_MS);
+    });
+  });
+}
+
+// Notes whether a row of the main view is on screen, for `scrollFor`, from its drawing's report.
+const noteOnScreen = (e: {
+  requestId: string;
+  props: { onScreen?: unknown };
+}) => {
+  if (e.props.onScreen === undefined || e.props.onScreen === null)
+    onScreen.delete(e.requestId);
+  else onScreen.add(e.requestId);
+};
+
+// The line above the first message that was unread when the filter came, across the row's width: a
+// rule longer than any row, wrapped and clipped to its first line.
+const unreadLine = (ui: Ui) => {
+  const { Box, Text } = ui;
+  return (
+    <Box key="unread" flexDirection="row" height={1} overflow="hidden">
+      <Text color="suggestion">─ Unread </Text>
+      <Box flexGrow={1} height={1} overflow="hidden">
+        <Text color="suggestion">{"─".repeat(1000)}</Text>
+      </Box>
+    </Box>
   );
-  say(
-    $,
-    `threads: your message was not sent (${drop}). It is in the prompt box: send it again.`,
+};
+
+// Above the first row the main view draws while it is filtered: the filter's entries from before a
+// compaction that this process does not draw as rows, from the book.
+function earlierBlock(
+  ui: Ui,
+  b: Book,
+  f: Filter,
+  o: Boot,
+  unreadFrom: number | undefined,
+) {
+  const entries = filtered(b, f).filter((x) => isOffscreen(o, x));
+  if (entries.length === 0) return undefined;
+  const { Box, Markdown, Text } = ui;
+  return (
+    <Box
+      key="earlier"
+      flexDirection="column"
+      borderStyle="round"
+      borderDimColor
+      paddingX={1}
+      marginBottom={1}
+      gap={1}
+    >
+      <Text dimColor>
+        Earlier in [[{f.question ?? f.thread}]], before the conversation was
+        compacted
+      </Text>
+      {entries.map((x) => (
+        <Box key={`earlier:${x.id}`} flexDirection="column">
+          {x.id === unreadFrom && unreadLine(ui)}
+          {x.kind === "event" ? (
+            <Text dimColor>· {entryText(x)}</Text>
+          ) : x.kind === "prompt" ? (
+            <Box flexDirection="row">
+              <Box width={2} flexShrink={0}>
+                <Text dimColor>❯</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Markdown text={x.text} />
+              </Box>
+            </Box>
+          ) : (
+            <Box flexDirection="row">
+              <Box width={2} flexShrink={0}>
+                <Text>{BULLET}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1}>
+                <Markdown text={displayText(x.text)} />
+              </Box>
+            </Box>
+          )}
+        </Box>
+      ))}
+    </Box>
   );
 }
 
-// The questions that messages in the outbox answer: their answers have not reached Claude yet.
-const awaited = (out: readonly Outgoing[]) => out.flatMap((x) => x.questions);
+// What a threads call did to the filter's thread, for its row in the filtered main view; undefined when
+// it changed none of what the filter shows.
+const callLine = (
+  b: Book,
+  f: Filter,
+  tool: string,
+  input: Record<string, unknown>,
+): string | undefined => {
+  if (tool === TOOL.thread) {
+    if (str(input.id) !== f.thread || f.question !== undefined)
+      return undefined;
+    const parts = [
+      input.reopen === true ? "reopened" : undefined,
+      str(input.title) === undefined ? undefined : `titled ${input.title}`,
+      str(input.status) === undefined ? undefined : `status: ${input.status}`,
+      str(input.summary) === undefined ? undefined : "summary updated",
+      str(input.close) === undefined ? undefined : `closed: ${input.close}`,
+    ].filter((x): x is string => x !== undefined);
+    return parts.length === 0 ? undefined : parts.join(" · ");
+  }
+  if (tool === TOOL.settle) {
+    const q = questionOf(b, str(input.question) ?? "");
+    if (q === undefined || q.thread !== f.thread) return undefined;
+    if (f.question !== undefined && f.question !== q.id) return undefined;
+    const answer = str(input.answer);
+    const hold = str(input.hold);
+    return answer !== undefined
+      ? `${q.id} answered: ${answer}`
+      : hold !== undefined
+        ? `${q.id} on hold: ${hold}`
+        : `${q.id} retracted: ${str(input.retract) ?? ""}`;
+  }
+  return undefined;
+};
 
-// Drops what the outbox holds of a prompt row's text: a row may hold several queued messages.
-async function unsend($: EngineInterface, rendered: string) {
-  const o = await read($, outbox);
-  if (o.some((x) => rendered.includes(x.text)))
-    await update($, outbox, (o) => o.filter((x) => !rendered.includes(x.text)));
-}
-
-async function openPane($: EngineInterface, id?: string | null) {
-  if (id !== undefined) await select($, id);
-  const opened = await $.ui.open({ id: PANE, title: TITLE });
-  if (id) await toEnd($);
-  return opened;
-}
+// The events of a thread that a threads call's row shows: a question's for a question's call, the
+// thread's own for the thread tool's.
+const callEvents = (
+  b: Book,
+  thread: string,
+  question: string | undefined,
+): number[] =>
+  (threadOf(b, thread)?.events ?? [])
+    .filter((x) => x.question === question)
+    .map((x) => x.id);
 
 // Whether a prompt is the person's own words: typed, sent from their phone or the SDK host, or
-// sent by a plugin as theirs (this one's pane). A background task's notification, another
+// sent by a plugin as theirs. A background task's notification, another
 // session's message or a scheduled prompt arrives as a prompt too, and is no one's message.
+// The messages this plugin delivers from the browser are the person's too, but its prompt.submit
+// hook leaves them alone: the engine need not run a plugin's own hooks on its own calls, so their
+// context goes in at their prompt row instead (session.append).
 const isPersons = (origin: { kind: string; asUser?: true }) =>
   origin.kind === "composer" ||
   origin.kind === "bridge" ||
   origin.kind === "sdk" ||
   (origin.kind === "plugin" && origin.asUser === true);
+
+// Whether a prompt is one this plugin submitted: a message the browser queued.
+const isOwn = (
+  $: EngineInterface,
+  origin: { kind: string; name?: string } | undefined,
+) => origin?.kind === "plugin" && origin.name === $.plugin.name;
 
 async function recordRow($: EngineInterface, e: SessionAppendInput) {
   const m = e.message;
@@ -1207,15 +1802,54 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
   if (e.door === "prompt" && m.type === "user" && !m.isMeta) {
     const text = isPersons(e.origin) ? textOf(m.content) : undefined;
     await change($, (b, now) => startTurn(b, text, e.uuid, now));
-    if (text !== undefined) await unsend($, text);
   } else if (m.type === "attachment" && m.name === "queued_command") {
     const rendered = textOf(m.content);
     await change($, (b, now) => joinTurn(b, rendered, e.uuid, now));
-    await unsend($, rendered);
   } else if (e.door === "response" && m.type === "assistant") {
     const text = textOf(m.content);
-    if (text.trim() !== "")
-      await change($, (b, now) => recordReply(b, text, e.uuid, now));
+    if (text.trim() === "") return;
+    await change($, (b, now) => recordReply(b, text, e.uuid, now));
+    const paths = diffFilesPaths(text);
+    if (paths.length > 0 && e.uuid !== undefined) {
+      const files = await snapFiles($, paths);
+      const uuid = e.uuid;
+      await change($, (b) => attachFiles(b, uuid, files));
+    }
+  }
+}
+
+// Copies the files that diff-files blocks name (threads-server snap), so that their diff keeps showing
+// what it showed when Claude wrote it; by path, as written. A failed copy leaves the block without one.
+async function snapFiles(
+  $: EngineInterface,
+  paths: string[],
+): Promise<Record<string, FileSnap>> {
+  try {
+    const r = await $.process.run([
+      "python3",
+      "-I",
+      `${$.plugin.root}/bin/threads-server`,
+      "snap",
+      await $.session.id(),
+      "--",
+      ...paths,
+    ]);
+    const found: unknown = r.exitCode === 0 ? JSON.parse(r.stdout) : {};
+    if (found === null || typeof found !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(found).filter(
+        ([path, snap]) =>
+          paths.includes(path) && snap !== null && typeof snap === "object",
+      ),
+    ) as Record<string, FileSnap>;
+  } catch (error) {
+    $.ui.log(
+      `threads: copying the files of a diff-files block failed: ${String(error)}`,
+      {
+        to: "debug",
+      },
+    );
+    return {};
   }
 }
 
@@ -1246,79 +1880,31 @@ const failed = () => ({
   deny: "[threads] The threads plugin failed on this call; go on without it and tell the user.",
 });
 
-// Rows the thread view's parts take at a width, roughly: its head; from the history's entry at an index
-// to the content's foot (the Unread line, if it is there, the messages, those sent and not seen yet, and
-// the questions); and the whole content, which Details replaces with the whole summary.
-function viewRows(o: {
-  t: Thread;
-  entries: Entry[];
-  pending: Outgoing[];
-  questions: Question[];
-  ds: Record<string, Draft>;
-  noteFor?: string;
-  divider?: number;
-  cols: number;
-  docked: boolean;
-  brief: string;
-  long: boolean;
-  details: boolean;
-}) {
-  const { t, cols, divider } = o;
-  const head =
-    5 +
-    (stateOf(t) ? rowsOf(`Status: ${stateOf(t)}`, cols) : 0) +
-    (o.details ? 0 : t.summary === "" ? 1 : rowsOf(o.brief, cols)) +
-    (o.long ? 1 : 0);
-  const questionRows = o.questions.reduce(
-    (n, q) => n + cardRows(q, o.ds[q.id], o.noteFor, cols),
-    o.questions.length > 0 ? 2 : 0,
-  );
-  const from = (at: number) =>
-    (divider !== undefined && divider >= at ? 2 : 0) +
-    [
-      ...o.entries.slice(at).map(entryText),
-      ...o.pending.map((x) => x.text),
-    ].reduce((n, text) => n + 2 + rowsOf(text, cols), 0) +
-    questionRows;
-  const total = o.details
-    ? rowsOf(t.summary, cols)
-    : (o.docked ? 0 : head) +
-      (t.status === "closed" && t.outcome ? 1 + rowsOf(t.outcome, cols) : 0) +
-      2 +
-      from(0);
-  return { head, from, total };
-}
-
-// The pane's list of threads, in columns, each with its subthreads when unfolded.
+// The band's list of threads, in columns, each with its subthreads when unfolded.
 async function listView(
   $: EngineInterface,
-  e: PaneInput,
+  cols: number,
   ui: Ui,
   b: Book,
   v: View,
   now: number,
   colorOf: (verb: string) => string,
-  // Docked, the rows the list's window may take, and whether it sits above a thread's view.
-  win?: { rows: number; split: boolean },
+  // Whether a press can filter the main view: not on the terminal's main screen.
+  canFilter: boolean,
+  // What the stats line ends with, at the far right.
+  trailing: RenderElement,
 ) {
   const { Box, Button, Text } = ui;
-  const [, out] = await Promise.all([read($, tick), read($, outbox)]);
+  const [, cards] = await Promise.all([read($, tick), read($, cardsShown)]);
+  // While filtered, the questions whose rows are on screen: their ids are drawn inverted too.
+  const isOnScreen = (id: string) => v.selected !== null && cards.includes(id);
   const all = sortedBy(b, v.sort);
   const above = all.filter((x) => isAboveFold(b, v, x));
   const openCount = all.filter((x) => x.status === "open").length;
-  // The threads holding a message of the user's that Claude has not seen yet: sent from the pane
-  // and still queued. A ◌ marks them, as ● marks what the user has not seen.
-  const unseen = new Set(
-    out.flatMap((x) => {
-      const to = promptRefs(b, x.text).threads;
-      return to.length > 0 ? to : [MAIN];
-    }),
-  );
   const folded = all.filter((x) => !isAboveFold(b, v, x));
   const waiting = waitingOn(b).length;
   // Columns: a toggle for the thread's subthreads, the questions waiting beside it, id, title, age;
   // the title takes what the others leave. A subthread's id is indented under its thread's.
-  const cols = e.props.bodyColumns;
   const idW = Math.min(
     24,
     Math.max(
@@ -1334,7 +1920,7 @@ async function listView(
   // at least `minW` cells are left past the longest title.
   const rest = Math.max(8, cols - 4 - idW - waitW - ageW - 3);
   const minW = 16;
-  const hasStatus = all.some((x) => stateOf(x) !== "");
+  const hasStatus = all.some((x) => stateOf(b, x) !== "");
   const titleNeed = Math.max(minW, ...all.map((x) => x.title.length));
   const statusShown = hasStatus && rest - 1 - titleNeed >= minW;
   const titleW = statusShown ? titleNeed : rest;
@@ -1377,41 +1963,46 @@ async function listView(
       </Button>
     );
   };
-  // Above a thread's view, the list draws the id of what is open below it inverted: the subthread's
-  // row when it is shown, its thread's otherwise.
+  // The list draws the id of what the main view is filtered to inverted: the subthread's row when it
+  // is shown, its thread's otherwise.
   const shown = (q: Question | undefined) =>
     q !== undefined &&
     expanded.includes(q.thread) &&
     (q.status === "open" || settledShown.includes(q.thread));
   const isHere = (id: string) =>
-    win?.split === true &&
-    (v.question === undefined
+    v.question === undefined
       ? v.selected === id
       : v.question === id ||
-        (v.selected === id && !shown(questionOf(b, v.question))));
+        (v.selected === id && !shown(questionOf(b, v.question)));
+  // A press filters the main view, or shows it whole again from the row it is filtered to. Where the
+  // main view cannot be filtered, it says so.
+  const press = (thread: string, question?: string) => () => {
+    if (!canFilter) return say($, NO_FILTER);
+    const here = isHere(question ?? thread);
+    void filterTo($, here ? null : thread, here ? undefined : question);
+  };
   const subRow = (q: Question) => {
     const isNew = subUnread(b, q) > 0;
-    const isWaiting = q.status === "open" && q.sent === undefined;
+    const isWaiting =
+      q.status === "open" && q.sent === undefined && q.hold === undefined;
+    const isHeld =
+      q.status === "open" && q.sent === undefined && q.hold !== undefined;
     const isSettled = q.status !== "open";
     return (
       <Box key={`srow:${q.id}`} flexDirection="row">
         <Text>{"  "}</Text>
-        <Button
-          key={`s:${q.id}`}
-          plain
-          // The open row's press closes the view below.
-          onPress={() =>
-            void (isHere(q.id) ? select($, null) : select($, q.thread, q.id))
-          }
-        >
+        <Button key={`s:${q.id}`} plain onPress={press(q.thread, q.id)}>
           <Text color="warning">{fit(isWaiting ? "?" : "", waitW)}</Text>{" "}
           <Text color="suggestion">{isNew ? "● " : "  "}</Text>
           <Text>{"  "}</Text>
-          <Text dimColor={isSettled} inverse={isHere(q.id)}>
+          <Text dimColor={isSettled} inverse={isHere(q.id) || isOnScreen(q.id)}>
             {fit(q.id, idW - 2)}
           </Text>{" "}
-          <Text bold={isNew} dimColor={isSettled}>
-            {fit(firstLine(q.text), statusShown ? rest : titleW)}
+          <Text bold={isNew} dimColor={isSettled || isHeld}>
+            {fit(
+              `${isHeld ? "on hold · " : ""}${firstLine(q.text)}`,
+              statusShown ? rest : titleW,
+            )}
           </Text>{" "}
           <Text dimColor>{ago(now, q.askedAt).padStart(ageW)}</Text>
         </Button>
@@ -1442,31 +2033,23 @@ async function listView(
         ) : (
           <Text>{"  "}</Text>
         )}
-        <Button
-          key={`t:${x.id}`}
-          plain
-          onPress={() => void select($, isHere(x.id) ? null : x.id)}
-        >
-          <Text color="warning">{fit(n > 0 ? `?${n}` : "", waitW)}</Text>{" "}
-          <Text color="suggestion">
-            {isNew ? "● " : !statusShown && unseen.has(x.id) ? "◌ " : "  "}
-          </Text>
+        <Button key={`t:${x.id}`} plain onPress={press(x.id)}>
+          <Text color="warning">{fit(n > 0 ? `${n}` : "", waitW)}</Text>{" "}
+          <Text color="suggestion">{isNew ? "● " : "  "}</Text>
           <Text bold={isNew} dimColor={isClosed} inverse={isHere(x.id)}>
             {fit(x.id, idW)}
           </Text>{" "}
           <Text bold={isNew} dimColor={isClosed}>
             {fit(x.title, titleW)}
           </Text>{" "}
-          {statusShown && (
-            <Text color="suggestion">{unseen.has(x.id) ? "◌ " : "  "}</Text>
-          )}
+          {statusShown && <Text>{"  "}</Text>}
           {statusShown &&
             statusText(
               ui,
-              `${fit(firstLine(stateOf(x)), statusW - 2)} `,
+              `${fit(firstLine(stateOf(b, x)), statusW - 2)} `,
               `st:${x.id}`,
               // A verb cut to fit keeps its whole word's color.
-              () => colorOf(statusParts(stateOf(x)).verb),
+              () => colorOf(statusParts(stateOf(b, x)).verb),
             )}
           <Text dimColor>{ago(now, x.updatedAt).padStart(ageW)}</Text>
         </Button>
@@ -1491,11 +2074,9 @@ async function listView(
       ...(isOpen && settledShown.includes(x.id) ? settled.map(subRow) : []),
     ];
   };
-  // Every row under the column titles, one row each, and where each thread's own row is among them.
+  // Every row under the column titles, one row each.
   const lines: ReturnType<typeof row> = [];
-  const rowAt = new Map<string, number>();
   const add = (x: Thread) => {
-    rowAt.set(x.id, lines.length);
     lines.push(...row(x));
   };
   above.forEach(add);
@@ -1518,12 +2099,13 @@ async function listView(
     );
   if (v.showClosed) folded.forEach(add);
   const stats = (
-    <Box flexDirection="row" gap={1}>
-      {win?.split !== true && travelButtons($, ui, v)}
+    <Box flexDirection="row">
       <Text dimColor>
         {openCount} open · {fresh} unread · {waiting} waiting on you ·{" "}
         {all.length - openCount} closed
       </Text>
+      <Box key="band:gap" flexGrow={1} minWidth={1} />
+      {trailing}
     </Box>
   );
   const titles = (
@@ -1541,595 +2123,12 @@ async function listView(
       {header("age", "age", ageW, true)}
     </Box>
   );
-  if (win === undefined)
-    return (
-      <Box flexDirection="column">
-        {stats}
-        {titles}
-        {lines}
-      </Box>
-    );
-  // Docked, the stats line and the column titles stay pinned, and the rows scroll in a window of
-  // their own below them: as many as fit, up to `win.rows`, from the row `listLift` names. When the
-  // pane moved to another thread since the list last scrolled, the window moves the least that shows
-  // that thread's row.
-  const rows = Math.max(1, Math.min(win.rows, lines.length));
-  const max = Math.max(0, lines.length - rows);
-  const sp = await read($, split);
-  let lift = Math.max(0, Math.min(sp.listLift ?? 0, max));
-  const at = v.selected === null ? undefined : rowAt.get(v.selected);
-  if (at !== undefined && sp.listFor !== v.selected) {
-    if (at < lift) lift = at;
-    else if (at >= lift + rows) lift = at - rows + 1;
-  }
-  listWin.lift = lift;
-  listWin.max = max;
-  listWin.rows = rows;
-  listWin.lines = lines.length;
+  // Taller than the band's rows, the band scrolls the whole list, as the engine scrolls it.
   return (
-    <Box flexDirection="column" flexShrink={0}>
+    <Box flexDirection="column">
       {stats}
       {titles}
-      <Box
-        flexDirection="column"
-        height={rows}
-        flexShrink={0}
-        overflow="hidden"
-      >
-        {lines.slice(lift, lift + rows)}
-      </Box>
-    </Box>
-  );
-}
-
-// The pane's view of one thread, or of a question's subthread within it: its head, its history and
-// the questions waiting, and the pane's one field.
-async function threadView(
-  $: EngineInterface,
-  e: PaneInput,
-  ui: Ui,
-  b: Book,
-  v: View,
-  t0: Thread,
-  now: number,
-  colorOf: (verb: string) => string,
-  // The rows the view takes: the pane's, or what the list leaves above it.
-  bodyRows: number,
-  // Whether the list sits above it, which closes it: then the head has no way back to the list.
-  split = false,
-) {
-  const { Box, Button, Input, Markdown, Text } = ui;
-  // A question's subthread draws as a thread of its own: the entries of its thread that it holds.
-  const sq =
-    v.question === undefined ? undefined : questionOf(b, v.question, t0.id);
-  const t: Thread =
-    sq === undefined
-      ? t0
-      : { ...t0, title: `${sq.id}: ${sq.text.split("\n")[0]}`, summary: "" };
-  // The whole history is drawn, to scroll through.
-  const entries = sq === undefined ? historyOf(b, t0.id) : subEntries(b, sq);
-  // A thread shows the questions waiting on the user; a subthread shows its question while it is open,
-  // replied to or not, since it is what the subthread is about.
-  const questions =
-    sq === undefined ? waitingOn(b, t.id) : sq.status === "open" ? [sq] : [];
-  // Sent from the pane and not seen by Claude yet: filed where its row will be.
-  const [out, ds, p] = await Promise.all([
-    read($, outbox),
-    look($, drafts),
-    read($, paneView),
-  ]);
-  const pending = out.filter((x) => {
-    const refs = promptRefs(b, x.text);
-    if (sq !== undefined)
-      return [...refs.subs, ...refs.questions].includes(sq.id);
-    const to = refs.threads;
-    return (to.length > 0 ? to : [MAIN]).includes(t.id);
-  });
-  // Where the Unread line goes: above the first entry unread when the user opened the thread, found by its
-  // id, or else above the first one after it.
-  const boundary = findIn(entries, v.unreadFrom);
-  // The message it was opened at, from a tag: held at the top in place of the Unread line.
-  const anchorAt = findIn(entries, v.anchor);
-  const divider = boundary >= 0 ? boundary : undefined;
-  const anchored = anchorAt >= 0 ? anchorAt : undefined;
-  // Sends the person's words as their own message, filed by its prefix; a fresh field takes the next.
-  // It submits first, before it awaits anything (see submit); words that do not enter come back.
-  const send = (prefix: string, words: string) => {
-    if (words.trim() === "") return;
-    const text = `${prefix}${words.trim()}`;
-    const target = fieldTarget(v);
-    const sending = submit(
-      $,
-      text,
-      sq === undefined ? "thread" : "subthread",
-      sq === undefined ? promptRefs(b, text).questions : [sq.id],
-    );
-    return (async () => {
-      await update($, paneView, (p) => ({
-        ...p,
-        lift: 0,
-        toUnread: false,
-        returned: undefined,
-      }));
-      await track($, view, (w) => ({
-        ...w,
-        fieldGens: bumpGen(w, target),
-      }));
-      const drop = await sending;
-      if (drop !== undefined)
-        await giveBack($, target, text, words.trim(), drop);
-    })();
-  };
-  // A question counts as drafted with what the field holds for it, typed and not entered yet, so a
-  // free answer typed alone can be sent: the field draws no value of its own.
-  const typedNote = typedFor(v);
-  const draftOf = (q: Question): Draft | undefined =>
-    typedNote !== undefined && q.id === v.noteFor
-      ? { ...(ds[q.id] ?? NO_DRAFT), note: typedNote }
-      : ds[q.id];
-  const drafted = questions.filter(
-    (q) => answerOf(q, draftOf(q)) !== undefined,
-  ).length;
-  const who = (x: Entry) =>
-    x.kind === "prompt" ? "You" : x.kind === "reply" ? "Claude" : "·";
-  // The other threads and subthreads that hold a message, to go to it there: not the one shown.
-  const elsewhere = (x: Entry) =>
-    holdersOf(b, x).filter((place) =>
-      sq === undefined
-        ? !(place.thread === t.id && place.question === undefined)
-        : place.question !== sq.id,
-    );
-
-  // Pointed at a question by its card's ✎ button, the field holds that question's note, and Enter
-  // keeps it on the card, to go with the picks when Send sends the thread's answers.
-  const noting = questions.find((q) => q.id === v.noteFor);
-  const field = (
-    <Input
-      key={fieldKey(v)}
-      {...(noting !== undefined && ds[noting.id]?.note
-        ? { value: ds[noting.id].note }
-        : noting === undefined && p.returned?.key === fieldKey(v)
-          ? { value: p.returned.text }
-          : {})}
-      onInput={(text) => {
-        const key = fieldKey(v);
-        const wasEmpty = typed?.key !== key || typed.text.trim() === "";
-        typed = { key, text };
-        // Typing draws nothing, except where a note's field fills or empties: whether its question
-        // can be sent changes, so the Send button redraws.
-        if (noting !== undefined && wasEmpty !== (text.trim() === ""))
-          void update($, paneView, (p) => ({
-            ...p,
-            typing: text.trim() === "" ? undefined : key,
-          }));
-      }}
-      placeholder={
-        noting !== undefined
-          ? optionsOf(noting).length === 0
-            ? `Answer ${noting.id}…`
-            : `Note for ${noting.id}, sent with your picks…`
-          : sq === undefined
-            ? "Message this thread…"
-            : `Reply to ${sq.id}…`
-      }
-      submitLabel="send"
-      onSubmit={(words) =>
-        void (noting !== undefined
-          ? note($, noting.id, words.trim()).then(() =>
-              track($, view, (w) => ({
-                ...w,
-                noteFor: undefined,
-              })),
-            )
-          : send(sq === undefined ? `[[${t.id}]] ` : `${sq.id}: `, words))
-      }
-    />
-  );
-  // Docked, the thread's head (title and summary) is pinned at the top and the message field at the
-  // foot. Between them the history and questions scroll, latest at the bottom: the content sits at
-  // the region's foot and lifts by the rows scrolled up. A long summary shows its first rows in the
-  // head, and Details shows it whole in the scrolling region instead.
-  const cols = e.props.bodyColumns;
-  const docked = e.props.placement === "dock";
-  const long = docked && rowsOf(t.summary, cols) > SUMMARY_ROWS;
-  const details = long && p.details === true;
-  const brief = long ? cutRows(t.summary, cols, SUMMARY_ROWS) : t.summary;
-  const rows = viewRows({
-    t,
-    entries,
-    pending,
-    questions,
-    ds,
-    noteFor: v.noteFor,
-    divider,
-    cols,
-    docked,
-    brief,
-    long,
-    details,
-  });
-  const region = bodyRows - FIELD_ROWS - (docked ? rows.head : 0);
-  const maxLift = Math.max(0, rows.total - region);
-  // Lifted so that the Unread line sits at the region's top, or at the foot when what follows it fits.
-  const held = anchored ?? divider;
-  const unreadLift =
-    held === undefined ? 0 : Math.max(0, rows.from(held) - region);
-  foot.pinned = docked;
-  foot.maxLift = maxLift;
-  const lift = Math.min(
-    p.toUnread === true && !details ? unreadLift : (p.lift ?? 0),
-    maxLift,
-  );
-  foot.lift = lift;
-  const head = threadHead(
-    $,
-    ui,
-    v,
-    t,
-    sq,
-    now,
-    colorOf,
-    brief,
-    long,
-    details,
-    split,
-  );
-  // The whole summary reads from its top: lifted all the way is its top, as the history's is.
-  const content = details ? (
-    <Box flexDirection="column" flexShrink={0} marginTop={lift - maxLift}>
-      <Markdown text={t.summary} />
-    </Box>
-  ) : (
-    <Box
-      flexDirection="column"
-      gap={1}
-      flexShrink={0}
-      marginBottom={docked ? -lift : 0}
-    >
-      {!docked && head}
-      {sq === undefined && t.status === "closed" && t.outcome && (
-        <Markdown text={`**Closed:** ${t.outcome}`} />
-      )}
-      <Box flexDirection="column" gap={1}>
-        <Text bold>History</Text>
-        {entries.length === 0 && pending.length === 0 && (
-          <Text dimColor>Nothing yet.</Text>
-        )}
-        {entries.flatMap((x, i) => {
-          const settled = answeredOf(b, x);
-          const others = elsewhere(x);
-          const from = x.kind === "event" ? undefined : fromOf(x, t.id);
-          return [
-            ...(i === divider
-              ? [
-                  <Box key={UNREAD} flexShrink={0}>
-                    <Text color="warning">
-                      {"─ Unread ".padEnd(Math.max(10, cols - 2), "─")}
-                    </Text>
-                  </Box>,
-                ]
-              : []),
-            settled !== undefined ? (
-              answeredCard($, ui, settled, x, `${i}`, now, sq !== undefined)
-            ) : x.kind === "event" &&
-              x.event === "summary" &&
-              x.detail !== undefined ? (
-              // A summary edit shows the summary as it then read, so the history keeps every version.
-              <Box flexDirection="column">
-                <Text dimColor>{ago(now, x.at)} · Summary updated</Text>
-                <Box paddingLeft={2}>
-                  <Markdown text={x.detail} />
-                </Box>
-              </Box>
-            ) : x.kind === "event" && x.event === "status" ? (
-              <Text>
-                <Text dimColor>{ago(now, x.at)} · Status: </Text>
-                {statusText(ui, x.detail ?? "", `ev:${i}`, colorOf)}
-              </Text>
-            ) : x.kind === "event" ? (
-              <Text dimColor>
-                {ago(now, x.at)} · {eventText(x)}
-              </Text>
-            ) : (
-              <Box
-                key={i === anchored ? ANCHOR : `e:${i}`}
-                flexDirection="column"
-              >
-                <Box flexDirection="row" gap={1}>
-                  {i === anchored && <Text color="warning">▶</Text>}
-                  <Text
-                    bold
-                    color={x.kind === "prompt" ? "suggestion" : "claude"}
-                  >
-                    {who(x)}
-                  </Text>
-                  {from !== undefined && (
-                    <Text color="suggestion">in {tagList(from)}</Text>
-                  )}
-                  <Text dimColor>{ago(now, x.at)}</Text>
-                  {others.length > 0 && <Text dimColor>also</Text>}
-                  {others.map((place) => (
-                    <Button
-                      key={`also:${i}:${place.question ?? place.thread}`}
-                      plain
-                      onPress={() =>
-                        void select($, place.thread, place.question, x.id)
-                      }
-                    >
-                      <Text color="suggestion">
-                        [[{place.question ?? place.thread}]]
-                      </Text>
-                    </Button>
-                  ))}
-                  {x.uuid !== undefined && (
-                    <Button
-                      key={`go:${t.id}:${i}`}
-                      plain
-                      dimColor
-                      onPress={() =>
-                        void $.ui.scroll({
-                          to: { requestId: x.uuid as string },
-                          block: "start",
-                        })
-                      }
-                    >
-                      → transcript
-                    </Button>
-                  )}
-                </Box>
-                {from !== undefined ? (
-                  <Box paddingLeft={2}>
-                    <Markdown text={x.text} />
-                  </Box>
-                ) : (
-                  <Markdown text={x.text} />
-                )}
-              </Box>
-            ),
-          ];
-        })}
-        {pending.map((x) => (
-          <Box flexDirection="column">
-            <Box flexDirection="row" gap={1}>
-              <Text bold dimColor>
-                You
-              </Text>
-              <Text dimColor>{ago(now, x.at)} · not seen by Claude yet</Text>
-            </Box>
-            <Text dimColor>{x.text}</Text>
-          </Box>
-        ))}
-      </Box>
-      {questions.length > 0 && (
-        <Box flexDirection="column" gap={1}>
-          {sq?.sent !== undefined ? (
-            <Text dimColor>
-              You replied; waiting on Claude to settle or revise it
-            </Text>
-          ) : (
-            <Text bold color="warning">
-              Waiting on you
-            </Text>
-          )}
-          {questions.map((q) =>
-            questionCard(
-              $,
-              ui,
-              q,
-              ds[q.id],
-              "pane",
-              sq !== undefined,
-              v.noteFor,
-            ),
-          )}
-          {drafted > 0 && (
-            <Button
-              key="send"
-              variant="primary"
-              label={`Send ${drafted} answer${drafted === 1 ? "" : "s"}`}
-              onPress={() => void sendAnswers($, t.id)}
-            />
-          )}
-        </Box>
-      )}
-    </Box>
-  );
-  // The field comes first in the tree and draws last, at the foot: the engine keeps a pane's focus
-  // by its place among the focusable elements, so a message or card filed above the field must
-  // not move that place. The ring wraps, so Tab still walks the screen's order.
-  if (!docked)
-    return (
-      <Box flexDirection="column-reverse" gap={1}>
-        {field}
-        {content}
-      </Box>
-    );
-  return (
-    <Box flexDirection="column-reverse" height={bodyRows} flexShrink={0}>
-      <Box flexDirection="column" flexShrink={0}>
-        <Text dimColor>
-          {lift > 0
-            ? `─ ▾ ${lift} more rows `.padEnd(cols, "─")
-            : "─".repeat(cols)}
-        </Text>
-        {field}
-      </Box>
-      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        {head}
-        <Box flexShrink={0}>
-          <Text dimColor>{"─".repeat(cols)}</Text>
-        </Box>
-        <Box
-          flexDirection="column"
-          flexGrow={1}
-          flexShrink={1}
-          overflow="hidden"
-          justifyContent={details ? "flex-start" : "flex-end"}
-        >
-          {content}
-        </Box>
-      </Box>
-    </Box>
-  );
-}
-
-// The question a settled question's event is about, while it still stands as that event says.
-const answeredOf = (b: Book, x: Entry) => {
-  if (x.kind !== "event") return undefined;
-  const q = questionOf(b, x.question);
-  return q !== undefined && q.status === x.event ? q : undefined;
-};
-
-// A settled question's event draws as the question, its picks marked, with the words beside them:
-// answered in green, retracted in gray with the reason and whatever the user had sent. Its id opens
-// its subthread, unless the card is drawn there.
-function answeredCard(
-  $: EngineInterface,
-  ui: Ui,
-  q: Question,
-  x: Entry,
-  n: string,
-  now: number,
-  inSubthread: boolean,
-) {
-  const { Box, Markdown, Text } = ui;
-  const isRetracted = q.status === "retracted";
-  const shape = isRetracted
-    ? {
-        picks: q.sent?.picks ?? [],
-        ...(q.sent?.note === undefined ? {} : { note: q.sent.note }),
-      }
-    : answerShape(q);
-  const replied =
-    isRetracted && q.sent !== undefined && q.sent.picks === undefined
-      ? q.sent.text
-      : undefined;
-  const options = optionsOf(q);
-  const title = cardTitle(
-    ui,
-    q,
-    `sub:${q.id}:${n}`,
-    inSubthread ? undefined : () => void select($, q.thread, q.id),
-    isRetracted
-      ? { text: "Retracted", dim: true, ago: ago(now, x.at) }
-      : { text: "Answered", color: "success", ago: ago(now, x.at) },
-  );
-  return (
-    <Box
-      key={`answered:${n}`}
-      flexDirection="column"
-      borderStyle="round"
-      borderDimColor
-      paddingX={1}
-    >
-      {title}
-      <Markdown text={q.text} />
-      {options.map((o) => {
-        const isPicked = shape.picks.includes(o.label);
-        return (
-          <Text dimColor={!isPicked} bold={isPicked}>
-            {markOf(q, isPicked)} {o.label}
-            {o.recommended ? " (recommended)" : ""}
-          </Text>
-        );
-      })}
-      {!isRetracted &&
-        q.multiSelect &&
-        shape.picks.length === 0 &&
-        !("answer" in shape && shape.answer) && (
-          <Text dimColor>None checked.</Text>
-        )}
-      {shape.note && <Text>Note: {shape.note}</Text>}
-      {replied && <Markdown text={`**You replied:** ${replied}`} />}
-      {"answer" in shape && shape.answer && (
-        <Markdown text={`**Answer:** ${shape.answer}`} />
-      )}
-      {isRetracted && q.resolution && (
-        <Text dimColor>Retracted: {q.resolution}</Text>
-      )}
-    </Box>
-  );
-}
-
-// The head of the thread view, pinned at the top when docked: Back and Forward, the way up, the title, the line under
-// it, the status, and the summary, cut to its first rows when long, with Details to show it whole.
-function threadHead(
-  $: EngineInterface,
-  ui: Ui,
-  v: View,
-  t: Thread,
-  sq: Question | undefined,
-  now: number,
-  colorOf: (verb: string) => string,
-  brief: string,
-  long: boolean,
-  details: boolean,
-  split: boolean,
-) {
-  const { Box, Button, Markdown, Text } = ui;
-  // Below the list, a press on the open row there closes the view, so the head leads only up to the
-  // subthread's thread.
-  const home = split ? (
-    []
-  ) : (
-    <Button key="home" plain onPress={() => void select($, null)}>
-      ‹ All threads
-    </Button>
-  );
-  return (
-    <Box flexDirection="column" gap={1} flexShrink={0}>
-      <Box flexDirection="column">
-        <Box flexDirection="row" gap={1}>
-          {travelButtons($, ui, v)}
-          {sq === undefined
-            ? home
-            : [
-                home,
-                <Button key="back" plain onPress={() => void select($, t.id)}>
-                  ‹ [[{t.id}]]
-                </Button>,
-              ]}
-        </Box>
-        <Text bold>{t.title}</Text>
-        <Text dimColor>
-          {sq === undefined
-            ? `[[${t.id}]] · ${t.status} · ${ago(now, t.updatedAt)}`
-            : `${sq.id} in [[${t.id}]] · ${sq.status} · asked ${ago(now, sq.askedAt)}`}
-        </Text>
-        {sq === undefined && stateOf(t) && (
-          <Text>
-            <Text bold color="warning">
-              Status:
-            </Text>{" "}
-            {statusText(ui, stateOf(t), "head", colorOf)}
-          </Text>
-        )}
-      </Box>
-      <Box flexDirection="column">
-        {details || sq !== undefined ? null : t.summary !== "" ? (
-          <Markdown text={brief} />
-        ) : (
-          <Text dimColor>No summary yet.</Text>
-        )}
-        {long && (
-          <Button
-            key="details"
-            plain
-            dimColor
-            onPress={() =>
-              void update($, paneView, (p) => ({
-                ...p,
-                details: !details,
-                toUnread: false,
-                // Opened, the whole summary shows from its top; closed, the history from its latest.
-                lift: details ? 0 : Number.MAX_SAFE_INTEGER,
-              }))
-            }
-          >
-            {details ? "▾ hide details" : "▸ details"}
-          </Button>
-        )}
-      </Box>
+      {lines}
     </Box>
   );
 }
@@ -2140,7 +2139,28 @@ export const register: Register = (on, options) => {
   on("session.start", async ($, e, next) => {
     const result = await next(e);
     await restore($);
+    publishDrafts($);
+    // The shared folder is made as the session starts, and named in the system prompt's sections.
+    void sharedFolder($);
+    void noteVersion($);
+    // Once per process: what the main view this process draws holds of a compacted session.
+    if ((await read($, boot)).isSet !== true) {
+      // The process rendered the system prompt with this module's sections.
+      await noteSections($);
+      const o = offscreenAt(await look($, book));
+      await update($, boot, () => ({
+        isSet: true as const,
+        before: o.before,
+        kept: [...o.kept],
+      }));
+    }
+    // The rows' state is new after /clear, and a module that loads again knows nothing it wrote.
+    await resetRows($);
     $.clock.every(AGE_TICK, () => void update($, tick, (n) => n + 1));
+    // The local server runs for the browser, and what the browser sends this session reaches Claude.
+    // A start ends any follower an earlier start left, whose $ is no longer this one.
+    stopFollowing();
+    if (options.server !== false) void followOutbox($, await sessionIdOf($));
     const object = (
       properties: Record<string, unknown>,
       required: string[],
@@ -2178,7 +2198,7 @@ export const register: Register = (on, options) => {
             },
             close: {
               type: "string",
-              description: "The outcome the thread closes with.",
+              description: OUTCOME_RULE,
             },
             reopen: {
               type: "boolean",
@@ -2222,7 +2242,7 @@ export const register: Register = (on, options) => {
                   preview: {
                     type: "string",
                     description:
-                      "Optional Markdown shown while it is picked: a code sketch, a mockup, a diff.",
+                      "Optional Markdown shown while it is picked: a code sketch, a mockup, or a change as a ```diff or ```diff-files block.",
                   },
                   recommended: {
                     type: "boolean",
@@ -2244,6 +2264,10 @@ export const register: Register = (on, options) => {
               type: "string",
               description:
                 "The id of an open question to replace in place, keeping its id, once you clarified it: give the whole question again as it should now read.",
+            },
+            changed: {
+              type: "string",
+              description: `With revise: what this version changes, in one line of at most ${CHANGED_MAX} characters ("Added Redis; recommend Postgres for several workers."). The card shows it under the question.`,
             },
           },
           ["thread", "question"],
@@ -2268,6 +2292,11 @@ export const register: Register = (on, options) => {
               type: "string",
               description:
                 "Why the question no longer needs an answer: it is moot, or the user tabled, declined or deferred it (their words).",
+            },
+            hold: {
+              type: "string",
+              description:
+                'Why the question is not expected to be answered yet, though it still matters ("Until the user is at a terminal"): it stays open and the user can answer it, but it waits on nobody, so the thread\'s status is yours to set. Asking it again (revise) lifts the hold.',
             },
           },
           ["question"],
@@ -2305,35 +2334,42 @@ export const register: Register = (on, options) => {
       }),
       $.command.register({
         name: "threads",
-        description:
-          "Show this session's threads in a pane; give a thread id to open that thread",
-        argumentHint: "[thread id]",
+        description: "Hide or show the threads band above the prompt",
+        immediate: true,
       }),
     ]);
     return result;
   });
 
+  // /threads hides the band, and shows the whole conversation with it, or shows the band again.
+  on("command.run", { command: "threads" }, async ($) => {
+    const isHidden = (await look($, view)).bandHidden !== true;
+    if (isHidden) await select($, null);
+    await track($, view, (v) => ({ ...v, bandHidden: isHidden }));
+    return {
+      text: isHidden
+        ? "threads: the band is hidden and the conversation shown whole. /threads shows the band again."
+        : "threads: the band is shown.",
+      isTextDisplayOnly: true,
+    };
+  });
+
+  // The sections, in each render of the system prompt; a person's prompt brings any that changed since
+  // the session's prompt was rendered (sectionUpdates).
   on("prompt.compose", async ($, e, next) => {
     const result = await next(e);
     if (e.traits.includes("bare")) return result;
     return {
       sections: [
         ...result.sections,
-        { id: SECTION_ID, text: SECTION, scope: "session" as const },
+        ...Object.entries(sectionsFor(await sharedFolder($))).map(
+          ([id, text]) => ({
+            id,
+            text,
+            scope: "session" as const,
+          }),
+        ),
       ],
-    };
-  });
-
-  on("command.run", { command: "threads" }, async ($, e) => {
-    const id = e.args.trim().replace(/^\[\[|\]\]$/g, "");
-    const b = await look($, book);
-    if (id !== "" && threadOf(b, id) === undefined)
-      return { text: `No thread [[${id}]] in this session.` };
-    const opened = await openPane($, id === "" ? null : id);
-    return {
-      text: opened.isPlaced
-        ? "Threads pane opened."
-        : `Threads pane not shown: ${opened.reason}.`,
     };
   });
 
@@ -2356,10 +2392,27 @@ export const register: Register = (on, options) => {
     return result;
   }).catch(failed);
 
-  // The pane is left as the user left it: the question draws in the transcript, and in the band when
+  // The band's list is left as the user left it: the question draws in the transcript, and in the band when
   // it is on.
-  on("tool.call", { tool: TOOL.ask }, async ($, e) =>
-    modelTool($, e, (x, b, now) =>
+  on("tool.call", { tool: TOOL.ask }, async ($, e) => {
+    // The answers Claude has not seen yet: those typed over the turn.
+    const b0 = await look($, book);
+    const pending = [
+      ...(b0.turn.typed ?? []).flatMap((t) => answersIn(b0, t.text)),
+      ...b0.questions.filter((q) => q.onItsWay).map((q) => q.id),
+    ];
+    const input = e as Record<string, unknown>;
+    const previews = (Array.isArray(input.options) ? input.options : []).map(
+      (o: unknown) =>
+        o !== null && typeof o === "object"
+          ? str((o as Record<string, unknown>).preview)
+          : undefined,
+    );
+    const paths = [str(input.context), ...previews].flatMap((t) =>
+      t === undefined ? [] : diffFilesPaths(t),
+    );
+    const files = paths.length > 0 ? await snapFiles($, paths) : {};
+    return modelTool($, e, (x, b, now) =>
       ask(
         b,
         {
@@ -2369,11 +2422,15 @@ export const register: Register = (on, options) => {
           options: Array.isArray(x.options) ? x.options : undefined,
           kind: str(x.kind),
           revise: str(x.revise),
+          changed: str(x.changed),
+          row: str(x.tool_use_id),
+          pending,
+          files,
         },
         now,
       ),
-    ),
-  ).catch(failed);
+    );
+  }).catch(failed);
 
   on("tool.call", { tool: TOOL.settle }, async ($, e) =>
     modelTool($, e, (x, b, now) =>
@@ -2383,6 +2440,7 @@ export const register: Register = (on, options) => {
           question: str(x.question) ?? "",
           answer: str(x.answer),
           retract: str(x.retract),
+          hold: str(x.hold),
         },
         now,
       ),
@@ -2418,33 +2476,98 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e));
 
   on("prompt.submit", async ($, e0, next) => {
-    if (e0.command !== undefined || e0.isMeta) return next(e0);
-    const [b, ds, out] = await Promise.all([
-      look($, book),
-      look($, drafts),
-      read($, outbox),
-    ]);
+    // A message from the browser gets its context at its row (session.append), whether or not the engine
+    // runs this hook on it.
+    if (isOwn($, e0.origin) || e0.command !== undefined || e0.isMeta)
+      return next(e0);
+    // A slash command that arrives while a turn runs with no command set is handed to the running turn
+    // as text and never runs (one sent from elsewhere than the terminal, such as Remote Control; one
+    // typed in the terminal waits for the turn's end and runs then, coming here with its command set).
+    // Its text stays as is, and both the person and Claude are told it did not run.
+    if (SLASH_COMMAND.test(e0.text)) {
+      if (e0.turnId === undefined) return next(e0);
+      const name = e0.text.trim().split(/\s/)[0];
+      $.ui.toast(
+        `threads: ${name} reached Claude as text while it worked, so it did not run. Send it again once the turn ends.`,
+        { timeoutMs: 10_000 },
+      );
+      return next({
+        ...e0,
+        context: [
+          ...(e0.context ?? []),
+          `[threads] The user sent ${name} while this turn ran. Claude Code handed it to this turn as this text instead of running it: it did not run and will not. Do not act as if it ran or will run; tell the user it did not run and to send ${name} again once the turn ends.`,
+        ],
+      });
+    }
+    if (await inAgentView($)) return next(e0);
+    const [b, ds] = await Promise.all([look($, book), look($, drafts)]);
     // An answer typed at the prompt takes the picks still drafted on its question's card.
     let e = e0;
-    // A subthread's field sends the person's own words, which take none of the picks on the card.
-    const isOwnWords = out.some(
-      (x) => x.kind === "subthread" && x.text === e0.text.trim(),
-    );
-    if (isPersons(e0.origin) && !isOwnWords) {
-      const joined = joinPicks(b, e0.text, ds);
+    // Typed in the prompt box: not a message another plugin sends as the person's.
+    const isTyped = isPersons(e0.origin) && e0.origin?.kind !== "plugin";
+    const notes = isTyped ? notesOnly(b, e0.text, ds) : undefined;
+    if (notes !== undefined) {
+      // Nothing but notes started with a card's ✎ button: they go onto their cards, and the prompt
+      // stays out of the conversation. The box gets the text back after a drop, so it is emptied then.
+      await track($, drafts, (all) => ({
+        ...all,
+        ...Object.fromEntries(
+          Object.entries(notes).map(([id, note]) => {
+            const { inPrompt: _, revision: __, ...d } = all[id] ?? NO_DRAFT;
+            const q = questionOf(b, id);
+            return [
+              id,
+              { ...d, note, ...(q === undefined ? {} : draftedOn(q)) },
+            ];
+          }),
+        ),
+      }));
+      $.clock.after(200, () => void emptyBox($, e0.text));
+      const ids = Object.keys(notes);
+      return {
+        drop: `threads kept ${ids.length === 1 ? `the note on ${ids[0]}'s card` : `the notes on the cards of ${ids.join(", ")}`}: Send answers in the band puts ${ids.length === 1 ? "it" : "them"} in the prompt with the picks.`,
+      };
+    }
+    if (isPersons(e0.origin)) {
+      // A line Send answers put in the box holds its answer already: it goes as it reads.
+      const answered = answersIn(b, e0.text);
+      const joined = joinPicks(
+        b,
+        e0.text,
+        Object.fromEntries(Object.entries(ds).filter(([, d]) => !d.filled)),
+      );
       if (joined.used.length > 0) e = { ...e0, text: joined.text };
-      // The drafts it sent, and those whose answer was started in the prompt, are done with.
+      // The drafts it sent, and those whose answer was started or put in the prompt, are done with.
       const done = new Set([
         ...joined.used,
-        ...answersIn(b, e0.text).filter((id) => ds[id]?.inPrompt),
+        ...answered.filter((id) => ds[id]?.inPrompt || ds[id]?.filled),
       ]);
-      if (done.size > 0)
+      // A message typed in the box empties it: no line started or put there for a card waits there any
+      // more, and a card whose line the person took out keeps its draft.
+      if (done.size > 0 || isTyped)
         await track($, drafts, (all) =>
           Object.fromEntries(
-            Object.entries(all).filter(([id]) => !done.has(id)),
+            Object.entries(all).flatMap(([id, d]) => {
+              if (done.has(id)) return [];
+              if (!isTyped || (d.inPrompt !== true && d.filled !== true))
+                return [[id, d]];
+              const { inPrompt: _, filled: __, ...kept } = d;
+              return [[id, kept]];
+            }),
           ),
         );
     }
+    // While the main view is filtered, a message of the person's that names no thread goes to the
+    // filter's: it opens with the tag, as Claude reads it.
+    const v = await look($, view);
+    if (
+      isPersons(e.origin) &&
+      v.selected !== null &&
+      threadOf(b, v.selected) !== undefined &&
+      e.text.trim() !== "" &&
+      promptRefs(b, e.text).threads.length === 0
+    )
+      e = { ...e, text: `[[${v.question ?? v.selected}]] ${e.text}` };
     // A message typed over a running turn joins it as an attachment row, which holds the text only
     // inside the engine's rendering: note the text, to know the row when it comes.
     if (e.turnId !== undefined && isPersons(e.origin))
@@ -2453,20 +2576,73 @@ export const register: Register = (on, options) => {
       ...e,
       context: [
         ...(e.context ?? []),
-        promptContext(b, e.text, isPersons(e.origin), awaited(out)),
+        ...(isPersons(e.origin)
+          ? await personsContext($, b, e.text)
+          : [promptContext(b, e.text, false)]),
       ],
     });
+  }).catch(($, e, next) => hookFailed($, "reading a prompt", e, next));
+
+  on("turn.start", async ($, e, next) => {
+    const started = await next(e);
+    if (e.agentId === undefined) await noteWorking($, true);
+    return started;
+  }).catch(($, e, next) => next(e));
+  on("turn.complete", async ($, e, next) => {
+    const done = await next(e);
+    if (e.agentId === undefined) await noteWorking($, false);
+    return done;
   }).catch(($, e, next) => next(e));
 
   on("session.end", async ($, e, next) => {
+    await noteWorking($, false);
+    await noteBackground($, []);
     await save($);
     keeping.sessionId = undefined;
+    stopFollowing();
     return next(e);
+  }).catch(($, e, next) => next(e));
+
+  // A compaction of the main conversation: the book notes which of its messages the compacted
+  // transcript still holds, for the process that starts on it next. A precomputed one has not come yet.
+  on("session.compact", async ($, e, next) => {
+    const result = await next(e);
+    if (
+      e.agentId !== undefined ||
+      e.trigger === "precompute" ||
+      result.skip !== undefined
+    )
+      return result;
+    // The first message is the summary; the rest are the messages it kept.
+    const kept = result.messages.slice(1).map((m) => m.text);
+    await change($, (b) => noteCompaction(b, kept)).catch(() => undefined);
+    // The compacted session goes on under a system prompt rendered with this module's sections.
+    await noteSections($);
+    return result;
   }).catch(($, e, next) => next(e));
 
   on("session.append", async ($, e, next) => {
     const result = await next(e);
     if (e.agentId !== undefined) return result;
+    // A message from the browser: the context a typed prompt gets from the prompt.submit hook goes in
+    // as a row of its own, which the request of its turn carries. It is read from the book as the
+    // prompt found it, before the row starts a turn there.
+    const m = e.message;
+    const context =
+      e.door === "prompt" &&
+      m.type === "user" &&
+      !m.isMeta &&
+      isOwn($, e.origin)
+        ? await look($, book)
+            .then((b) => personsContext($, b, textOf(m.content)))
+            .catch((error) => {
+              $.ui.log(
+                `threads: the message ${e.uuid} goes without its threads context: ${String(error)}`,
+                { to: "debug" },
+              );
+              return [];
+            })
+        : [];
     // The row is stored by now: a failure here costs the book this row, never the row itself.
     try {
       await recordRow($, e);
@@ -2476,130 +2652,259 @@ export const register: Register = (on, options) => {
         { to: "debug" },
       );
     }
+    if (context.length > 0)
+      await $.session
+        .append({
+          message: {
+            type: "user",
+            content: context.map((text) => ({ type: "text" as const, text })),
+          },
+        })
+        .catch((error) =>
+          $.ui.log(
+            `threads: the message ${e.uuid} goes without its threads context: ${String(error)}`,
+            { to: "debug" },
+          ),
+        );
     return result;
   }).catch(($, e, next) => next(e));
 
   on("classic.Stop", async ($, e, next) => {
     const result = await next(e);
+    await noteBackground($, e.background_tasks);
     await save($).catch(() => undefined);
     if (result.block !== undefined || e.stop_hook_active) return result;
-    const pending = awaited(await read($, outbox));
     const problem = await look($, book).then(
-      (b) => stopProblems(b, pending),
+      (b) => stopProblems(b),
       () => undefined,
     );
     return problem === undefined ? result : { ...result, block: problem };
   }).catch(($, e, next) => next(e));
 
-  // In the transcript, each tag line of a reply draws as a marker naming its threads, and below a reply
+  // The transcript's rows draw from their own state and the index, never the book, which only the band
+  // reads: see rowIndex.
+  //
+  // In the main view, each tag line of a reply draws as a marker naming its threads, and below a reply
   // the threads hold, a mark per thread that the user presses to mark its sections read, or unread again.
+  // Filtered, a reply block draws only the parts the filter shows, under the Unread line when the first
+  // unread message is among them, and nothing when the filter shows none; what is on screen is read.
   on("ui.render", { component: "AssistantMessage" }, async ($, e, next) => {
-    const text = e.props.text;
+    if (await inAgentView($)) return next(e);
+    noteOnScreen(e);
+    if (e.viewport !== undefined) {
+      // The surface's rows, less the prompt and the band below the main view.
+      viewSize.rows = Math.max(10, e.viewport.rows - 8);
+      viewSize.columns = e.viewport.columns;
+    }
+    const ui = $.ui.resolve(e);
+    const { Box } = ui;
+    // The row draws from its own messages and the index, never the book (see rowIndex).
+    const [v, own, index] = await Promise.all([
+      look($, view),
+      read($, memberOf(rows, e)),
+      read($, rowIndex),
+    ]);
+    const b0 = rowBook(index, own);
+    const f = filters(e) ? filterOf(v) : undefined;
+    // What the row draws above its text while filtered: the Earlier block, the Unread line.
+    const above: RenderElement[] = [];
+    let text = e.props.text;
+    if (f !== undefined) {
+      if (e.props.isSummary === true) {
+        // A summary's text is not the reply's: it shows whole while the filter shows any of the row.
+        const own = b0.messages.filter(
+          (m) => m.kind === "reply" && m.uuid === e.requestId,
+        );
+        if (!own.some((m) => holds(f, m))) return <Box key="hidden" />;
+      } else {
+        const shown = blockShown(b0, e.requestId, text, f);
+        // The first row the main view draws reads the book, for the Earlier block above it.
+        const isTop = shown.all.some((m) => m.id === index.top);
+        const [b, o] = isTop
+          ? await Promise.all([look($, book), readBoot($)])
+          : [undefined, undefined];
+        if (b !== undefined) {
+          const earlier = earlierBlock(ui, b, f, o!, v.unreadFrom);
+          if (earlier !== undefined) above.push(earlier);
+        }
+        if (shown.text === "" && above.length === 0)
+          return <Box key="hidden" />;
+        if (shown.messages.some((m) => m.id === v.unreadFrom))
+          above.push(unreadLine(ui));
+        if (e.props.onScreen !== undefined && e.props.onScreen !== null)
+          noteSeen($, [
+            ...shown.messages.map((m) => m.id),
+            ...(b === undefined
+              ? []
+              : filtered(b, f)
+                  .filter((x) => isOffscreen(o!, x))
+                  .map((x) => x.id)),
+          ]);
+        text = shown.text;
+      }
+    }
     const shown = displayText(text);
-    // A reply with tag lines draws its text here, the tags as links to the section in each thread; a
-    // summary of a reply keeps the engine's drawing, which marks it so, with the tags as plain markers.
-    const b0 = await look($, book);
     // The threads whose sections of the reply are unread: marked on their tags, or, for one the reply
-    // names by no tag (or a summary's), in a row below it.
-    const unread = (
-      (await read($, replyThreads)).get(e.requestId) ?? []
-    ).filter((x) => !x.isRead);
-    const linked = linkTags(text, b0, new Set(unread.map((x) => x.id)));
-    // A reply that names a thread or question in its prose draws its text here too, each reference a
-    // link that opens it.
+    // names by no tag (or a summary's), in a row below it. Filtered, they are read as they show.
+    const unread =
+      f !== undefined
+        ? []
+        : rowThreads(b0, e.requestId).filter((x) => !x.isRead);
+    const tagged = linkTags(text, b0, new Set(unread.map((x) => x.id)));
+    // A link into the shared folder opens the file itself, from the terminal.
+    const folder = text.includes("](shared:")
+      ? await sharedFolder($)
+      : undefined;
+    const linked =
+      folder === undefined
+        ? tagged
+        : { ...tagged, text: sharedLinks(tagged.text, folder) };
+    // A reply with tag lines, or one that names a thread or question in its prose, draws its text here,
+    // the tags as links to the section in each thread; a summary of a reply keeps the engine's drawing,
+    // which marks it so, with the tags as plain markers.
     const isOwn =
       e.props.isSummary !== true &&
-      (shown !== text || Object.keys(linked.refs).length > 0);
-    const row = !isOwn
-      ? await next(
-          shown === text ? e : { ...e, props: { ...e.props, text: shown } },
-        )
-      : (() => {
-          const { Box, Markdown, Text } = $.ui.resolve(e);
-          return (
-            <Box flexDirection="row">
-              <Box width={2} flexShrink={0}>
-                <Text>{e.props.isFirstOfReply ? BULLET : ""}</Text>
-              </Box>
-              <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                <Markdown
-                  key="tags"
-                  text={linked.text}
-                  pressableLinks={[
-                    ...Object.keys(linked.links),
-                    ...Object.keys(linked.marks),
-                    ...Object.keys(linked.refs),
-                  ]}
-                  onLinkPress={(link) => {
-                    const ref = linked.refs[link.href];
-                    if (ref !== undefined) {
-                      void openRef($, ref);
-                      return;
-                    }
-                    const mark = linked.marks[link.href];
-                    if (mark !== undefined) {
-                      void change($, (b) =>
-                        markRow(b, e.requestId, mark, true),
-                      );
-                      return;
-                    }
-                    const to = linked.links[link.href];
-                    if (to === undefined) return;
-                    void (async () => {
-                      const target = sectionTarget(
-                        await look($, book),
-                        e.requestId,
-                        text,
-                        to.section,
-                        to.id,
-                      );
-                      if (target === undefined) return;
-                      if (target.anchor === undefined) {
-                        await select($, target.thread, target.question);
-                        await $.ui.open({ id: PANE, title: TITLE });
-                      } else
-                        await jumpTo(
-                          $,
-                          target.thread,
-                          target.question,
-                          target.anchor,
+      (shown !== text ||
+        text !== e.props.text ||
+        linked.text !== tagged.text ||
+        Object.keys(linked.refs).length > 0);
+    const row =
+      text === ""
+        ? undefined
+        : !isOwn
+          ? await next(
+              shown === e.props.text
+                ? e
+                : { ...e, props: { ...e.props, text: shown } },
+            )
+          : (() => {
+              const { Markdown, Text } = ui;
+              return (
+                <Box flexDirection="row">
+                  <Box width={2} flexShrink={0}>
+                    <Text>{e.props.isFirstOfReply ? BULLET : ""}</Text>
+                  </Box>
+                  <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                    <Markdown
+                      key="tags"
+                      text={linked.text}
+                      pressableLinks={[
+                        ...Object.keys(linked.links),
+                        ...Object.keys(linked.marks),
+                        ...Object.keys(linked.refs),
+                      ]}
+                      onLinkPress={(link) => {
+                        const ref = linked.refs[link.href];
+                        if (ref !== undefined) {
+                          void openRef($, ref);
+                          return;
+                        }
+                        const mark = linked.marks[link.href];
+                        if (mark !== undefined) {
+                          void change($, (b) =>
+                            markRow(b, e.requestId, mark, true),
+                          );
+                          return;
+                        }
+                        const to = linked.links[link.href];
+                        if (to === undefined) return;
+                        // A tag filters the main view to its thread, or its question's subthread,
+                        // keeping this row in view.
+                        const target = sectionTarget(
+                          b0,
+                          e.requestId,
+                          text,
+                          to.section,
+                          to.id,
                         );
-                    })();
-                  }}
-                />
-              </Box>
-            </Box>
-          );
-        })();
+                        if (target === undefined) return;
+                        void filterTo($, target.thread, target.question, {
+                          to: { requestId: e.requestId },
+                          block: "nearest",
+                        });
+                      }}
+                    />
+                  </Box>
+                </Box>
+              );
+            })();
     // A mark per thread whose sections of the reply are unread and have no tag drawn to mark; pressed,
     // they are read and it goes.
     const below = unread.filter((x) => !isOwn || !linked.tagged.includes(x.id));
-    if (below.length === 0) return row;
-    const { Box, Button, Text } = $.ui.resolve(e);
+    if (below.length === 0 && above.length === 0 && row !== undefined)
+      return row;
+    const { Button, Text } = ui;
     return (
       <Box flexDirection="column">
+        {above}
         {row}
-        <Box flexDirection="row" justifyContent="flex-end" gap={2}>
-          <Text dimColor>unread:</Text>
-          {below.map(({ id }) => (
-            <Button
-              key={`read:${id}`}
-              plain
-              onPress={() =>
-                void change($, (b) => markRow(b, e.requestId, id, true))
-              }
-            >
-              ○ {id}
-            </Button>
-          ))}
-        </Box>
+        {below.length > 0 && (
+          <Box flexDirection="row" justifyContent="flex-end" gap={2}>
+            <Text dimColor>unread:</Text>
+            {below.map(({ id }) => (
+              <Button
+                key={`read:${id}`}
+                plain
+                onPress={() =>
+                  void change($, (b) => markRow(b, e.requestId, id, true))
+                }
+              >
+                ○ {id}
+              </Button>
+            ))}
+          </Box>
+        )}
       </Box>
     );
-  });
+  }).catch(($, e, next) =>
+    hookFailed($, "drawing an AssistantMessage row", e, next),
+  );
 
-  // The transcript draws nothing for a threads call that went through: the
-  // tagged reply and the pane show what it did. A failed call keeps its row, and
-  // the full transcript (ctrl+o) shows every call.
+  // Filtered, a message of the user's draws while the filter shows it, and every other user-role row (a
+  // task's notification, another session's message) draws nothing.
+  on("ui.render", { component: "UserMessage" }, async ($, e, next) => {
+    if (await inAgentView($)) return next(e);
+    noteOnScreen(e);
+    const v = await look($, view);
+    const f = filters(e) ? filterOf(v) : undefined;
+    if (f === undefined) return next(e);
+    // As a reply's row, it draws from its own messages and the index; the first row reads the book.
+    const [own, index] = await Promise.all([
+      read($, memberOf(rows, e)),
+      read($, rowIndex),
+    ]);
+    const ps = promptsAt(rowBook(index, own), e.requestId);
+    const ui = $.ui.resolve(e);
+    const { Box } = ui;
+    const [b, o] = ps.some((m) => m.id === index.top)
+      ? await Promise.all([look($, book), readBoot($)])
+      : [undefined, undefined];
+    const earlier =
+      b !== undefined ? earlierBlock(ui, b, f, o!, v.unreadFrom) : undefined;
+    const isShown = ps.some((m) => holds(f, m));
+    if (!isShown && earlier === undefined) return <Box key="hidden" />;
+    if (b !== undefined && earlier !== undefined && e.props.onScreen != null)
+      noteSeen(
+        $,
+        filtered(b, f)
+          .filter((x) => isOffscreen(o!, x))
+          .map((x) => x.id),
+      );
+    const row = isShown ? await next(e) : undefined;
+    return earlier === undefined ? (
+      row!
+    ) : (
+      <Box flexDirection="column">
+        {earlier}
+        {row}
+      </Box>
+    );
+  }).catch(($, e, next) => hookFailed($, "drawing a UserMessage row", e, next));
+
+  // The main view draws nothing for a threads call that went through: the tagged reply and the band
+  // show what it did. Filtered, a call that changed the filter's thread draws a dim line saying how,
+  // and every other tool's row draws nothing. A failed call keeps its row, and the full transcript
+  // (ctrl+o) shows every call.
   const quiet = (p: {
     tool: string;
     isErrored: boolean;
@@ -2611,31 +2916,87 @@ export const register: Register = (on, options) => {
     p.isInterrupted !== true &&
     p.isExpanded !== true;
 
-  // An ask that went through draws its question where Claude asked it, to answer there as in the pane:
-  // open, the card with its options and field; settled, a line saying how.
+  // An ask that went through draws its question where Claude asked it, to answer there: open, the card
+  // with its options; settled, a line saying how.
   on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
-    if (!quiet(e.props)) return next(e);
+    if (await inAgentView($)) return next(e);
+    noteOnScreen(e);
+    const v = await look($, view);
+    const f =
+      filters(e) && e.props.isExpanded !== true ? filterOf(v) : undefined;
     const ui = $.ui.resolve(e);
     const { Box, Button, Text } = ui;
-    // The question by the id its result names, or else the latest one asked with the call's words.
-    const q = await (async () => {
-      if (e.props.tool !== TOOL.ask) return undefined;
-      const b = await look($, book);
-      const id = /(?:Asked|Revised) (q\d+) in/.exec(
-        JSON.stringify(e.props.output ?? ""),
-      )?.[1];
-      const input = (e.props.input ?? {}) as Record<string, unknown>;
-      return id !== undefined
-        ? questionOf(b, id)
-        : b.questions.findLast(
-            (q) => q.thread === input.thread && q.text === input.question,
-          );
-    })();
+    if (!quiet(e.props)) return f === undefined ? next(e) : <Box />;
+    const input = (e.props.input ?? {}) as Record<string, unknown>;
+    const isOnScreen =
+      e.props.onScreen !== undefined && e.props.onScreen !== null;
+    // The row draws from the index, and an ask's from its question, never the book (see rowIndex).
+    if (e.props.tool !== TOOL.ask) {
+      if (f === undefined) return <Box />;
+      const line = callLine(
+        rowBook(await read($, rowIndex), []),
+        f,
+        e.props.tool,
+        input,
+      );
+      if (line === undefined) return <Box />;
+      if (isOnScreen)
+        noteSeen($, (b) =>
+          callEvents(
+            b,
+            f.thread,
+            e.props.tool === TOOL.settle ? str(input.question) : undefined,
+          ),
+        );
+      return <Text dimColor>◇ {line}</Text>;
+    }
+    // The question by the id its result names, or else the latest one asked with the call's words,
+    // which only a result naming no id reads the book for.
+    const id = /(?:Asked|Revised) (q\d+) in/.exec(
+      JSON.stringify(e.props.output ?? ""),
+    )?.[1];
+    // A member the rows' state lacks is read from the book instead, and said once, to find why.
+    const member =
+      id === undefined
+        ? undefined
+        : ((await read($, memberOf(questionsById, { requestId: id }))) ??
+          undefined);
+    if (id !== undefined && member === undefined)
+      logOnce(
+        $,
+        `threads drew ${id}'s card from the book: the rows' state had no copy of it`,
+      );
+    const q =
+      member ??
+      (await look($, book)).questions.findLast((q) =>
+        id !== undefined
+          ? q.id === id
+          : q.thread === input.thread && q.text === input.question,
+      );
     if (q === undefined) return <Box />;
+    if (
+      f !== undefined &&
+      (q.thread !== f.thread ||
+        (f.question !== undefined && f.question !== q.id))
+    )
+      return <Box />;
+    if (f !== undefined && isOnScreen)
+      noteSeen($, (b) => callEvents(b, q.thread, q.id));
     // The row of an earlier revision points down to the latest, which draws the question.
-    const revision = Number(
-      /\(revision (\d+)\)/.exec(JSON.stringify(e.props.output ?? ""))?.[1] ?? 0,
+    // Its result names the version it asked, `(v2)`, or, in a transcript of copies, `(revision 1)`.
+    const named = /\((?:revision (\d+)|v(\d+))\)/.exec(
+      JSON.stringify(e.props.output ?? ""),
     );
+    const revision =
+      named === null
+        ? 0
+        : named[1] !== undefined
+          ? Number(named[1])
+          : Number(named[2]) - 1;
+    if (q.status === "open" && revision === (q.revision ?? 0))
+      cardRow.set(q.id, e.requestId);
+    if (f !== undefined && revision === (q.revision ?? 0))
+      noteCard($, q.id, isOnScreen);
     const where = <Text dimColor> in [[{q.thread}]]</Text>;
     if (q.status !== "open")
       return (
@@ -2669,6 +3030,28 @@ export const register: Register = (on, options) => {
           </Text>
         </Box>
       );
+    // Unfiltered, a waiting question is one line; a press filters to its subthread, its card in the
+    // middle of the main view, to answer there.
+    if (f === undefined)
+      return (
+        <Box flexDirection="row">
+          <Button
+            key={`brief:${q.id}`}
+            plain
+            onPress={() =>
+              void filterTo($, q.thread, q.id, {
+                to: { requestId: e.requestId },
+                block: "center",
+              })
+            }
+          >
+            <Text wrap="truncate-end">
+              <Text color="warning">?</Text> <Text bold>{q.id}</Text>
+              <Text dimColor> in [[{q.thread}]]</Text> {q.text.split("\n")[0]}
+            </Text>
+          </Button>
+        </Box>
+      );
     const ds = await look($, drafts);
     return (
       <Box flexDirection="column" paddingLeft={2}>
@@ -2676,46 +3059,87 @@ export const register: Register = (on, options) => {
           <Text color="warning">? Waiting on you</Text>
           {where}
         </Box>
-        {questionCard($, ui, q, ds[q.id], "transcript")}
-        {ds[q.id]?.inPrompt ? (
-          <Text dimColor>
-            Send it from the prompt: what is picked here when you send goes with
-            it.
-          </Text>
-        ) : (
-          answerOf(q, ds[q.id]) !== undefined && (
-            <Box>
-              <Button
-                key={`send:${q.id}`}
-                variant="primary"
-                label="Send answer"
-                onPress={() => void sendAnswers($, q.thread)}
-              />
-            </Box>
-          )
-        )}
+        {questionCard($, ui, q, ds[q.id], f.question === q.id)}
+        {cardFoot(ui, q, ds[q.id])}
       </Box>
     );
-  });
+  }).catch(($, e, next) => hookFailed($, "drawing a ToolUse row", e, next));
 
   on("ui.render", { component: "ToolResult" }, async ($, e, next) => {
-    if (!quiet(e.props)) return next(e);
+    if (await inAgentView($)) return next(e);
+    const v = await look($, view);
+    const isFiltered =
+      filters(e) && e.props.isExpanded !== true && v.selected !== null;
+    if (!quiet(e.props) && !isFiltered) return next(e);
     const { Box } = $.ui.resolve(e);
     return <Box />;
-  });
+  }).catch(($, e, next) => hookFailed($, "drawing a ToolResult row", e, next));
 
-  // The band names the threads waiting on the user, with their questions, and the threads they have not
-  // read. Main is left out of the unread, since every reply lands there, and so is the thread the pane
-  // has open.
+  // Filtered, the rows that belong to no thread draw nothing: groups of tool calls, their progress, a
+  // command's output and a turn's duration. The spinner stays, so the person sees Claude working.
+  on("ui.render", { component: "ToolGroup" }, async ($, e, next) => {
+    if (await inAgentView($)) return next(e);
+    const v = await look($, view);
+    if (!filters(e) || e.props.isExpanded || v.selected === null)
+      return next(e);
+    const { Box } = $.ui.resolve(e);
+    return <Box />;
+  }).catch(($, e, next) => hookFailed($, "drawing a ToolGroup row", e, next));
+  on("ui.render", { component: "ToolProgress" }, async ($, e, next) => {
+    if (await inAgentView($)) return next(e);
+    const v = await look($, view);
+    if (!filters(e) || v.selected === null) return next(e);
+    const { Box } = $.ui.resolve(e);
+    return <Box />;
+  }).catch(($, e, next) =>
+    hookFailed($, "drawing a ToolProgress row", e, next),
+  );
+  on("ui.render", { component: "CommandOutput" }, async ($, e, next) => {
+    if (await inAgentView($)) return next(e);
+    const v = await look($, view);
+    if (!filters(e) || v.selected === null) return next(e);
+    const { Box } = $.ui.resolve(e);
+    return <Box />;
+  }).catch(($, e, next) =>
+    hookFailed($, "drawing a CommandOutput row", e, next),
+  );
+  on("ui.render", { component: "TurnDuration" }, async ($, e, next) => {
+    if (await inAgentView($)) return next(e);
+    const v = await look($, view);
+    if (!filters(e) || e.props.isExpanded === true || v.selected === null)
+      return next(e);
+    const { Box } = $.ui.resolve(e);
+    return <Box />;
+  }).catch(($, e, next) =>
+    hookFailed($, "drawing a TurnDuration row", e, next),
+  );
+
+  // The band says what the main view is filtered to: the thread's title and status, its summary when
+  // unfolded, and a button that shows the whole conversation again. Below that, unless the band setting
+  // turns them off, it names the threads waiting on the user, with their questions, and the threads they
+  // have not read. Main is left out of the unread, since every reply lands there, and so is the thread
+  // the main view is filtered to.
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
-    if (!showsBand || e.props.hasSurvey) return next(e);
+    noteViewing($, e.props.view?.agentId, (await read($, viewing)).agentId);
+    if (e.props.hasSurvey || e.props.view?.agentId !== undefined)
+      return next(e);
+    const shownIds = await read($, cardsShown);
     const b = await look($, book);
     const v = await look($, view);
-    const waiting = waitingOn(b);
+    // /threads hid the band, and the view with it is unfiltered.
+    if (v.bandHidden === true) return next(e);
+    const f = filters(e) ? filterOf(v) : undefined;
+    const ft = f === undefined ? undefined : threadOf(b, f.thread);
+    const fq =
+      f?.question === undefined ? undefined : questionOf(b, f.question);
+    // The list shows unless the band is turned off.
+    const listed = showsBand;
+    const waiting = listed ? waitingOn(b) : [];
     const byThread = new Map<string, Question[]>();
     for (const q of waiting)
       byThread.set(q.thread, [...(byThread.get(q.thread) ?? []), q]);
     const isNew = (t: Thread) =>
+      listed &&
       t.status === "open" &&
       t.id !== "main" &&
       t.id !== v.selected &&
@@ -2726,11 +3150,186 @@ export const register: Register = (on, options) => {
         .map((t) => t.id),
     );
     for (const id of fresh) if (!byThread.has(id)) byThread.set(id, []);
-    if (byThread.size === 0) return next(e);
-    const { Box, Button, Text } = $.ui.resolve(e);
-    const folded = v.bandFolded === true;
+    if (!listed && ft === undefined) return next(e);
+    const ui = $.ui.resolve(e);
+    const { Box, Button, Text } = ui;
     const cols = e.props.bodyColumns;
-    // How many questions of a thread wait on the user, as the pane's list counts them.
+    // The filter's line: what it shows, then its controls at the far right.
+    const colorOf = verbColors(verbsOf(b), b.verbSlots);
+    const about = fq !== undefined ? fq.text : (ft?.summary ?? "");
+    const head =
+      ft === undefined ? undefined : (
+        <Box key="band:filter" flexDirection="column">
+          <Box flexDirection="row">
+            {/* What the view is filtered to stands out inverted, as its id does in the list. */}
+            {fq === undefined ? (
+              <Text bold inverse>
+                {` ${ft.id} `}
+              </Text>
+            ) : (
+              <Text>
+                <Text bold inverse>{` ${fq.id} `}</Text>
+                <Text dimColor> in </Text>
+                <Text bold>{ft.id}</Text>
+              </Text>
+            )}
+            <Text>
+              {" "}
+              {fit(ft.title, Math.max(8, Math.floor(cols / 3))).trimEnd()}
+            </Text>
+            {fq === undefined && stateOf(b, ft) !== "" && (
+              <Text dimColor> · </Text>
+            )}
+            {fq === undefined &&
+              stateOf(b, ft) !== "" &&
+              statusText(
+                ui,
+                fit(
+                  stateOf(b, ft).split("\n")[0],
+                  Math.max(8, Math.floor(cols / 3)),
+                ).trimEnd(),
+                "band:st",
+                () => colorOf(statusParts(stateOf(b, ft)).verb),
+              )}
+            <Box flexGrow={1} minWidth={1} />
+            {about !== "" && (
+              <Button
+                key="band:about"
+                plain
+                dimColor
+                onPress={() =>
+                  void track($, view, (w) => ({
+                    ...w,
+                    bandSummary: !w.bandSummary,
+                  }))
+                }
+              >
+                {v.bandSummary ? "▾ about" : "▸ about"}
+              </Button>
+            )}
+            <Text> </Text>
+            <Button key="band:all" plain onPress={() => void filterTo($, null)}>
+              ✕ show all
+            </Button>
+          </Box>
+          {v.bandSummary && about !== "" && (
+            <Box paddingLeft={2}>
+              <Text dimColor>{about}</Text>
+            </Box>
+          )}
+        </Box>
+      );
+    // Filtered, the questions waiting in what the filter shows draw below its line, one line each; a
+    // press moves the main view to the question's card, where Claude asked it. Two marks before the id
+    // say what its card has drafted, ✓ picks and ✎ a note, in the Send button's color, or in the warning
+    // color while the draft was made on a version the question no longer asks; and above the
+    // lines Send answers puts the thread's drafted answers in the prompt box, the one way to send what
+    // the cards hold.
+    const own =
+      ft === undefined
+        ? []
+        : waitingOn(b, ft.id).filter((q) => fq === undefined || q.id === fq.id);
+    // Its questions on hold follow, dim, with the reason: open, but waiting on nobody.
+    const held =
+      ft === undefined
+        ? []
+        : heldQuestions(b, ft.id).filter(
+            (q) => fq === undefined || q.id === fq.id,
+          );
+    for (const q of own) {
+      const rest = (byThread.get(q.thread) ?? []).filter((x) => x !== q);
+      if (rest.length > 0 || fresh.has(q.thread)) byThread.set(q.thread, rest);
+      else byThread.delete(q.thread);
+    }
+    const ds = ft === undefined ? {} : await look($, drafts);
+    const sending = ft === undefined ? undefined : answerMessage(b, ft.id, ds);
+    const n = sending?.answered.length ?? 0;
+    const cards =
+      own.length === 0 &&
+      held.length === 0 &&
+      sending === undefined ? undefined : (
+        <Box key="band:cards" flexDirection="column">
+          {ft !== undefined && sending !== undefined && (
+            <Box>
+              <Button
+                key="band:send"
+                variant="primary"
+                label={`Send ${n} ${n === 1 ? "answer" : "answers"}`}
+                onPress={() => void sendAnswers($, ft.id)}
+              />
+            </Box>
+          )}
+          {own.map((q) => {
+            const has = draftHas(q, ds[q.id]);
+            return (
+              <Box key={`band:line:${q.id}`} flexDirection="row">
+                <Button
+                  key={`band:jump:${q.id}`}
+                  plain
+                  onPress={() => jumpToCard($, q)}
+                >
+                  <Text
+                    color={isStaleDraft(q, ds[q.id]) ? "warning" : "suggestion"}
+                  >
+                    {has.picks ? "✓" : " "}
+                    {has.note ? "✎" : " "}
+                  </Text>{" "}
+                  <Text bold inverse={shownIds.includes(q.id)}>
+                    {q.id}
+                  </Text>{" "}
+                  {fit(q.text.split("\n")[0], Math.max(8, cols - 13)).trimEnd()}
+                </Button>
+              </Box>
+            );
+          })}
+          {held.map((q) => (
+            <Box key={`band:held:${q.id}`} flexDirection="row">
+              <Button
+                key={`band:jump:${q.id}`}
+                plain
+                onPress={() => jumpToCard($, q)}
+              >
+                <Text dimColor>
+                  {"   "}
+                  {q.id} on hold ·{" "}
+                  {fit(
+                    q.hold?.reason ?? "",
+                    Math.max(8, cols - 13 - q.id.length),
+                  ).trimEnd()}
+                </Text>
+              </Button>
+            </Box>
+          ))}
+        </Box>
+      );
+    const top =
+      cards === undefined || head === undefined ? (
+        head
+      ) : (
+        <Box flexDirection="column">
+          {head}
+          {cards}
+        </Box>
+      );
+    // A rule across the band's top parts it from the transcript, in the color of the prompt box's own
+    // rule below it, so the two frame the band; a dim one parts the filter's section from the list.
+    const rule = (key: string, isDim: boolean) => (
+      <Text
+        key={key}
+        {...(isDim ? { dimColor: true } : { color: "promptBorder" })}
+      >
+        {"─".repeat(Math.max(1, cols))}
+      </Text>
+    );
+    if (!listed)
+      return (
+        <Box flexDirection="column">
+          {rule("band:rule", false)}
+          {top}
+        </Box>
+      );
+    const folded = v.bandFolded === true;
+    // How many questions of a thread wait on the user, as the list counts them.
     const ids = (qs: Question[]) => (qs.length > 0 ? `?${qs.length}` : "");
     // A thread's marks after its id: its count of questions waiting, then a dot when unread.
     const marks = (id: string, qs: Question[]) =>
@@ -2748,21 +3347,17 @@ export const register: Register = (on, options) => {
         </Text>
       ),
     ];
-    const counts = [
-      waiting.length > 0 &&
-        `${waiting.length} question${waiting.length === 1 ? "" : "s"} waiting on you`,
-      fresh.size > 0 && `${fresh.size} unread`,
-    ]
-      .filter((x): x is string => typeof x === "string")
-      .join(" · ");
     const icon =
       waiting.length > 0 ? (
         <Text color="warning">? </Text>
-      ) : (
+      ) : fresh.size > 0 ? (
         <Text color="suggestion">● </Text>
+      ) : (
+        <Text dimColor>≡ </Text>
       );
-    // The toggle sits at the far right of the band's first row in both layouts, after a gap that takes
-    // what the row leaves, so folding and unfolding it reads as one button that stays in place.
+    // The toggle sits at the far right of the band's first row in both layouts, after a gap
+    // that takes what the row leaves, so folding and unfolding it reads as one button that stays in
+    // place.
     const gap = <Box key="band:gap" flexGrow={1} minWidth={1} />;
     const toggle = (
       <Button
@@ -2776,16 +3371,37 @@ export const register: Register = (on, options) => {
         {folded ? "▸ list" : "▾ one line"}
       </Button>
     );
+    // A thread's name filters the main view to it.
     const open = (id: string, label: string) => (
-      <Button key={`band:${id}`} plain onPress={() => void openPane($, id)}>
+      <Button key={`band:${id}`} plain onPress={() => void filterTo($, id)}>
         {label}
       </Button>
     );
+    const withHead = (rows: RenderElement) =>
+      top === undefined ? (
+        <Box flexDirection="column">
+          {rule("band:rule", false)}
+          {rows}
+        </Box>
+      ) : (
+        <Box flexDirection="column">
+          {rule("band:rule", false)}
+          {top}
+          {rule("band:split", true)}
+          {rows}
+        </Box>
+      );
 
     if (folded) {
       // One line: "? Waiting on you  parser q2 · docs q7 q8 ● · plan ●  +2 more  ▸ list",
       // with as many threads as fit the width.
-      const label = waiting.length > 0 ? "Waiting on you " : "Unread ";
+      const openCount = b.threads.filter((t) => t.status === "open").length;
+      const label =
+        waiting.length > 0
+          ? "Waiting on you "
+          : fresh.size > 0
+            ? "Unread "
+            : `${openCount} open thread${openCount === 1 ? "" : "s"}`;
       const more = (n: number) => `  +${n} more`;
       let width = 2 + label.length + "  ▸ list".length;
       const shown: [string, Question[]][] = [];
@@ -2800,7 +3416,7 @@ export const register: Register = (on, options) => {
         width += w;
       }
       const hidden = byThread.size - shown.length;
-      return (
+      return withHead(
         <Box flexDirection="row">
           {icon}
           <Text dimColor>{label}</Text>
@@ -2814,211 +3430,23 @@ export const register: Register = (on, options) => {
           {hidden > 0 && <Text dimColor>{more(hidden)}</Text>}
           {gap}
           {toggle}
-        </Box>
+        </Box>,
       );
     }
 
-    // A list: a header row, then a bullet per thread with its marks and its first question, or its
-    // title when none waits, as many as the band's rows hold.
-    const room = Math.max(1, e.props.maxRows - 1);
-    const all = [...byThread];
-    const shown = all.length > room ? all.slice(0, room - 1) : all;
-    const hidden = all.length - shown.length;
-    // Columns, as the pane's list has them: the questions waiting, a dot when unread, the thread's id,
-    // and its first question or title in what the others leave.
-    const idW = Math.min(24, Math.max(...shown.map(([id]) => id.length)));
-    const qW = Math.min(
-      16,
-      Math.max(0, ...shown.map(([, qs]) => ids(qs).length)),
+    // Unfolded, the list of threads, under its stats line and column titles.
+    return withHead(
+      await listView(
+        $,
+        cols,
+        ui,
+        b,
+        v,
+        await $.clock.now(),
+        colorOf,
+        filters(e),
+        toggle,
+      ),
     );
-    return (
-      <Box flexDirection="column">
-        <Box flexDirection="row">
-          <Box flexDirection="row">
-            {icon}
-            <Text dimColor>{counts}</Text>
-          </Box>
-          {gap}
-          {toggle}
-        </Box>
-        {shown.map(([id, qs]) => {
-          const textW = Math.max(
-            0,
-            cols - 2 - (qW > 0 ? qW + 1 : 0) - 2 - idW - 2,
-          );
-          const text =
-            qs.length > 0 ? qs[0].text : (threadOf(b, id)?.title ?? "");
-          return (
-            <Box key={`band:row:${id}`} flexDirection="row">
-              <Text>{"  "}</Text>
-              {qW > 0 && <Text color="warning">{`${fit(ids(qs), qW)} `}</Text>}
-              <Text color="suggestion">{fresh.has(id) ? "● " : "  "}</Text>
-              {open(id, fit(id, idW))}
-              <Text>{"  "}</Text>
-              <Text dimColor={qs.length === 0}>
-                {fit(text.split("\n")[0], textW).trimEnd()}
-              </Text>
-            </Box>
-          );
-        })}
-        {hidden > 0 && <Text dimColor>{`    +${hidden} more`}</Text>}
-      </Box>
-    );
-  });
-
-  on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
-    const ui = $.ui.resolve(e);
-    const [b, v, now] = await Promise.all([
-      look($, book),
-      look($, view),
-      $.clock.now(),
-    ]);
-    const t0 = v.selected === null ? undefined : threadOf(b, v.selected);
-    // Each verb in use keeps the slot the book gave it; a book without
-    // `verbSlots` takes them fresh.
-    const colorOf = verbColors(verbsOf(b), b.verbSlots);
-    const bodyRows = e.props.scroll.bodyRows;
-    layout.docked = e.props.placement === "dock";
-    // Inline, the pane shows the list or a thread, and the engine scrolls it.
-    if (!layout.docked)
-      return t0 === undefined
-        ? listView($, e, ui, b, v, now, colorOf)
-        : threadView($, e, ui, b, v, t0, now, colorOf, bodyRows);
-    // Docked, the list alone fills the pane under its pinned titles.
-    if (t0 === undefined) {
-      layout.listBottom = Number.MAX_SAFE_INTEGER;
-      return listView($, e, ui, b, v, now, colorOf, {
-        rows: bodyRows - 2,
-        split: false,
-      });
-    }
-    // Too short to hold both, the pane shows the open thread alone.
-    if (bodyRows < 4 + MIN_VIEW_ROWS) {
-      layout.listBottom = 0;
-      return threadView($, e, ui, b, v, t0, now, colorOf, bodyRows);
-    }
-    // With a thread open, the list sits above its view, the divider between them: drag it to give
-    // the list fewer rows or more, or press its ● to size the list automatically again.
-    const { Box, Button, Text } = ui;
-    // A surface with no Client draws the rule, and keeps the ● button.
-    const Client = "Client" in ui ? ui.Client : undefined;
-    const sp = await read($, split);
-    const list = await listView($, e, ui, b, v, now, colorOf, {
-      rows: listRowsFor(sp, bodyRows),
-      split: true,
-    });
-    const listRows = listWin.rows;
-    layout.listBottom = 2 + listRows + 1;
-    layout.maxListRows = Math.max(
-      1,
-      Math.min(bodyRows - 3 - MIN_VIEW_ROWS, listWin.lines),
-    );
-    const cols = e.props.bodyColumns;
-    const above = listWin.lift;
-    const below = listWin.lines - listWin.lift - listRows;
-    const label = above + below > 0 ? ` ${above} above · ${below} below ` : "";
-    const divider = (
-      <Box key="split" flexDirection="row" flexShrink={0} height={1}>
-        {Client === undefined ? (
-          <Box flexGrow={1} height={1} overflow="hidden">
-            <Text>{`══${label}`.padEnd(cols - 4, "═")}</Text>
-          </Box>
-        ) : (
-          <Client
-            key="divider"
-            module="./divider.tsx"
-            props={{ listRows, columns: cols - 4, label }}
-            height={1}
-            flexGrow={1}
-          />
-        )}
-        <Text> </Text>
-        {/* Like a window's zoom button: back to the size the list takes by itself. Dim while it has it. */}
-        <Button
-          key="split:auto"
-          label="Size the list automatically"
-          plain
-          dimColor={sp.listRows === undefined}
-          onPress={() => void autoSize($)}
-        >
-          <Text color="success">●</Text>
-        </Button>
-      </Box>
-    );
-    const thread = await threadView(
-      $,
-      e,
-      ui,
-      b,
-      v,
-      t0,
-      now,
-      colorOf,
-      bodyRows - layout.listBottom,
-      true,
-    );
-    // The thread's view comes first in the tree and draws last, at the foot, so that its field stays
-    // the pane's first focusable, as the view alone keeps it.
-    return (
-      <Box flexDirection="column-reverse" height={bodyRows}>
-        {thread}
-        {divider}
-        {list}
-      </Box>
-    );
-  });
-
-  // Docked, the pane scrolls its own content: the list's window when the wheel is over the list or the
-  // focus ring is on it, or the list alone shows; else the thread view, lifted or lowered.
-  on(
-    "ui.scroll",
-    { component: "Pane", requestId: PANE },
-    async ($, e, next) => {
-      const [v, p] = await Promise.all([look($, view), read($, paneView)]);
-      if (!layout.docked) {
-        if (v.selected === null || !foot.pinned) return next(e);
-      } else if (
-        v.selected === null ||
-        (e.origin.kind === "person" &&
-          (e.pointer !== undefined
-            ? e.pointer.row < layout.listBottom
-            : focusIn === "list" && layout.listBottom > 0))
-      ) {
-        const lift = Math.max(0, Math.min(listWin.max, listWin.lift + e.by));
-        const sp = await read($, split);
-        if (lift !== sp.listLift || sp.listFor !== v.selected)
-          await update($, split, (s) => ({
-            ...s,
-            listLift: lift,
-            listFor: v.selected,
-          }));
-        return {};
-      }
-      // From where it is drawn: held at the Unread line, the view's own lift is not where it shows.
-      const lift = Math.max(0, Math.min(foot.maxLift, foot.lift - e.by));
-      if (lift !== (p.lift ?? 0) || p.toUnread === true)
-        await update($, paneView, (w) => ({ ...w, lift, toUnread: false }));
-      return {};
-    },
-  ).catch(($, e, next) => next(e));
-
-  // Where the focus ring goes in the pane decides what the scroll keys move.
-  on("ui.focus", { component: "Pane", requestId: PANE }, async ($, e, next) => {
-    focusIn =
-      e.element !== undefined && LIST_KEYS.test(e.element) ? "list" : "view";
-    return next(e);
-  }).catch(($, e, next) => next(e));
-
-  // The divider's drag: its surface module posts the rows the list would take with the divider under
-  // the pointer.
-  on("ui.message", { component: "Pane", requestId: PANE }, async ($, e) => {
-    const rows = (e.data as { listRows?: unknown } | null)?.listRows;
-    if (
-      e.element === "divider" &&
-      typeof rows === "number" &&
-      Number.isFinite(rows)
-    )
-      await resize($, rows);
-    return {};
-  }).catch(() => ({}));
+  }).catch(($, e, next) => hookFailed($, "drawing the band", e, next));
 };

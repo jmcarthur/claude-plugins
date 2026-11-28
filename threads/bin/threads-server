@@ -1,0 +1,1351 @@
+#!/usr/bin/env python3
+"""Serve every Claude Code session's threads as JSON, for a browser.
+
+  threads-server serve   [--port N] [--detach]
+  threads-server follow  SESSION [--port N]
+  threads-server ack     SESSION ID...
+  threads-server snap    SESSION -- PATH...
+  threads-server shared  SESSION
+
+serve runs a server on http://127.0.0.1:THREADS_PORT (default 7402) that knows
+every session with threads: its name, working directory, whether a Claude Code
+process still runs it, its book and the answers drafted on its cards. It reads
+the threads plugin's store files, Claude Code's transcripts and its registry of
+live processes, and writes only its outbox: what the web sends a session. See
+docs/reference.md.
+
+follow, which the threads hooks run in each session, makes sure a server of its
+plugin version or a newer one runs (one of a lower version makes way for it),
+then prints each entry the outbox holds for the session as a line of
+JSON, once, until it is killed: {"id": n, "text": ...} for a message, {"id": n,
+"kind": "read", "ids": [...]} for entries the person read, and {"id": n, "kind":
+"draft", "question": "q3", "draft": {...} or null} for an answer drafted or
+cleared on a card. ack drops entries the hooks applied, so a later follow does
+not print them again.
+
+snap, which the hooks run when Claude writes a diff-files block, copies each
+named file (relative to the working directory) into <threads dir>/files/<session>/
+under the sha256 of its bytes, and prints a JSON object that maps each path to
+{"sha": ..., "size": n}, {"missing": true}, {"large": n} (over SNAP_MAX bytes),
+{"binary": true} or {"error": ...}. Folders of sessions that took no snapshot in
+KEEP_DAYS days are deleted.
+
+shared, which the hooks run as a session starts, makes the session's shared
+folder, <threads dir>/shared/<session>/, where Claude puts files for the person
+to browse, and prints its path. Shared folders of sessions that no live process
+runs and that started no process in KEEP_DAYS days are deleted.
+
+  GET /                     the entry page: every session, with a link to /s/<id>
+  GET /s/<session id>       the page of one session
+  GET /api/version          the plugin version the server runs
+  POST /api/quit            {"for": version}: the server exits when that version is newer than its own
+  GET /api/sessions         the sessions, as JSON, newest first, each with the version its hooks loaded
+  GET /api/s/<session id>   one session's row, its book, the verbs of its statuses, its drafts and queued messages
+  GET /api/s/<session id>/transcript[?after=N&limit=M]   the conversation, as rows a page can draw
+  GET /api/s/<session id>/file/<sha256>   a file a diff-files block named, as snap copied it
+  GET /api/s/<session id>/shared/<path>   a folder of the session's shared folder, listed, or a file in it, as JSON
+  GET /api/s/<session id>/raw/<path>      a file of the shared folder itself: an image or a video (with byte ranges), or a download
+  GET /events               server-sent events: what changed of each session (book, row, drafts, outbox, transcript)
+  POST /s/<id>/messages     queue {"text": ...} for the session's agent
+  POST /s/<id>/reload       queue /reload-plugins, run in the session once it is idle
+  POST /s/<id>/read         queue {"ids": [...]}: the person read these entries
+  POST /s/<id>/drafts       queue {"question": "q3", "draft": {...} or null}: an answer drafted or cleared
+  GET /s/<id>/outbox        server-sent events: each queued entry, until acked
+  POST /s/<id>/outbox/<n>/ack   the entry is applied; it is not sent again
+"""
+import argparse
+import contextlib
+import errno
+import fcntl
+import glob
+import gzip
+import hashlib
+import http.server
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+
+PORT = 7402
+
+# The server exits GRACE_SECONDS after the last Claude Code process of a session
+# with threads ended and the last page closed, checking every CHECK_SECONDS.
+CHECK_SECONDS = 30
+
+GRACE_SECONDS = 300
+
+SESSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
+
+# One queued message is at most this many characters, and one read mark names at most MAX_IDS entries.
+MAX_MESSAGE = 100_000
+
+MAX_IDS = 10_000
+
+QUESTION = re.compile(r'q[1-9][0-9]{0,8}')
+
+# A file a diff-files block names is copied when at most this many bytes, as text; a session's copies
+# go once it took none for KEEP_DAYS days, as its book does.
+SNAP_MAX = 1 << 20
+
+KEEP_DAYS = 30
+
+SHA = re.compile(r'[0-9a-f]{64}')
+
+# A shared file is shown in the page when at most SNAP_MAX bytes, and a folder lists at most LIST_MAX entries.
+# An image goes to the page through <img> alone: these types, by the file's extension.
+LIST_MAX = 2000
+
+# A shared text file bigger than this shows only once the person says to show it anyway.
+SHOW_MAX = 1 << 20
+IMAGES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+          '.avif': 'image/avif', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml'}
+VIDEOS = {'.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+          '.ogv': 'video/ogg'}
+# A shared file is sent in pieces of this many bytes, so a long video is never read into memory whole.
+RAW_CHUNK = 1 << 16
+
+# What a shared file sent as itself may do in a browser: nothing. Opened on its own it runs no script and
+# loads nothing, so a file Claude wrote can never act as the page, which can send Claude messages.
+RAW_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+
+
+def is_draft(d):
+    """Whether a value is a draft as the hooks keep it (Draft in types/index.d.ts), or null to clear one."""
+    if d is None:
+        return True
+    if not isinstance(d, dict) or not set(d) <= {'picks', 'note', 'none', 'revision'}:
+        return False
+    picks, note = d.get('picks'), d.get('note')
+    return (isinstance(picks, list) and all(isinstance(p, str) for p in picks) and isinstance(note, str)
+            and len(note) <= MAX_MESSAGE and d.get('none', True) is True
+            and (type(d.get('revision', 0)) is int and d.get('revision', 0) >= 0))
+
+PAGE = pathlib.Path(__file__).resolve().parent.parent / 'web' / 'index.html'
+# The libraries the page loads when a message needs them (diagrams, math), served from /vendor/<tag>/.
+VENDOR = PAGE.parent / 'vendor'
+VENDOR_TYPES = {'.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2'}
+# Where the page names the vendor files' tag, which the server fills in as it reads the page.
+VENDOR_MARK = b'__VENDOR_TAG__'
+
+
+def read_vendor(folder):
+    """The vendor files, {path under the folder: bytes}, and a tag naming their contents: a page that loads
+    them by the tag may keep them for good, since other contents get another tag."""
+    files = {}
+    if folder.is_dir():
+        for p in sorted(folder.rglob('*')):
+            if p.is_file() and p.suffix in VENDOR_TYPES:
+                files[p.relative_to(folder).as_posix()] = p.read_bytes()
+    digest = hashlib.sha256()
+    for name, body in files.items():
+        digest.update(name.encode() + b'\0' + body)
+    return files, digest.hexdigest()[:12]
+
+
+def version_of(text):
+    """A version such as '1.2.3' as a tuple of numbers, or () when it is not one."""
+    parts = text.split('.') if isinstance(text, str) else []
+    return tuple(int(x) for x in parts) if parts and all(x.isdigit() for x in parts) else ()
+
+MANIFEST = pathlib.Path(__file__).resolve().parent.parent / '.claude-plugin' / 'plugin.json'
+
+# An event of these types is bookkeeping, not news: the user never has it unread.
+BOOKKEEPING = ('opened', 'reopened', 'renamed', 'summary', 'status')
+
+
+def claude_dir():
+    return pathlib.Path(os.environ.get('CLAUDE_CONFIG_DIR') or pathlib.Path.home() / '.claude')
+
+
+def read_json(path):
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def plugin_version():
+    """The plugin's version, from its manifest: '' when it cannot be read."""
+    found = read_json(MANIFEST)
+    return found.get('version', '') if isinstance(found, dict) and isinstance(found.get('version'), str) else ''
+
+
+def transcript_of(session, claude):
+    """The transcript of a Claude Code session, <claude>/projects/<project>/<session>.jsonl, or None. The folder's
+    name is derived from the project's path, but lossily and, for a long path, shortened with a hash, so only the
+    transcript's own cwd tells the project."""
+    if not isinstance(session, str) or not SESSION.fullmatch(session):
+        return None
+    return next((claude / 'projects').glob(f'*/{session}.jsonl'), None)
+
+
+# The most characters of a row's text that the transcript route sends, of a notice, and of a tool's input summary.
+TEXT_MAX, NOTICE_MAX, SUMMARY_MAX = 20_000, 300, 120
+
+# The most rows one transcript answer holds, and the most transcripts whose rows the server keeps read.
+LIMIT_MAX = 2000
+
+TRANSCRIPTS_KEPT = 16
+
+# The parts of a session an event stream tells apart, and how often their signature is taken at most.
+SIGNED = ('book', 'row', 'drafts', 'outbox', 'transcript')
+# The slash command a session runs when the page asks it to reload: the only command the page can run.
+RELOAD_COMMAND = 'reload-plugins'
+
+SIGN_SECONDS = 0.4
+
+# JSON answers longer than GZIP_OVER bytes go gzipped to a client that accepts it.
+GZIP_OVER, GZIP_LEVEL = 64 * 1024, 3
+
+# The request log keeps each POST and each request slower than SLOW_SECONDS, in a file of at most LOG_MAX bytes.
+SLOW_SECONDS, LOG_MAX = 1.0, 256 * 1024
+
+# The input fields that tell a tool run's purpose, in the order they are tried.
+SUMMARY_FIELDS = ('description', 'command', 'file_path', 'path', 'pattern', 'url', 'query', 'prompt', 'skill', 'name')
+
+
+def clip(text, size):
+    text = text if isinstance(text, str) else ''
+    return text if len(text) <= size else text[:size] + '…'
+
+
+def summary_of(args):
+    """A short line about a tool call's input: its first usual field that holds text."""
+    if isinstance(args, dict):
+        for k in SUMMARY_FIELDS:
+            if isinstance(args.get(k), str) and args[k].strip():
+                return clip(' '.join(args[k].split()), SUMMARY_MAX)
+    return ''
+
+
+def text_of(content):
+    """The text of a message whose content is a string or a list of blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(b['text'] for b in content if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
+    return ''
+
+
+def transcript_rows(path):
+    """A transcript's rows in a form a page draws, each with `n`, its place among them, counting from 1:
+      {kind: 'prompt', text, origin?}    what the user typed, or another sender's message (origin: its kind)
+      {kind: 'text', uuid, text}         a piece of Claude's reply; uuid is the transcript row's, like a book message's
+      {kind: 'tool', id, name, summary, error}   a tool call; error is true when its result was an error; no output
+      {kind: 'notice', text}             a background task's notice or status
+    Each also has `at` when the row has a time. Other rows, meta rows, and a subagent's rows are left out. Only
+    whole lines count: a last line not yet ended with a newline is still being written."""
+    return TranscriptRows().update(path)
+
+
+class TranscriptRows:
+    """A transcript's rows (transcript_rows), kept with the byte offset read to, so that reading the file again
+    parses only the lines appended since. A file that shrank, or another file at the path, is read anew."""
+
+    def __init__(self):
+        self.rows, self.tools, self.offset, self.file = [], {}, 0, None
+
+    def update(self, path):
+        try:
+            with open(path, 'rb') as f:
+                st = os.fstat(f.fileno())
+                if (st.st_dev, st.st_ino) != self.file or st.st_size < self.offset:
+                    self.rows, self.tools, self.offset, self.file = [], {}, 0, (st.st_dev, st.st_ino)
+                f.seek(self.offset)
+                data = f.read(max(0, st.st_size - self.offset))
+        except OSError:
+            return self.rows
+        end = data.rfind(b'\n') + 1
+        self.offset += end
+        # Each whole line: what follows the last newline is a line still being written.
+        for line in data[:end].decode('utf-8', errors='replace').split('\n')[:-1]:
+            self.parse(line)
+        return self.rows
+
+    def add(self, row, at):
+        self.rows.append({'n': len(self.rows) + 1, **row, **({'at': at} if isinstance(at, str) else {})})
+        return self.rows[-1]
+
+    def parse(self, line):
+        rows, tools, add = self.rows, self.tools, self.add
+        if not line.strip():
+            return
+        try:
+            r = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(r, dict) or r.get('isSidechain') is True:
+            return
+        kind, at = r.get('type'), r.get('timestamp')
+        message = r.get('message') if isinstance(r.get('message'), dict) else {}
+        content = message.get('content')
+        origin = r['origin'].get('kind') if isinstance(r.get('origin'), dict) else None
+        if kind == 'assistant' and isinstance(content, list):
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if b.get('type') == 'text' and isinstance(b.get('text'), str) and b['text'].strip():
+                    add({'kind': 'text', 'uuid': r.get('uuid'), 'text': clip(b['text'], TEXT_MAX)}, at)
+                elif b.get('type') == 'tool_use':
+                    row = add({'kind': 'tool', 'id': b.get('id'), 'name': b.get('name'), 'summary': summary_of(b.get('input')), 'error': False}, at)
+                    if isinstance(b.get('id'), str):
+                        tools[b['id']] = row
+        elif kind == 'user' and isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
+            for b in content:
+                if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('is_error') is True and b.get('tool_use_id') in tools:
+                    tools[b['tool_use_id']]['error'] = True
+        elif kind == 'user' and origin == 'task-notification':
+            add({'kind': 'notice', 'text': clip(' '.join(text_of(content).split()), NOTICE_MAX)}, at)
+        elif kind == 'user' and r.get('isMeta') is not True and text_of(content).strip():
+            add({'kind': 'prompt', 'text': clip(text_of(content), TEXT_MAX), **({'origin': origin} if origin else {})}, at)
+        elif kind == 'attachment' and isinstance(r.get('attachment'), dict) and r['attachment'].get('type') == 'task_status':
+            a = r['attachment']
+            add({'kind': 'notice', 'text': clip(f"{a.get('description') or a.get('taskId') or 'task'}: {a.get('status') or ''}".strip(': '), NOTICE_MAX)}, at)
+
+
+# A status's or an outcome's first word, as statusParts takes it in hooks/color.ts: letters, ' and -.
+def first_word(text):
+    m = re.match(r"(?:[^\W\d_]|['’-])+", text.strip()) if isinstance(text, str) else None
+    return m.group(0).lower() if m else ''
+
+
+def verbs_of(book):
+    """The first word of each status and each closed thread's outcome, lower-cased, in the order each first
+    appeared: the book's status and closed events by id, then the threads' current statuses and outcomes
+    that no event shows."""
+    events = []
+    threads = [t for t in book.get('threads') or [] if isinstance(t, dict)]
+    for t in threads:
+        for e in t.get('events') or []:
+            if isinstance(e, dict) and e.get('event') in ('status', 'closed') and isinstance(e.get('id'), int):
+                events.append((e['id'], e.get('detail')))
+    texts = [d for _, d in sorted(events, key=lambda x: x[0])]
+    for t in threads:
+        texts += [t.get('state'), t.get('outcome') if t.get('status') == 'closed' else None]
+    seen = []
+    for w in map(first_word, texts):
+        if w and w not in seen:
+            seen.append(w)
+    return seen
+
+
+def process_of(pid):
+    """The command name, parent pid and start time of a running process, or None."""
+    try:
+        stat = pathlib.Path(f'/proc/{pid}/stat').read_text()
+    except OSError:
+        return None if pathlib.Path('/proc/self/stat').exists() else ps_of(pid)
+    head, _, rest = stat.rpartition(')')
+    fields = rest.split()
+    return None if fields[0] in ('Z', 'X') else (head.partition('(')[2], int(fields[1]), fields[19])
+
+
+def ps_of(pid):
+    try:
+        out = subprocess.run(['ps', '-o', 'ppid=', '-o', 'lstart=', '-o', 'comm=', '-p', str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (os.path.basename(' '.join(out[6:])), int(out[0]), ' '.join(out[1:6])) if len(out) >= 7 else None
+
+
+# The start time tells a live process from a later one that reuses its pid.
+def is_alive(pid, start):
+    found = process_of(pid)
+    return found is not None and found[2] == start
+
+
+def live_entries(claude):
+    """Claude Code's registry of its processes, <claude>/sessions/<pid>.json, each with a sessionId and a pid."""
+    found = []
+    for path in glob.glob(str(claude / 'sessions' / '*.json')):
+        e = read_json(path)
+        if isinstance(e, dict) and isinstance(e.get('sessionId'), str) and isinstance(e.get('pid'), int):
+            found.append(e)
+    return found
+
+
+class Names:
+    """A session's name and working directory, from its transcript and Claude Code's live registry."""
+    TAIL = 1 << 20
+
+    def __init__(self, claude):
+        self.claude, self.cache = claude, {}
+
+    def info(self, session, live=()):
+        name, cwd = None, None
+        path = transcript_of(session, self.claude)
+        if path is not None:
+            try:
+                key = (path, path.stat().st_mtime_ns)
+                if self.cache.get(session, (None,))[0] != key:
+                    self.cache[session] = (key, self.read(path))
+                name, cwd = self.cache[session][1]
+            except OSError:
+                pass
+        for entry in live:
+            if entry['sessionId'] == session:
+                if entry.get('nameSource') in ('user', 'auto') and entry.get('name'):
+                    name = entry['name']
+                cwd = cwd or entry.get('cwd')
+        return {'name': name, 'cwd': cwd}
+
+    def read(self, path):
+        with open(path, 'rb') as f:
+            head = f.read(self.TAIL)
+            f.seek(max(0, path.stat().st_size - self.TAIL))
+            tail = f.read()
+        named, titled, cwd = None, None, None
+        for text in (head, tail):
+            for line in text.decode('utf-8', 'replace').splitlines():
+                if '"cwd"' not in line and 'agent-name' not in line and 'ai-title' not in line and 'custom-title' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                cwd = cwd or row.get('cwd')
+                if row.get('type') in ('agent-name', 'custom-title'):
+                    named = row.get('agentName') or row.get('customTitle') or named
+                elif row.get('type') == 'ai-title':
+                    titled = row.get('aiTitle') or titled
+        return named or titled, cwd
+
+
+def waiting_count(book):
+    """The open questions that wait on the user: one whose answer was sent from the prompt waits on Claude,
+    and one Claude put on hold waits on nobody."""
+    return sum(
+        1
+        for q in book.get('questions') or ()
+        if isinstance(q, dict) and q.get('status') == 'open' and q.get('sent') is None and q.get('hold') is None
+    )
+
+
+def unread_threads(book):
+    """How many threads hold an entry the user has not seen. It follows the plugin's rule (isRead in
+    hooks/model.ts), read from the stored shape: a thread's events, the book's messages that name it, and, in a
+    book whose threads keep their own entries, those."""
+    threads = [t for t in book.get('threads') or () if isinstance(t, dict) and isinstance(t.get('id'), str)]
+    messages = [m for m in book.get('messages') or () if isinstance(m, dict)]
+    count = 0
+    for t in threads:
+        entries = [*(t.get('events') or ()), *(t.get('entries') or ()),
+                   *(m for m in messages if t['id'] in (m.get('threads') or ()))]
+        entries = [x for x in entries if isinstance(x, dict)]
+        latest = max((x.get('at', 0) for x in entries if x.get('kind') == 'reply' and x.get('read') is True), default=None)
+
+        def is_read(x):
+            if x.get('kind') == 'prompt':
+                return True
+            if x.get('read') is not None:
+                return bool(x['read'])
+            return x.get('kind') == 'event' and (x.get('event') in BOOKKEEPING or (latest is not None and x.get('at', 0) <= latest))
+
+        count += any(not is_read(x) for x in entries)
+    return count
+
+
+class Books:
+    """The books in the threads plugin's store files, <claude>/plugins/store/threads_*.json.
+
+    One file holds every session of an install: the key `sessions` maps a session id to the time of its last
+    write, `book:<session id>` holds its book, `drafts:<session id>` the answers drafted on its cards, by
+    question, `working:<session id>` is true while a turn of the session runs, and `background:<session id>`
+    lists the background work in flight when its last turn ended, as {type, description}, and `version:<session id>`
+    names the plugin version the session's hooks loaded. Claude Code writes the files and the format is not documented,
+    so each file is only read, parsed again when its change time moves, and read defensively. When two installs
+    hold a session, the one that wrote it last wins.
+    """
+
+    def __init__(self, claude):
+        self.glob = str(claude / 'plugins' / 'store' / 'threads_*.json')
+        self.cache = {}
+        self.working, self.drafts, self.background, self.versions, self.reloads = set(), {}, {}, {}, set()
+
+    def files(self):
+        found = {}
+        for path in glob.glob(self.glob):
+            try:
+                found[path] = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+        return found
+
+    def load(self):
+        """{session id: (written, book, digest)} over every file."""
+        files = self.files()
+        for path, mtime in files.items():
+            if self.cache.get(path, (None,))[0] != mtime:
+                data = read_json(path)
+                if not isinstance(data, dict):
+                    continue  # unreadable, or caught mid-write: keep what was read before
+                index = data.get('sessions') if isinstance(data.get('sessions'), dict) else {}
+                found, working, drafts, background, versions, reloads = {}, set(), {}, {}, {}, set()
+                for key, book in data.items():
+                    if key.startswith('version:') and version_of(book):
+                        versions[key[8:]] = book
+                    if key.startswith('reloads:') and book is True:
+                        reloads.add(key[8:])
+                    if key.startswith('working:') and book is True:
+                        working.add(key[8:])
+                    if key.startswith('background:') and isinstance(book, list):
+                        background[key[11:]] = [{'type': str(t.get('type')), 'description': str(t.get('description') or '')}
+                                                for t in book if isinstance(t, dict) and isinstance(t.get('type'), str)]
+                    if key.startswith('drafts:') and isinstance(book, dict):
+                        drafts[key[7:]] = book
+                    if key.startswith('book:') and isinstance(book, dict) and isinstance(book.get('threads'), list):
+                        s = key[5:]
+                        at = index.get(s)
+                        found[s] = (at if isinstance(at, (int, float)) else 0, book, hashlib.sha1(json.dumps(book, sort_keys=True).encode()).hexdigest())
+                self.cache[path] = (mtime, found, working, drafts, background, versions, reloads)
+        for gone in set(self.cache) - set(files):
+            del self.cache[gone]
+        merged, self.drafts, self.background, self.versions = {}, {}, {}, {}
+        self.working = set().union(*(c[2] for c in self.cache.values()))
+        self.reloads = set().union(*(c[6] for c in self.cache.values()))
+        for _, found, _, drafts, background, versions, _ in self.cache.values():
+            for s, row in found.items():
+                if s not in merged or row[0] > merged[s][0]:
+                    merged[s] = row
+                    self.drafts[s] = drafts.get(s, {})
+                    self.background[s] = background.get(s, [])
+                    self.versions[s] = versions.get(s)
+        return merged
+
+
+def root(claude):
+    """The server's own folder: THREADS_DIR, by default <claude>/threads."""
+    return pathlib.Path(os.environ.get('THREADS_DIR') or claude / 'threads')
+
+
+class Outbox:
+    """What the web sends each session, <root>/outbox/<session id>.json: messages for its agent, and the
+    read marks and drafts its hooks apply.
+
+    An entry stays queued until its consumer acks it, so delivery is at least once: a consumer that
+    reconnects is sent every entry it has not acked, and one that dies between receiving and acking gets
+    it again. An entry's id counts up within its session and is never reused, so the consumer can tell an
+    entry it already handled, and ack it again. A message is {id, text, at}; any other entry has a kind.
+    """
+
+    def __init__(self, folder):
+        self.dir = folder / 'outbox'
+
+    def path_of(self, session):
+        return self.dir / f'{session}.json'
+
+    @contextlib.contextmanager
+    def locked(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self.dir / '.lock', 'w') as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
+    def load(self, session):
+        found = read_json(self.path_of(session))
+        return found if isinstance(found, dict) and isinstance(found.get('messages'), list) else {'next': 1, 'messages': []}
+
+    def save(self, session, queue):
+        path = self.path_of(session)
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(queue), encoding='utf-8')
+        os.replace(tmp, path)
+
+    def pending(self, session):
+        return self.load(session)['messages']
+
+    def add(self, session, text=None, **entry):
+        """Queues a message, or with keywords an entry of another kind."""
+        with self.locked():
+            queue = self.load(session)
+            body = {'text': text} if text is not None else entry
+            message = {'id': queue['next'], **body, 'at': int(time.time() * 1000)}
+            self.save(session, {'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
+            return message
+
+    def add_once(self, session, **entry):
+        """Queues an entry of another kind unless one the same is still queued, and gives the one queued."""
+        with self.locked():
+            queue = self.load(session)
+            for m in queue['messages']:
+                if all(m.get(k) == v for k, v in entry.items()):
+                    return m
+            message = {'id': queue['next'], **entry, 'at': int(time.time() * 1000)}
+            self.save(session, {'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
+            return message
+
+    def ack(self, session, *ids):
+        """Drops the entries, and says whether any was still queued. Acking an entry again is no error."""
+        with self.locked():
+            queue = self.load(session)
+            kept = [m for m in queue['messages'] if m['id'] not in ids]
+            if len(kept) != len(queue['messages']):
+                self.save(session, {**queue, 'messages': kept})
+            return len(kept) != len(queue['messages'])
+
+
+class Web(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port, claude=None, folder=None):
+        super().__init__(('127.0.0.1', port), Page)
+        self.claude = claude if claude is not None else claude_dir()
+        self.folder = folder if folder is not None else root(self.claude)
+        self.outbox = Outbox(self.folder)
+        self.books, self.names = Books(self.claude), Names(self.claude)
+        self.clients, self.lock = 0, threading.Lock()
+        self.check_seconds, self.grace_seconds, self.recheck_seconds = CHECK_SECONDS, GRACE_SECONDS, 1.0
+        # Each transcript's rows as last read, by path (TRANSCRIPTS_KEPT at most), and each session's
+        # transcript path once found.
+        self.transcripts, self.paths, self.transcripts_lock = {}, {}, threading.Lock()
+        # The latest signature and when it was taken, shared by every page's event stream.
+        self.signed, self.sign_lock = (0.0, {}), threading.Lock()
+        self.requests = RequestLog(self.folder / 'requests.log')
+        # The version it runs and the page it serves: both as they were on disk when it started, so a change
+        # to its folder, or the folder's removal, does not reach a running server. watch() notices the change.
+        self.version = plugin_version()
+        try:
+            self.vendor, self.vendor_tag = read_vendor(VENDOR)
+        except OSError:
+            self.vendor, self.vendor_tag = {}, 'none'
+        self.vendor_gz, self.vendor_lock = {}, threading.Lock()
+        try:
+            self.page = PAGE.read_bytes().replace(VENDOR_MARK, self.vendor_tag.encode())
+        except OSError:
+            self.page = None
+
+    def vendor_gzip(self, name):
+        """A vendor file compressed, made on the first ask and kept."""
+        with self.vendor_lock:
+            found = self.vendor_gz.get(name)
+            if found is None:
+                found = self.vendor_gz[name] = gzip.compress(self.vendor[name], GZIP_LEVEL)
+            return found
+
+    @staticmethod
+    def has_threads(book):
+        """A session that only has main has nothing to list."""
+        return len(book['threads']) > 1 or bool(book.get('questions'))
+
+    def rows(self):
+        """Every session with threads: {session id: (row, book, digest)}."""
+        live = live_entries(self.claude)
+        running = {e['sessionId'] for e in live if is_alive(e['pid'], str(e.get('procStart')))}
+        rows = {}
+        for s, (written, book, digest) in self.books.load().items():
+            if not self.has_threads(book):
+                continue
+            info = self.names.info(s, live)
+            version = self.books.versions.get(s)
+            rows[s] = ({'session': s, 'name': info['name'] or s[:8], 'cwd': info['cwd'], 'running': s in running, 'working': s in running and s in self.books.working,
+                        'background': self.books.background.get(s, []) if s in running else [], 'waiting': waiting_count(book),
+                        'unread': unread_threads(book), 'threads': len(book['threads']), 'updated': written,
+                        # The version the session's hooks loaded, and whether it runs one older than this server's,
+                        # which a /reload-plugins in it brings up to date.
+                        'version': version, 'behind': s in running and version is not None and version_of(version) < version_of(self.version),
+                        # Whether its hooks run a reload the page asks for.
+                        'reloads': s in running and s in self.books.reloads},
+                       book, digest)
+        return rows
+
+    def listing(self):
+        rows = [r for r, _, _ in self.rows().values()]
+        return sorted(rows, key=lambda r: r['updated'], reverse=True)
+
+    def session(self, session):
+        found = self.rows().get(session)
+        if found is None:
+            return None
+        row, book, _ = found
+        pending = self.outbox.pending(session)
+        queued = [m for m in pending if 'kind' not in m]
+        # A reload the page asked for and the session has not yet taken.
+        reloading = any(m.get('kind') == 'command' for m in pending)
+        return {**row, 'book': book, 'verbs': verbs_of(book), 'drafts': self.books.drafts.get(session, {}), 'outbox': queued,
+                'reloading': reloading}
+
+    def transcript_path(self, session):
+        """The session's transcript, found once and looked for again only when it is gone."""
+        path = self.paths.get(session)
+        if path is None or not path.exists():
+            path = transcript_of(session, self.claude)
+            if path is None:
+                self.paths.pop(session, None)
+                return None
+            self.paths[session] = path
+        return path
+
+    def transcript(self, session, after, limit):
+        """A page of a session's transcript rows after row `after`, or None for a session without threads or
+        a transcript. The rows are kept between requests and only what was appended is read."""
+        path = self.transcript_path(session)
+        if session not in self.rows() or path is None:
+            return None
+        with self.transcripts_lock:
+            kept = self.transcripts.pop(path, None) or TranscriptRows()
+            self.transcripts[path] = kept
+            while len(self.transcripts) > TRANSCRIPTS_KEPT:
+                del self.transcripts[next(iter(self.transcripts))]
+            rows = kept.update(path)
+            # Row numbers count from 1 without gaps, so the rows after `after` start at its index.
+            page = rows[after:after + limit]
+            return {'rows': page, 'more': len(rows) > after + limit}
+
+    def hosts(self):
+        """The names a request's Host may give: 127.0.0.1, localhost, and the "hosts" of <folder>/config.json,
+        such as the name of this computer that `tailscale serve` forwards to the server. Read on each request,
+        so a change needs no restart."""
+        found = read_json(self.folder / 'config.json')
+        extra = found.get('hosts') if isinstance(found, dict) and isinstance(found.get('hosts'), list) else []
+        return {'127.0.0.1', 'localhost', *(h.strip().lower() for h in extra if isinstance(h, str) and h.strip())}
+
+    def is_wanted(self):
+        with self.lock:
+            clients = self.clients
+        return clients > 0 or any(r['running'] for r in self.listing())
+
+    def is_current(self):
+        """Whether its folder still holds the version it runs. A manifest read once as another version, such as
+        one caught mid-write, is read again a second later before the server takes it as changed."""
+        if plugin_version() == self.version:
+            return True
+        time.sleep(self.recheck_seconds)
+        return plugin_version() == self.version
+
+    def watch(self):
+        idle = None
+        while True:
+            time.sleep(self.check_seconds)
+            # A folder updated or removed since the start: the server makes way, and the next follower's
+            # check, within CHECK_SECONDS, starts one from its own copy, which reads its version afresh.
+            if not self.is_current():
+                self.shutdown()
+                return
+            if self.is_wanted():
+                idle = None
+                continue
+            idle = idle if idle is not None else time.monotonic()
+            if time.monotonic() - idle >= self.grace_seconds:
+                self.shutdown()
+                return
+
+    def run(self):
+        threading.Thread(target=self.watch, daemon=True).start()
+        try:
+            self.serve_forever(poll_interval=0.5)
+        finally:
+            self.server_close()
+
+    def signature(self):
+        """Each session's parts a page shows, by kind (SIGNED), to tell a page what changed. Taken at most every
+        SIGN_SECONDS, however many pages ask."""
+        with self.sign_lock:
+            at, signed = self.signed
+            if time.monotonic() - at >= SIGN_SECONDS:
+                rows = self.rows()
+                signed = {s: {'book': digest, 'row': [row['running'], row['working'], row['background'], row['name'], row['version']],
+                              'drafts': self.books.drafts.get(s), 'outbox': self.outbox.pending(s),
+                              'transcript': self.transcript_size(s)}
+                          for s, (row, _, digest) in rows.items()}
+                self.signed = (time.monotonic(), signed)
+            return signed
+
+    def transcript_size(self, session):
+        path = self.transcript_path(session)
+        try:
+            return path.stat().st_size if path is not None else None
+        except OSError:
+            return None
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    server_version = 'threads-server'
+
+    # Nothing goes to stderr, which a detached server sends nowhere; RequestLog keeps what is worth keeping.
+    def log_message(self, *args):
+        pass
+
+    def send_response(self, code, message=None):
+        self.code = code
+        super().send_response(code, message)
+
+    # Each POST, and each other request slower than SLOW_SECONDS, goes to the request log. An event stream
+    # lasts as long as its page, so its length says nothing and it is left out.
+    # A request that raises answers 500 when nothing was sent yet, and goes to the log with the error, the
+    # only place it shows. A page that went away mid-answer is no error.
+    def handle_one_request(self):
+        self.code, start, error = None, time.monotonic(), None
+        try:
+            super().handle_one_request()
+        except ConnectionError:
+            self.close_connection = True
+        except Exception as e:
+            self.close_connection, error = True, failure(e)
+            if self.code is None:
+                with contextlib.suppress(Exception):
+                    self.send(500, 'text/plain', b'The server failed on this request')
+        command = getattr(self, 'command', None)
+        if command is None:
+            return
+        took = time.monotonic() - start
+        path = urllib.parse.urlsplit(getattr(self, 'path', '')).path
+        streams = path == '/events' or path.endswith('/outbox')
+        if command == 'POST' or error is not None or (took >= SLOW_SECONDS and not streams):
+            self.server.requests.add(command, path, self.code, took, self.client_address[0],
+                                     self.headers.get('X-Forwarded-For') if self.headers else None, error)
+
+    # Only a page from this server may read it: a name that resolves to 127.0.0.1 from another site does not
+    # pass the Host check, which allows only the server's own names (Web.hosts).
+    def is_local(self):
+        return (self.headers.get('Host') or '').rsplit(':', 1)[0].lower() in self.server.hosts()
+
+    # Whether a POST's Origin is a page of this server: on 127.0.0.1 or localhost at the server's port, or on
+    # one of the configured names at any port, since a proxy such as `tailscale serve` listens on its own.
+    def is_own_origin(self, origin):
+        try:
+            o = urllib.parse.urlsplit(origin)
+            port = o.port
+        except ValueError:
+            return False
+        if o.scheme not in ('http', 'https') or o.hostname is None or o.hostname not in self.server.hosts():
+            return False
+        return o.hostname not in ('127.0.0.1', 'localhost') or (o.scheme == 'http' and port == self.server.server_address[1])
+
+    # A page of another site must not queue a message either. A browser sends Origin with a cross-site POST,
+    # and a JSON body needs a preflight that this server never answers; so a POST needs the Host check, an
+    # Origin that is absent or this server's own, and a JSON content type.
+    def do_POST(self):
+        origin = self.headers.get('Origin')
+        if not self.is_local() or (origin is not None and not self.is_own_origin(origin)):
+            return self.send(403, 'text/plain', b'Forbidden')
+        parts = urllib.parse.urlsplit(self.path).path.strip('/').split('/')
+        is_quit = parts == ['api', 'quit']
+        if not is_quit and (parts[:1] != ['s'] or len(parts) < 3 or not SESSION.fullmatch(parts[1])):
+            return self.send(404, 'text/plain', b'Not found')
+        if (self.headers.get('Content-Type') or '').split(';')[0].strip() != 'application/json':
+            return self.send(415, 'text/plain', b'Send application/json')
+        size = int(self.headers.get('Content-Length') or 0) if (self.headers.get('Content-Length') or '0').isdigit() else -1
+        try:
+            body = json.loads(self.rfile.read(size)) if 0 < size <= 4 * MAX_MESSAGE else None
+        except ValueError:
+            body = None
+        # A follower of a newer plugin asks a server of an older one to make way for its own.
+        if is_quit:
+            newer = body.get('for') if isinstance(body, dict) else None
+            quits = version_of(newer) > version_of(self.server.version)
+            self.json({'quit': quits})
+            if quits:
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return None
+        outbox, session = self.server.outbox, parts[1]
+        if parts[2:] == ['messages']:
+            text = body.get('text') if isinstance(body, dict) else None
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_MESSAGE:
+                return self.send(400, 'text/plain', b'Give a JSON object with a text that is not empty and not too long')
+            return self.json(outbox.add(session, text))
+        if parts[2:] == ['read']:
+            ids = body.get('ids') if isinstance(body, dict) else None
+            if not isinstance(ids, list) or not 0 < len(ids) <= MAX_IDS or not all(type(i) is int for i in ids):
+                return self.send(400, 'text/plain', f'Give a JSON object with ids, a list of 1 to {MAX_IDS} entry ids'.encode())
+            return self.json(outbox.add(session, kind='read', ids=ids))
+        if parts[2:] == ['drafts']:
+            question = body.get('question') if isinstance(body, dict) else None
+            draft = body.get('draft', False) if isinstance(body, dict) else False
+            if not isinstance(question, str) or not QUESTION.fullmatch(question) or not is_draft(draft):
+                return self.send(400, 'text/plain', b'Give a JSON object with a question id and a draft, {"picks": [...], "note": ...} or null')
+            return self.json(outbox.add(session, kind='draft', question=question, draft=draft))
+        if parts[2:] == ['reload']:
+            # The one command the page may run in a session, and only in one that runs: a session that ended
+            # would run it whenever it was resumed. A reload already queued is not queued twice.
+            found = self.server.rows().get(session)
+            if found is None or not found[0]['running']:
+                return self.send(409, 'text/plain', b'The session is not running')
+            if not found[0]['reloads']:
+                return self.send(409, 'text/plain', b'The session runs hooks that cannot reload from the page: run /reload-plugins in it')
+            return self.json(outbox.add_once(session, kind='command', command=RELOAD_COMMAND))
+        if len(parts) == 5 and parts[2] == 'outbox' and parts[3].isdigit() and parts[4] == 'ack':
+            return self.json({'acked': outbox.ack(session, int(parts[3]))})
+        self.send(404, 'text/plain', b'Not found')
+
+    def do_GET(self):
+        if not self.is_local():
+            return self.send(403, 'text/plain', b'Forbidden')
+        path = urllib.parse.urlsplit(self.path).path
+        parts = path.strip('/').split('/')
+        if path == '/' or (len(parts) == 2 and parts[0] == 's'):
+            if self.server.page is None:
+                return self.send(500, 'text/plain', b'The page could not be read when the server started')
+            return self.send(200, 'text/html; charset=utf-8', self.server.page)
+        if path == '/api/version':
+            return self.json({'version': self.server.version})
+        if path == '/api/sessions':
+            return self.json(self.server.listing())
+        if len(parts) == 3 and parts[:2] == ['api', 's'] and SESSION.fullmatch(parts[2]):
+            found = self.server.session(parts[2])
+            return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
+        if len(parts) == 4 and parts[:2] == ['api', 's'] and parts[3] == 'transcript' and SESSION.fullmatch(parts[2]):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            after, limit = (query.get(k, [d])[0] for k, d in (('after', '0'), ('limit', str(LIMIT_MAX))))
+            if not (after.isdigit() and limit.isdigit() and int(limit) > 0):
+                return self.send(400, 'text/plain', b'after and limit are whole numbers, limit above 0')
+            found = self.server.transcript(parts[2], int(after), min(int(limit), LIMIT_MAX))
+            return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
+        if len(parts) == 5 and parts[:2] == ['api', 's'] and parts[3] == 'file' and SESSION.fullmatch(parts[2]) and SHA.fullmatch(parts[4]):
+            try:
+                body = (self.server.folder / 'files' / parts[2] / parts[4]).read_bytes()
+            except OSError:
+                return self.send(404, 'text/plain', b'No such snapshot')
+            return self.send(200, 'text/plain; charset=utf-8', body)
+        if len(parts) >= 4 and parts[:2] == ['api', 's'] and parts[3] in ('shared', 'raw') and SESSION.fullmatch(parts[2]):
+            return self.shared(parts[2], parts[3], parts[4:])
+        if len(parts) >= 4 and parts[0] == 'vendor':
+            body = self.server.vendor.get('/'.join(parts[2:]))
+            if body is None:
+                return self.send(404, 'text/plain', b'Not found')
+            # Under the current tag a file never changes; a page from before a restart may ask by an old tag.
+            cache = 'public, max-age=31536000, immutable' if parts[1] == self.server.vendor_tag else 'no-store'
+            kind = VENDOR_TYPES[pathlib.PurePosixPath(parts[-1]).suffix]
+            # The diagram library is megabytes of script: compressed once, for every page that asks.
+            if kind != 'font/woff2' and 'gzip' in (self.headers.get('Accept-Encoding') or ''):
+                return self.send(200, kind, self.server.vendor_gzip('/'.join(parts[2:])), [('Content-Encoding', 'gzip'), ('Vary', 'Accept-Encoding')], cache=cache)
+            return self.send(200, kind, body, [('Vary', 'Accept-Encoding')], cache=cache)
+        if path == '/events':
+            return self.events()
+        if len(parts) == 3 and parts[0] == 's' and parts[2] == 'outbox' and SESSION.fullmatch(parts[1]):
+            return self.drain(parts[1])
+        self.send(404, 'text/plain', b'Not found')
+
+    def send(self, code, kind, body, headers=(), cache='no-store'):
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', cache)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, value, code=200):
+        body = json.dumps(value, ensure_ascii=False).encode('utf-8')
+        # A large answer, such as a long session's book, goes compressed to a browser that takes it: over a
+        # proxy to another device, the bytes are what makes it slow.
+        if len(body) > GZIP_OVER and 'gzip' in (self.headers.get('Accept-Encoding') or ''):
+            return self.send(code, 'application/json', gzip.compress(body, GZIP_LEVEL),
+                             [('Content-Encoding', 'gzip'), ('Vary', 'Accept-Encoding')])
+        self.send(code, 'application/json', body, [('Vary', 'Accept-Encoding')] if len(body) > GZIP_OVER else ())
+
+    # The session's shared folder: a folder listed or a file shown, as JSON (`shared`), or a file's own bytes
+    # (`raw`), an image or a video as itself and anything else as a download, under RAW_POLICY. Nothing
+    # outside the folder is served, whatever the path or a symlink in it says.
+    def shared(self, session, how, parts):
+        found = shared_path(self.server.folder, session, parts)
+        if found is None:
+            return self.json({'error': 'outside'}, 403)
+        if not found.exists():
+            return self.json({'error': 'missing'}, 404)
+        if how == 'shared':
+            full = 'full' in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                return self.json(shared_listing(self.server.folder, session, found) if found.is_dir() else shared_file(found, full))
+            except OSError as e:
+                return self.json({'error': e.strerror or str(e)}, 500)
+        if not found.is_file():
+            return self.json({'error': 'not a file'}, 404)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        kind = IMAGES.get(found.suffix.lower()) or VIDEOS.get(found.suffix.lower())
+        name = urllib.parse.quote(found.name)
+        headers = [('Content-Security-Policy', RAW_POLICY), ('X-Content-Type-Options', 'nosniff'),
+                   ('Cross-Origin-Resource-Policy', 'same-origin'), ('Accept-Ranges', 'bytes')]
+        if kind is None or 'download' in query:
+            headers.append(('Content-Disposition', f"attachment; filename*=UTF-8''{name}"))
+        try:
+            f = found.open('rb')
+        except OSError as e:
+            return self.json({'error': e.strerror or str(e)}, 500)
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            want = byte_range(self.headers.get('Range'), size)
+            if want == 'unsatisfiable':
+                return self.send(416, 'text/plain', b'', [('Content-Range', f'bytes */{size}')])
+            start, end = want or (0, size - 1)
+            self.send_response(206 if want else 200)
+            self.send_header('Content-Type', kind or 'application/octet-stream')
+            self.send_header('Content-Length', str(max(0, end - start + 1)))
+            self.send_header('Cache-Control', 'no-store')
+            if want:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            for header, value in headers:
+                self.send_header(header, value)
+            self.end_headers()
+            f.seek(start)
+            left = end - start + 1
+            # A player that seeks drops the connection it no longer needs.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                while left > 0:
+                    chunk = f.read(min(RAW_CHUNK, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+
+    # Server-sent events: each message of the session's outbox that was not acked, as `id: <n>` and the
+    # message as JSON in `data:`, each once on this connection, polled twice a second. The stream does not
+    # count as an open page, so a consumer alone does not keep the server up.
+    def drain(self, session):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        sent, beat = set(), time.monotonic()
+        try:
+            self.wfile.write(b': hello\n\n')
+            self.wfile.flush()
+            while True:
+                fresh = [m for m in self.server.outbox.pending(session) if m['id'] not in sent]
+                for m in fresh:
+                    sent.add(m['id'])
+                    self.wfile.write(f'id: {m["id"]}\ndata: {json.dumps(m)}\n\n'.encode('utf-8'))
+                if fresh or time.monotonic() - beat >= 15:
+                    if not fresh:
+                        self.wfile.write(b': beat\n\n')
+                    self.wfile.flush()
+                    beat = time.monotonic()
+                time.sleep(0.5)
+        except OSError:
+            pass
+
+    # Server-sent events, polled twice a second: a `change` event maps each session that changed to the kinds
+    # of its parts that did (Web.signature): "book", "row" (whether it runs or works, its background work, its
+    # name), "drafts", "outbox", "transcript". An unnamed event lists the same sessions' ids, for a page of
+    # an earlier shape still open. A comment every 15 seconds, whose failed write ends a client that left.
+    def events(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        web = self.server
+        with web.lock:
+            web.clients += 1
+        try:
+            last, beat = web.signature(), time.monotonic()
+            self.wfile.write(b': hello\n\n')
+            self.wfile.flush()
+            while True:
+                time.sleep(0.5)
+                seen = web.signature()
+                changed = {k: changed_kinds(last.get(k), seen.get(k)) for k in sorted(seen.keys() | last.keys())}
+                changed = {k: v for k, v in changed.items() if v}
+                last = seen
+                if changed:
+                    self.wfile.write(f'event: change\ndata: {json.dumps(changed)}\n\n'
+                                     f'data: {json.dumps(sorted(changed))}\n\n'.encode('utf-8'))
+                elif time.monotonic() - beat < 15:
+                    continue
+                else:
+                    self.wfile.write(b': beat\n\n')
+                self.wfile.flush()
+                beat = time.monotonic()
+        except OSError:
+            pass
+        finally:
+            with web.lock:
+                web.clients -= 1
+
+
+def changed_kinds(before, now):
+    """The kinds of a session's parts that differ between two signatures; every kind when it came or went."""
+    if before is None or now is None:
+        return sorted(SIGNED) if before is not now else []
+    return [k for k in SIGNED if before.get(k) != now.get(k)]
+
+
+def failure(e):
+    """An exception as one line: its type and message, and the line of this file it was raised from."""
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename == __file__] or traceback.extract_tb(e.__traceback__)
+    where = f' (line {frames[-1].lineno}, in {frames[-1].name})' if frames else ''
+    return ''.join(traceback.format_exception_only(type(e), e)).strip() + where
+
+
+class RequestLog:
+    """Each request worth keeping, as a line of JSON: its time, method, path, status, duration in milliseconds,
+    the peer's address, and the address a proxy forwarded for. The file is kept under LOG_MAX bytes: past it,
+    it becomes <name>.1, replacing the one before."""
+
+    def __init__(self, path):
+        self.path, self.lock = path, threading.Lock()
+
+    def add(self, method, path, code, took, peer, forwarded=None, error=None):
+        line = json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'method': method, 'path': path, 'code': code,
+                           'ms': round(took * 1000), 'peer': peer, **({'forwarded': forwarded} if forwarded else {}),
+                           **({'error': error} if error else {})})
+        with self.lock, contextlib.suppress(OSError):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.exists() and self.path.stat().st_size + len(line) + 1 > LOG_MAX:
+                self.path.replace(self.path.with_name(self.path.name + '.1'))
+            with open(self.path, 'a', encoding='utf-8') as f:
+                f.write(line + '\n')
+
+
+def serve(args, stdout, claude=None):
+    """Makes sure the server runs, and prints its URL."""
+    port = int(args.port or os.environ.get('THREADS_PORT') or PORT)
+    url = f'http://127.0.0.1:{port}/'
+    try:
+        web = Web(port, claude)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        print(url, file=stdout)
+        return 0
+    if not args.detach:
+        print(url, file=stdout, flush=True)
+        web.run()
+        return 0
+    # Bound before the fork, so a second start finds the port taken. The
+    # grandchild leaves the caller's session and pipes, so it outlives the call.
+    child = os.fork()
+    if child:
+        web.socket.close()
+        os.waitpid(child, 0)
+        print(url, file=stdout)
+        return 0
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    try:
+        web.run()
+    finally:
+        os._exit(0)
+
+
+def local_json(url, body=None):
+    """GETs, or with a body POSTs, JSON on this computer's server; None when nothing answers as it should."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'} if data else {})
+    try:
+        # No proxy: the server is on this computer.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError):
+        return None
+
+
+def ensure_server(port, claude):
+    """Makes sure a server of this plugin's version or a newer one runs on the port. One of a lower version is
+    asked to quit first. The server starts as a process of its own from this file, so it runs the code on disk,
+    not the code a long-running follower loaded."""
+    base, mine = f'http://127.0.0.1:{port}', plugin_version()
+    running = local_json(f'{base}/api/version')
+    if isinstance(running, dict) and version_of(running.get('version')) < version_of(mine):
+        if (local_json(f'{base}/api/quit', {'for': mine}) or {}).get('quit') is True:
+            for _ in range(40):
+                if local_json(f'{base}/api/version') is None:
+                    break
+                time.sleep(0.25)
+    try:
+        subprocess.run([sys.executable, '-I', str(pathlib.Path(__file__).resolve()), 'serve', '--detach', '--port', str(port)],
+                       env={**os.environ, 'CLAUDE_CONFIG_DIR': str(claude)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def follow(args, stdout, claude=None, once=False):
+    """Prints each queued entry of the session once, as a line of JSON, polling the outbox twice a second.
+
+    It makes sure the server runs now and every CHECK_SECONDS, since one that found no session running
+    exits, and the web needs it to queue a message.
+    """
+    claude = claude if claude is not None else claude_dir()
+    outbox, printed, checked = Outbox(root(claude)), set(), None
+    port = int(args.port or os.environ.get('THREADS_PORT') or PORT)
+    while True:
+        if checked is None or time.monotonic() - checked >= CHECK_SECONDS:
+            ensure_server(port, claude)
+            checked = time.monotonic()
+        for m in outbox.pending(args.session):
+            if m['id'] not in printed:
+                printed.add(m['id'])
+                print(json.dumps({k: v for k, v in m.items() if k != 'at'}, ensure_ascii=False), file=stdout, flush=True)
+        if once:
+            return 0
+        time.sleep(0.5)
+
+
+def ack(args, stdout, claude=None):
+    claude = claude if claude is not None else claude_dir()
+    Outbox(root(claude)).ack(args.session, *args.ids)
+    return 0
+
+
+def snapshot(path, folder):
+    """Copies one file into folder under the sha256 of its bytes, and says what became of it."""
+    try:
+        size = os.stat(path).st_size
+        if not os.path.isfile(path):
+            return {'error': 'not a file'}
+        if size > SNAP_MAX:
+            return {'large': size}
+        data = pathlib.Path(path).read_bytes()
+    except FileNotFoundError:
+        return {'missing': True}
+    except OSError as e:
+        return {'error': e.strerror or str(e)}
+    if b'\0' in data:
+        return {'binary': True}
+    try:
+        data.decode('utf-8')
+    except UnicodeDecodeError:
+        return {'binary': True}
+    sha = hashlib.sha256(data).hexdigest()
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / sha
+    if not target.exists():
+        part = folder / f'.{sha}.{os.getpid()}'
+        part.write_bytes(data)
+        os.replace(part, target)
+    os.utime(folder)
+    return {'sha': sha, 'size': len(data)}
+
+
+def snap(args, stdout, claude=None):
+    claude = claude if claude is not None else claude_dir()
+    files = root(claude) / 'files'
+    found = {p: snapshot(p, files / args.session) for p in dict.fromkeys(args.paths)}
+    print(json.dumps(found, ensure_ascii=False), file=stdout, flush=True)
+    cutoff = time.time() - KEEP_DAYS * 86400
+    with contextlib.suppress(OSError):
+        for old in files.iterdir():
+            if old.is_dir() and old.stat().st_mtime < cutoff:
+                shutil.rmtree(old, ignore_errors=True)
+    return 0
+
+
+def shared_path(folder, session, parts):
+    """The file or folder that parts (the URL's path segments) name in the session's shared folder, resolved,
+    or None when they name something outside it: `.` or `..`, a separator or NUL within a segment, an empty
+    segment, or a symlink that leads out."""
+    names = [urllib.parse.unquote(p) for p in parts]
+    if any(n in ('', '.', '..') or '/' in n or '\\' in n or '\0' in n for n in names):
+        return None
+    base = os.path.realpath(folder / 'shared' / session)
+    target = os.path.realpath(os.path.join(base, *names))
+    return pathlib.Path(target) if target == base or target.startswith(base + os.sep) else None
+
+
+def shared_listing(folder, session, found):
+    """A folder of the shared folder: its entries, folders first, each with its size and time; an entry that
+    leads outside the shared folder is left out."""
+    entries = []
+    with os.scandir(found) as it:
+        for e in it:
+            inside = shared_path(folder, session, [*found.relative_to(os.path.realpath(folder / 'shared' / session)).parts, e.name])
+            if inside is None:
+                continue
+            try:
+                st = inside.stat()
+            except OSError:
+                continue
+            entries.append({'name': e.name, 'kind': 'dir' if inside.is_dir() else 'file', 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)})
+    entries.sort(key=lambda x: (x['kind'] != 'dir', x['name'].lower(), x['name']))
+    return {'kind': 'dir', 'entries': entries[:LIST_MAX], **({'more': len(entries) - LIST_MAX} if len(entries) > LIST_MAX else {})}
+
+
+def byte_range(header, size):
+    """The (first, last) bytes a single `Range: bytes=` header asks for within size, None for the whole file
+    (no header, or one this does not read, such as several ranges), or 'unsatisfiable'."""
+    m = re.fullmatch(r'\s*bytes=(\d*)-(\d*)\s*', header or '')
+    if not m or m.group(1) == m.group(2) == '':
+        return None
+    first, last = m.group(1), m.group(2)
+    if first == '':
+        n = int(last)
+        if n == 0 or size == 0:
+            return 'unsatisfiable'
+        return max(0, size - n), size - 1
+    first = int(first)
+    if first >= size:
+        return 'unsatisfiable'
+    last = size - 1 if last == '' else min(int(last), size - 1)
+    return None if last < first else (first, last)
+
+
+def shared_file(found, full=False):
+    """A file of the shared folder for the page to show: its text when it is UTF-8 text, that it is an image,
+    or why it is only offered as a download. Text over SHOW_MAX bytes comes only when full is asked for, after
+    the person said to show it anyway; until then it is `large`."""
+    st = found.stat()
+    about = {'kind': 'file', 'size': st.st_size, 'mtime': int(st.st_mtime * 1000)}
+    if not found.is_file():
+        return {**about, 'type': 'other'}
+    if found.suffix.lower() in IMAGES:
+        return {**about, 'type': 'image'}
+    if found.suffix.lower() in VIDEOS:
+        return {**about, 'type': 'video'}
+    if st.st_size > SHOW_MAX and not full:
+        return {**about, 'type': 'large'}
+    data = found.read_bytes()
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        return {**about, 'type': 'binary'}
+    return {**about, 'type': 'binary'} if '\0' in text else {**about, 'type': 'text', 'text': text}
+
+
+def shared(args, stdout, claude=None):
+    claude = claude if claude is not None else claude_dir()
+    folder = root(claude) / 'shared'
+    own = folder / args.session
+    own.mkdir(parents=True, exist_ok=True)
+    os.utime(own)
+    print(own.resolve(), file=stdout, flush=True)
+    cutoff = time.time() - KEEP_DAYS * 86400
+    running = {e['sessionId'] for e in live_entries(claude) if is_alive(e['pid'], str(e.get('procStart')))}
+    with contextlib.suppress(OSError):
+        for old in folder.iterdir():
+            if old.is_dir() and not old.is_symlink() and old.name not in running and old.stat().st_mtime < cutoff:
+                shutil.rmtree(old, ignore_errors=True)
+    return 0
+
+
+def parser():
+    p = argparse.ArgumentParser(prog='threads-server', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = p.add_subparsers(dest='command', required=True)
+    web = commands.add_parser('serve', help='run the server, or with --detach make sure it runs')
+    web.add_argument('--port', type=int, help=f'the port on 127.0.0.1 (default THREADS_PORT or {PORT})')
+    web.add_argument('--detach', action='store_true', help='run in the background; do nothing if the server already runs')
+    tail = commands.add_parser('follow', help='print each entry queued for the session, as JSON lines')
+    tail.add_argument('session')
+    tail.add_argument('--port', type=int, help=f'the port of the server it keeps running (default THREADS_PORT or {PORT})')
+    done = commands.add_parser('ack', help='drop entries that were applied')
+    done.add_argument('session')
+    done.add_argument('ids', type=int, nargs='+')
+    copy = commands.add_parser('snap', help='copy the files a diff-files block names, and print their snapshots as JSON')
+    copy.add_argument('session')
+    copy.add_argument('paths', nargs='+')
+    share = commands.add_parser('shared', help="make the session's shared folder, and print its path")
+    share.add_argument('session')
+    return p
+
+
+def main(argv, stdout):
+    args = parser().parse_args(argv)
+    if args.command != 'serve' and not SESSION.fullmatch(args.session):
+        print(f'threads-server: not a session id: {args.session}', file=sys.stderr)
+        return 2
+    return {'serve': serve, 'follow': follow, 'ack': ack, 'snap': snap, 'shared': shared}[args.command](args, stdout)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:], sys.stdout))

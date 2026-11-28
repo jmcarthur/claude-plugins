@@ -1,4 +1,4 @@
-// The contract of the threads plugin's state: the session's book of threads, and what the pane shows.
+// The contract of the threads plugin's state: the session's book of threads, and what the band shows.
 // Self-contained, as the engine requires; hooks/model.ts imports these.
 
 // A message, kept once in the book whatever holds it: the user's prompt, or a section of Claude's reply.
@@ -19,6 +19,10 @@ export type Message = {
   // The questions whose subthreads hold it as well as their threads: a section tagged [[q3]], a message
   // answering q3, or one Claude filed under q3.
   sub?: string[];
+  // When Claude filed it, after the fact, under a thread that did not hold it: the time by the thread's id.
+  filedAt?: Record<string, number>;
+  // The files its diff-files blocks name, as copied when it was recorded, by the path as written.
+  files?: Record<string, FileSnap>;
   // The user has seen it (opened a thread or subthread holding it, or marked its transcript row read),
   // or marked it unread again; absent, they have not.
   read?: boolean;
@@ -39,6 +43,7 @@ export type EventType =
   | "revised"
   | "answered"
   | "retracted"
+  | "held"
   | "note";
 
 // An event of a thread's history, its text drawn from its type and detail.
@@ -52,7 +57,7 @@ export type ThreadEvent = {
   // with, the question asked or revised, the answer or the reason a question was retracted, or a
   // note's words. A summary event without one was stored with no summary, and draws without it.
   detail?: string;
-  // The question an asked, revised, answered or retracted event is about.
+  // The question an asked, revised, answered, retracted or held event is about.
   question?: string;
   // As a message's: the user has seen it, or marked it unread again; absent, they have not.
   read?: boolean;
@@ -64,7 +69,8 @@ export type Thread = {
   id: string;
   title: string;
   summary: string;
-  // One short line: where the thread stands now. Its changes are news; the summary's are not.
+  // One short line: where the thread stands now, as Claude set it. Its changes are news; the summary's are
+  // not. Absent while questions of the thread wait on the user, whose status it then is (derivedStatus).
   state?: string;
   status: "open" | "closed";
   outcome?: string;
@@ -72,6 +78,9 @@ export type Thread = {
   updatedAt: number;
   // The user prompt count when the thread was last tagged or changed.
   touchedTurn: number;
+  // The user prompt count when Claude last set its status, or set it again unchanged to confirm it;
+  // absent in a record that never noted it.
+  stateTurn?: number;
   // The book's finishedTurn when the thread's status was set while it was idle: it is not idle again
   // until a thread closes or a question is settled after that. A tag clears it.
   heldAt?: number;
@@ -100,22 +109,69 @@ export type Question = {
   multiSelect?: true;
   status: "open" | "answered" | "retracted";
   askedAt: number;
-  // What the user last sent as the answer from the pane: its text, and the picks and note it was made of.
+  // The transcript row of the call that asked it, or of its latest revision: the tool call's id, which the
+  // row draws under.
+  askedIn?: string;
+  // What the user last sent as the answer: its words, and, in a record that has them, the picks and note
+  // it was made of on the card.
   sent?: { text: string; at: number; picks?: string[]; note?: string };
+  // The answer sent from the browser is queued and has not reached Claude yet: set when the plugin
+  // takes the message from the outbox, cleared when its prompt row arrives. Claude cannot revise the
+  // question meanwhile. Absent, no answer is on its way from the browser.
+  onItsWay?: true;
   resolution?: string;
   settledAt?: number;
+  // Put on hold by Claude, with the reason: it is not expected to be answered yet, so it waits on nobody
+  // and leaves the thread's status to Claude. It stays open; the user can still answer it, and asking it
+  // again (a revision) lifts the hold. Absent, it is not on hold.
+  hold?: { reason: string; at: number };
   // How many times Claude revised it in place, after the user asked about it; absent, never.
   revision?: number;
+  // When its latest revision was made, and the one line Claude gave on what that revision changed.
+  revisedAt?: number;
+  changed?: string;
+  // The versions its revisions replaced, oldest first, so versions[0] is v1; absent in a record that kept
+  // none.
+  versions?: QuestionVersion[];
+  // The files the diff-files blocks of its context and previews name, as copied when this version was
+  // asked, by the path as written.
+  files?: Record<string, FileSnap>;
 };
 
-// The user's answer to a question while they compose it in the pane: the options picked and a note,
+// What became of a file a diff-files block names (old: and new: paths, relative to the session's
+// directory), copied by the hooks when the message or question holding the block was recorded: its copy,
+// by the sha256 of its bytes, which the local server serves; or why there is none.
+export type FileSnap =
+  | { sha: string; size: number }
+  | { missing: true }
+  | { large: number }
+  | { binary: true }
+  | { error: string };
+
+// A version of a question that a revision replaced: what it asked, when it was asked, and what it changed
+// from the version before it.
+export type QuestionVersion = {
+  text: string;
+  context?: string;
+  options?: QuestionOption[];
+  multiSelect?: true;
+  at: number;
+  changed?: string;
+  files?: Record<string, FileSnap>;
+};
+
+// The user's answer to a question while they compose it on its card: the options picked and a note,
 // which is the whole answer when nothing is picked; none marks a checklist sent with nothing checked.
 // inPrompt: the user started the answer in the prompt box from the main view, so it goes from there.
+// filled: Send answers put the whole answer in the prompt box, so Enter there sends the line as it reads.
+// revision: the question's revision when the user last changed the draft; absent, its first.
 export type Draft = {
   picks: string[];
   note: string;
   none?: true;
   inPrompt?: true;
+  filled?: true;
+  revision?: number;
 };
 
 // A piece of text with the transcript row it came from.
@@ -128,6 +184,8 @@ export type Turn = {
   active: string[];
   touched: string[];
   untagged: Piece[];
+  // The threads this turn's reply text was tagged with, or went on under; absent, none yet.
+  replied?: string[];
   prompt?: Piece;
   // Messages the user typed while a turn ran, by their text and the turn's number, until their row
   // joins the turn; past the turn after it, a message that never joined is let go.
@@ -153,89 +211,52 @@ export type Book = {
   verbSlots?: Record<string, number>;
   // Set once the book's closed threads were marked read on loading; see closedRead in model.ts.
   closedRead?: true;
+  // The latest compaction: the id the next entry took when it came, and the messages from before it that
+  // the compacted conversation kept. Absent, the session was never compacted.
+  compacted?: { before: number; kept: number[] };
 };
 
 // A column the thread list can be sorted by.
 export type SortKey = "waiting" | "id" | "title" | "status" | "age";
 
-// A place the pane showed: the list (selected null), a thread, or a question's subthread within it.
-export type Place = { selected: string | null; question?: string };
-
-// What the pane shows: the list of threads, or one thread with its history.
+// What the main view is filtered to, and how the band is drawn.
 export type View = {
+  // The thread the main view is filtered to; null, the main view shows the whole conversation.
   selected: string | null;
   showClosed: boolean;
-  // A closed thread the user opened while it was unread: its row stays above the closed fold
-  // until the view leaves it.
+  // A closed thread the user filtered to while it was unread: its row stays above the closed fold
+  // until the filter leaves it.
   keptUp?: string;
   // The band draws one line instead of a list.
   bandFolded?: boolean;
-  // The first entry in the open thread's history that was unread when the user opened it, by its id,
-  // where a divider marks the boundary: an index would move as messages are filed above it.
+  // /threads hid the band; a filter shows it again.
+  bandHidden?: boolean;
+  // The band shows the filtered thread's whole summary, not its first line.
+  bandSummary?: boolean;
+  // The first entry the filter showed that was unread when the user filtered to it, by its id, where a
+  // divider marks the boundary in the main view.
   unreadFrom?: number;
-  // The message the view was opened at, by its id, from its tag in the main view or another thread's
-  // history: held at the top, as the divider is, until the person scrolls or sends.
-  anchor?: number;
-  // The question whose subthread the pane shows, within the selected thread.
+  // The question whose subthread the main view is filtered to, within the selected thread.
   question?: string;
   // The threads whose subthreads the list shows, and those showing their settled ones too.
   expanded?: string[];
   settledShown?: string[];
   // The column the list is sorted by, and whether descending; absent, the order threads were opened in.
   sort?: { by: SortKey; desc: boolean };
-  // The question the pane's field writes the note of, pointed there by the question's ✎ button.
-  noteFor?: string;
-  // Each field target's generation, part of the field's key, by target (a thread or subthread, or
-  // `note:q3` for a question's note); absent, 0. A thread's or subthread's moves on when its field
-  // sends, so it opens empty; a note's each time the field is pointed at it, so it opens on the kept
-  // note. Pointing at a question and back returns to the thread's own key, whose text the engine kept.
-  fieldGens?: Record<string, number>;
-  // The places the pane showed before this one, latest last, which Back returns to, and those Back
-  // left, latest last, which Forward goes to again; a new place drops the forward ones. Absent, none.
-  back?: Place[];
-  forward?: Place[];
 };
 
-// What the open thread's view draws from that nothing but the pane reads, kept apart from View, which
-// the band reads too: so a wheel tick, or a key typed, redraws the pane alone.
-export type PaneView = {
-  // Rows the docked thread view is scrolled up from its latest, above the pinned message field.
-  lift?: number;
-  // The docked thread view keeps the unread divider, or the message it was opened at, at its top,
-  // until the person scrolls or sends.
-  toUnread?: boolean;
-  // The docked thread view shows its whole summary, scrolling, in place of the history.
-  details?: boolean;
-  // The key of the field while what is typed in it for a question's note, not entered yet, is not empty:
-  // written as it fills or empties, so the pane redraws whether the question can be sent.
-  typing?: string;
-  // A message from the field that did not enter, given back: the key of the field that holds it again,
-  // and its words.
-  returned?: { key: string; text: string };
-};
+// What the book said of the latest compaction when this process started: the entries from before it
+// that the compaction did not keep are not rows of the main view this process draws.
+export type Boot = { isSet?: true; before: number; kept: number[] };
 
-// How the docked pane splits between the list of threads above and the open thread's view below.
-export type Split = {
-  // The rows the list's window takes above the thread's view, as the person last set them; absent,
-  // a third of the pane. Kept in the plugin store too, for every session.
-  listRows?: number;
-  // The first row the list's window shows, 0 at the top.
-  listLift?: number;
-  // The thread that was open when the list last scrolled: once another is, the window moves to show
-  // its row.
-  listFor?: string | null;
-};
-
-// A message the pane sent as the person's that the session has not recorded yet: Claude has not seen it.
-export type Outgoing = {
-  text: string;
-  at: number;
-  // Where the pane sent it from: a thread's field, a subthread's field (an answer to its question in
-  // the person's own words, which takes none of the picks drafted on the question's card), or Send
-  // answers (a line per drafted answer, picks joined already).
-  kind: "thread" | "subthread" | "answers";
-  // The questions it answers, which wait for it to reach Claude.
-  questions: string[];
+// What every transcript row draws from besides its own messages, kept apart from the book: a row's
+// drawing reads its state whole on every draw, and the book is large. The threads' ids in the book's
+// order, the thread of each question, and, when this process draws no rows for some entries from before
+// a compaction, the first message it draws, above which the Earlier block goes.
+export type RowIndex = {
+  threads: string[];
+  questions: { id: string; thread: string }[];
+  top?: number;
 };
 
 declare module "claude-code" {
@@ -243,12 +264,21 @@ declare module "claude-code" {
     threads: {
       book: Shaped<Book>;
       view: Shaped<View>;
-      paneView: Shaped<PaneView>;
-      split: Shaped<Split>;
+      boot: Shaped<Boot>;
       drafts: Shaped<Record<string, Draft>>;
-      outbox: Shaped<Outgoing[]>;
-      // Counts the pane's age ticks; its value means nothing.
+      // The outbox messages this session submitted and has not acked, by entry id.
+      submitted: Shaped<{ session: string; ids: number[] }>;
+      // Counts the list's age ticks; its value means nothing.
       tick: Shaped<number>;
+      // The questions whose rows the filtered main view has on screen, by id.
+      cardsShown: Shaped<string[]>;
+      // The subagent whose transcript the main view shows; none while it shows the main conversation.
+      viewing: Shaped<{ agentId?: string }>;
+      // What each transcript row draws from: the index, and by row uuid the book's messages from it.
+      rowIndex: Shaped<RowIndex>;
+      rows: StateFamily<Shaped<Message[]>>;
+      // Each question, by its id, for the row of the call that asked it.
+      questions: StateFamily<Shaped<Question | null>>;
     };
   }
 }

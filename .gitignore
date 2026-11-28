@@ -3,3 +3,6 @@
 __pycache__/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
+
+# The browser tour's screenshots and GIFs, made by threads/docs/media/web/run.mjs
+threads/docs/media/web/out/

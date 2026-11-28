@@ -1,7 +1,16 @@
 import type { On } from "claude-code";
 import { expect, mock, test, type TestBody } from "claude-code/testing";
 
-import { ago, cardRows, focusables } from "./register";
+import {
+  changeThread,
+  emptyBook,
+  markRead,
+  noteCompaction,
+  recordReply,
+  startTurn,
+  type Book,
+} from "./model";
+import { ago, scrollFor } from "./register";
 
 type Dollar = Parameters<TestBody>[0];
 
@@ -15,21 +24,30 @@ function world(on: On) {
     prompts: [] as string[],
     opened: [] as string[],
     focusAsked: [] as string[],
-    // While set, a prompt is dropped, as a hook below may drop it.
-    isDropping: false,
-    // As Claude Code 2.1.323 does: while a turn runs, a plugin's prompt waits in the queue, its submit
-    // unsettled; an interrupt discards it and sets a Stop, which refuses a plugin's prompt until the
-    // person sends input. A plugin's submit counts as theirs while their press or Enter is dispatched.
-    isRunning: false,
-    isStopped: false,
-    inGesture: false,
-    queued: [] as (() => void)[],
     toasts: [] as string[],
     // While set, the store refuses a write that would take it past this many characters of JSON.
     storeLimit: undefined as number | undefined,
     // The session's id: a /clear goes on under a new one.
     sessionId: ID,
+    // What the prompt box holds, and each text a fill put there.
+    box: "",
+    filled: [] as string[],
+    // The origin of each prompt submitted, and the context the hooks attached to it.
+    origins: [] as unknown[],
+    contexts: [] as (readonly string[] | undefined)[],
+    // While set, a prompt a plugin sends as the person's waits for it, as one sent over a running turn does.
+    hold: undefined as Promise<void> | undefined,
   };
+  on("prompt.fill", async ($, e) => {
+    seen.filled.push(e.text);
+    seen.box = e.mode === "append" ? seen.box + e.text : e.text;
+    return { isFilled: true } as never;
+  });
+  on(
+    "prompt.read",
+    async () =>
+      ({ value: { text: seen.box, cursor: seen.box.length } }) as never,
+  );
   on("store.get", async ($, e) => ({ value: store.get(e.key) }) as never);
   on("store.set", async ($, e) => {
     if (
@@ -58,34 +76,12 @@ function world(on: On) {
     return { value: { isPlaced: true } } as never;
   });
   on("prompt.submit", async ($, e) => {
-    if (seen.isDropping) return { drop: "Not now." } as never;
-    const isPersons = e.origin?.kind === "composer" || seen.inGesture;
-    if (seen.isStopped && !isPersons)
-      return {
-        drop: "the session was stopped and nobody has sent input since",
-      } as never;
-    seen.isStopped = false;
-    if (seen.isRunning && e.origin?.kind !== "composer")
-      return new Promise((resolve) =>
-        seen.queued.push(() =>
-          resolve({
-            drop: "the prompt was removed from the queue before it ran",
-          } as never),
-        ),
-      );
+    if (e.origin?.kind === "plugin") await seen.hold;
     seen.prompts.push(e.text);
+    seen.origins.push(e.origin);
+    seen.contexts.push(e.context);
     return { text: e.text, context: e.context };
   });
-  // The dispatch of a press or Enter ends at its handler's first wait: here, its first write of state,
-  // which every path that sends makes sooner or later.
-  on("state.set", (async (
-    $: unknown,
-    e: never,
-    next: (e: never) => unknown,
-  ) => {
-    seen.inGesture = false;
-    return next(e);
-  }) as never);
   on("ui.toast", async ($, e) => {
     seen.toasts.push(e.text);
     return { value: undefined } as never;
@@ -124,17 +120,19 @@ const reply = ($: Dollar, text: string, uuid: string) =>
     uuid,
   } as never);
 
-const PANE = {
+// The band with room for the whole list.
+const LIST = {
   plugin: "threads",
-  component: "Pane",
-  requestId: "threads",
+  component: "AbovePrompt",
+  requestId: "band",
   surface: "terminal",
   props: {
-    title: "Threads",
-    isFocused: false,
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 44,
     bodyColumns: 50,
-    placement: "dock",
-    scroll: { offset: 0, bodyRows: 40 },
+    scroll: { offset: 0, bodyRows: 44 },
     view: {},
   },
 } as const;
@@ -152,18 +150,173 @@ test("the system prompt asks for a tag on every reply and threads instead of Ask
     } as never);
   const [section] = (await composed([])).sections;
   expect(section.text).toContain("Tag every reply.");
-  expect(section.text).toContain("each draws as a link that opens it");
+  expect(section.text).toContain(
+    "each draws as a link that filters the conversation to it",
+  );
   // The rule that a wait on the user is a question is stated once, and allows a status that waits.
   expect(
     section.text.split("Only open questions show as waiting"),
   ).toHaveLength(2);
-  expect(section.text).toContain('may say it waits ("Waiting on q3"');
+  expect(section.text).toContain(
+    'may say it waits on something other than the user ("Awaiting the build")',
+  );
   expect(section.text).not.toContain("Ask before you say it waits");
   expect(section.text).toContain("never with AskUserQuestion");
   expect(section.text).toContain("without being asked");
   expect(section.text).toContain("ask them as a checklist of to-dos");
   expect(section.text).toContain("ask again at once with the remaining to-dos");
   expect((await composed(["bare"])).sections).toEqual([]);
+});
+
+test("the system prompt says in a section of its own how to show each kind of diff", async ($, on) => {
+  on("prompt.compose", async () => ({ sections: [] }));
+  const { sections } = await $.prompt.compose({
+    model: "claude-opus-5-5",
+    promptModel: "claude-opus-5-5",
+    surfaces: [],
+    tools: [],
+    outputStyle: null,
+    traits: [],
+  } as never);
+  const diffs = sections.find((s) => s.text.startsWith("# Showing diffs"));
+  expect(diffs?.text).toContain(
+    "```diff-files block holding one `old: <path>`",
+  );
+  expect(diffs?.text).toContain(
+    "paste its output unchanged in a ```diff block",
+  );
+  expect(diffs?.text).toContain("write a ```diff block yourself");
+  expect(sections[0].text).not.toContain("diff-files");
+});
+
+test("the session names the plugin version it loaded in the store, and a session after /clear names it with its first turn", async ($, on) => {
+  const { store, seen } = world(on);
+  const read: string[] = [];
+  on("fs.read", async ($, e) => {
+    read.push(e.path);
+    if (!e.path.endsWith("/.claude-plugin/plugin.json"))
+      throw new Error("no such file");
+    return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+  });
+  on("session.end", async () => ({ sessionId: ID }) as never);
+  on("turn.start", async ($, e) => e as never);
+  await start($);
+  for (let i = 0; i < 50 && !store.has(`version:${ID}`); i++) await wait(10);
+  expect(store.get(`version:${ID}`)).toBe("1.4.0");
+  // And that these hooks run a reload the page asks for.
+  expect(store.get(`reloads:${ID}`)).toBe(true);
+  await $.session.end({ reason: "clear" } as never);
+  seen.sessionId = "session-2";
+  await $.turn.start({ turnId: "turn-1" } as never);
+  expect(store.get("version:session-2")).toBe("1.4.0");
+  // The manifest is read once: a later write on disk is not the code this module runs.
+  expect(read.filter((p) => p.endsWith("plugin.json"))).toHaveLength(1);
+});
+
+test("the session's shared folder is made at its start, named in a section of the system prompt, and a link into it opens the file from the terminal", async ($, on) => {
+  world(on);
+  on("prompt.compose", async () => ({ sections: [] }));
+  const made: string[][] = [];
+  on("process.run", async ($, e) => {
+    made.push([...e.argv]);
+    return {
+      value: {
+        exitCode: 0,
+        stdout: e.argv.includes("shared")
+          ? "/home/u/.claude/threads/shared/s1\n"
+          : "",
+        stderr: "",
+      },
+    } as never;
+  });
+  await start($);
+  expect(
+    made.filter((a) => a.includes("shared")).map((a) => a.slice(-2)),
+  ).toEqual([["shared", ID]]);
+  const { sections } = await $.prompt.compose({
+    model: "claude-opus-5-5",
+    promptModel: "claude-opus-5-5",
+    surfaces: [],
+    tools: [],
+    outputStyle: null,
+    traits: [],
+  } as never);
+  const shared = sections.find((s) => s.text.startsWith("# Sharing files"));
+  expect(shared?.text).toContain("`/home/u/.claude/threads/shared/s1/`");
+  expect(shared?.text).toContain("[the report](shared:report/)");
+  // Made once for the session, however often it is asked.
+  expect(made.filter((a) => a.includes("shared"))).toHaveLength(1);
+  const row = await $.ui.mount({
+    plugin: "threads",
+    component: "AssistantMessage",
+    requestId: "r1",
+    surface: "terminal",
+    props: {
+      text: "See [the totals](shared:report/totals.md).",
+      isFirstOfReply: true,
+    },
+  } as never);
+  expect((await row.find({ key: "tags" }))?.text).toBe(
+    "See [the totals](file:///home/u/.claude/threads/shared/s1/report/totals.md).",
+  );
+  await row.unmount();
+});
+
+test("a person's prompt brings each section that changed since the session's system prompt was rendered, once", async ($, on) => {
+  const { store } = world(on);
+  on("prompt.compose", async () => ({ sections: [] }));
+  on("session.compact", async () => ({
+    messages: [{ role: "user", text: "Summary of the session.", toolUses: [] }],
+  }));
+  await start($);
+  // The sections a prompt brought, from the context that entered beside it.
+  const sent = async (text: string, uuid: string) =>
+    ((await prompt($, text, uuid)).context ?? []).filter((c) =>
+      c.startsWith("[threads] The threads plugin's instructions changed"),
+    );
+  const key = `sections:${ID}`;
+  // The process's first start comes with a prompt rendered with these sections: nothing to bring.
+  expect(await sent("hello", "p1")).toEqual([]);
+  const record = store.get(key) as Record<string, string>;
+  const ids = Object.keys(record);
+  expect(ids).toHaveLength(3);
+  expect(JSON.stringify(record).length).toBeLessThan(200);
+  const older = { ...record, [ids[1]]: "0:0" };
+  // A render before the diffs section changed: the next prompt brings that section alone.
+  store.set(key, older);
+  const one = await sent("next", "p2");
+  expect(one).toHaveLength(1);
+  expect(one[0]).toContain('replaces its "Showing diffs" section');
+  expect(one[0]).toContain("```diff-files block holding one `old: <path>`");
+  expect(await sent("and on", "p3")).toEqual([]);
+  // A start in the same process, as after a reload, and a compose call, as when the tools change,
+  // render nothing that is sent: the record stays.
+  store.set(key, older);
+  await start($);
+  await $.prompt.compose({
+    model: "claude-opus-5-5",
+    promptModel: "claude-opus-5-5",
+    surfaces: [],
+    tools: [],
+    outputStyle: null,
+    traits: [],
+  } as never);
+  expect(store.get(key)).toEqual(older);
+  // A compaction renders the prompt again.
+  await $.session.compact({
+    trigger: "manual",
+    messages: [{ role: "user", text: "[[main]] hello", toolUses: [] }],
+  } as never);
+  expect(store.get(key)).toEqual(record);
+  expect(await sent("compacted", "p4")).toEqual([]);
+  // With none recorded, a prompt brings every section, once.
+  store.delete(key);
+  const every = await sent("hello again", "p5");
+  expect(every).toHaveLength(3);
+  expect(every[0]).toContain('replaces its "Threads" section');
+  expect(every[1]).toContain('replaces its "Showing diffs" section');
+  expect(every[2]).toContain('replaces its "Diagrams and math" section');
+  expect(await sent("again", "p6")).toEqual([]);
 });
 
 test("AskUserQuestion is refused in the main session and left alone in a subagent", async ($, on) => {
@@ -194,352 +347,6 @@ test("AskUserQuestion is listed behind ToolSearch, its description saying to use
   expect(out.isDeferred).toBe(true);
 });
 
-test("a plan explained under main and tagged with the question's thread shows in that thread's pane", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  const opened = await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Approve the parser plan",
-  } as never);
-  expect(JSON.stringify(opened)).toContain("Opened [[plan]]");
-  expect(JSON.stringify(opened)).toContain(
-    "If messages of the user's led to it",
-  );
-  await prompt($, "What's the plan?", "u1");
-  await reply(
-    $,
-    "[[main]] [[plan]]\nThe plan: rewrite the lexer, then the parser.",
-    "r1",
-  );
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve the plan?",
-    options: ["Approve", "Revise"],
-  } as never);
-  // The question shows in the transcript and the band; the pane stays as the user left it.
-  expect(seen.opened).not.toContain("threads");
-
-  const list = await $.ui.mount(PANE);
-  expect((await list.find({ type: "Button", key: "t:plan" }))?.text).toContain(
-    "?1",
-  );
-  await list.press({ key: "t:plan" });
-  const thread = await list.find({
-    type: "Markdown",
-    text: /rewrite the lexer/,
-  });
-  expect(thread).toBeDefined();
-  expect(
-    await list.find({ type: "Markdown", text: "Approve the plan?" }),
-  ).toBeDefined();
-  // The card's title on its top border names it, the id a button to its subthread.
-  expect((await list.find({ type: "Button", key: "sub:q1" }))?.text).toContain(
-    "q1",
-  );
-  // A pick is a draft until it is sent; the note joins it.
-  await list.press({ key: "opt:q1:0" });
-  expect(seen.prompts.at(-1)).toBe("What's the plan?");
-  expect(
-    (await list.find({ type: "Button", key: "opt:q1:0" }))?.text,
-  ).toContain("(•) Approve");
-  await list.press({ key: "opt:q1:1" });
-  expect(
-    (await list.find({ type: "Button", key: "opt:q1:0" }))?.text,
-  ).toContain("( ) Approve");
-  expect((await list.find({ type: "Button", key: "send" }))?.text).toContain(
-    "Send 1 answer",
-  );
-  // The card's ✎ points the pane's one field at the question; Enter there keeps the note on the card,
-  // and Send sends it with the picks.
-  await list.press({ key: "note:q1" });
-  expect(
-    await list.find({ type: "Input", key: "msg:note:q1:1" }),
-  ).toBeDefined();
-  await list.input({ key: "msg:note:q1:1", text: "keep the old lexer" });
-  expect(seen.prompts.at(-1)).toBe("What's the plan?");
-  expect(
-    await list.find({ type: "Text", text: /keep the old lexer/ }),
-  ).toBeDefined();
-  expect(await list.find({ type: "Input", key: "msg:plan:0" })).toBeDefined();
-  await list.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] q1: Revise (keep the old lexer)");
-  // Sent, it waits on Claude, not the user: it leaves Waiting on you, and the history shows the answer.
-  expect(await list.find({ type: "Button", key: "opt:q1:0" })).toBeUndefined();
-  expect(
-    await list.find({ type: "Text", text: "Waiting on you" }),
-  ).toBeUndefined();
-  expect(
-    await list.find({ type: "Text", text: /Revise \(keep the old lexer\)/ }),
-  ).toBeDefined();
-  expect(await list.find({ type: "Button", key: "send" })).toBeUndefined();
-  await list.input({ key: "msg:plan:0", text: "  " });
-  await list.input({ key: "msg:plan:0", text: "One more thought" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] One more thought");
-  expect(await list.find({ type: "Input", key: "msg:plan:1" })).toBeDefined();
-  await list.unmount();
-});
-
-test("a question card in the pane has no field of its own: its ✎ points the pane's field at it, and pressed again points it back", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve the plan?",
-    options: ["Approve", "Revise"],
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  expect(
-    (await pane.findAll({ type: "Input" })).map(
-      (x) => (x as { key?: string }).key,
-    ),
-  ).toEqual(["msg:plan:0"]);
-  const asked = seen.focusAsked.length;
-  await pane.press({ key: "note:q1" });
-  const field = await pane.find({ type: "Input", key: "msg:note:q1:1" });
-  expect(
-    (field as { props: Record<string, unknown> }).props.placeholder,
-  ).toContain("Note for q1");
-  // The press asks for the keyboard, which may be in the prompt, so that typing goes to the field.
-  expect(seen.focusAsked.slice(asked)).toEqual(["threads"]);
-  await pane.press({ key: "note:q1" });
-  expect(await pane.find({ type: "Input", key: "msg:plan:0" })).toBeDefined();
-  await pane.unmount();
-});
-
-test("notes kept for several questions go in one message: ✎ pressed again keeps what was typed, and the field opens on a kept note", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve the plan?",
-    options: ["Approve", "Revise"],
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Which lexer?",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "opt:q1:0" });
-  await pane.press({ key: "note:q1" });
-  await pane.input({ key: "msg:note:q1:1", text: "with tests" });
-  // Typed but not entered, the free answer is kept by pressing its ✎ again.
-  await pane.press({ key: "note:q2" });
-  await pane.input({
-    key: "msg:note:q2:1",
-    text: "the old one",
-    kind: "change",
-  });
-  await pane.press({ key: "note:q2" });
-  expect((await pane.find({ type: "Button", key: "note:q2" }))?.text).toContain(
-    "Change the answer",
-  );
-  // Pointed at again, the field opens on the kept note.
-  await pane.press({ key: "note:q1" });
-  const field = await pane.find({ type: "Input", key: "msg:note:q1:2" });
-  expect((field as { props: Record<string, unknown> }).props.value).toBe(
-    "with tests",
-  );
-  // Entered unchanged, the note is kept, and the next pointing draws a field never drawn before: the
-  // engine empties a field's text on Enter and keeps it by key, so a reused key would open empty.
-  await pane.input({ key: "msg:note:q1:2", text: "with tests" });
-  await pane.press({ key: "note:q1" });
-  const again = await pane.find({ type: "Input", key: "msg:note:q1:3" });
-  expect((again as { props: Record<string, unknown> }).props.value).toBe(
-    "with tests",
-  );
-  // Moved straight to another card's ✎, what was typed is kept for the question the field was at.
-  await pane.input({
-    key: "msg:note:q1:3",
-    text: "with more tests",
-    kind: "change",
-  });
-  await pane.press({ key: "note:q2" });
-  await pane.press({ key: "note:q2" });
-  expect(
-    await pane.find({ type: "Text", text: /with more tests/ }),
-  ).toBeDefined();
-  expect((await pane.find({ type: "Button", key: "send" }))?.text).toContain(
-    "Send 2 answers",
-  );
-  await pane.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe(
-    "[[plan]]\nq1: Approve (with more tests)\nq2: the old one",
-  );
-  await pane.unmount();
-});
-
-test("Send takes what the field holds for its question, typed and not entered, and a typed free answer alone can be sent", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Which lexer?",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "note:q1" });
-  expect(await pane.find({ type: "Button", key: "send" })).toBeUndefined();
-  await pane.input({
-    key: "msg:note:q1:1",
-    text: "the old one",
-    kind: "change",
-  });
-  expect((await pane.find({ type: "Button", key: "send" }))?.text).toContain(
-    "Send 1 answer",
-  );
-  await pane.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] q1: the old one");
-  // With options, what is typed goes beside the picks.
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve?",
-    options: ["Approve", "Revise"],
-  } as never);
-  await pane.press({ key: "opt:q2:0" });
-  await pane.press({ key: "note:q2" });
-  const field = (await pane.findAll({ type: "Input" }))[0] as { key: string };
-  await pane.input({ key: field.key, text: "with tests", kind: "change" });
-  await pane.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] q2: Approve (with tests)");
-  await pane.unmount();
-});
-
-test("a message half typed in the thread's field is still there after the field is pointed at a question and back", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve?",
-    options: ["Approve", "Revise"],
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.input({
-    key: "msg:plan:0",
-    text: "half a thought",
-    kind: "change",
-  });
-  // Pointed at the question and back, by ✎ again or by Enter on the note, the field returns to the
-  // thread's own key, whose text the engine kept.
-  await pane.press({ key: "note:q1" });
-  expect(
-    await pane.find({ type: "Input", key: "msg:note:q1:1" }),
-  ).toBeDefined();
-  await pane.press({ key: "note:q1" });
-  expect(await pane.find({ type: "Input", key: "msg:plan:0" })).toBeDefined();
-  await pane.press({ key: "note:q1" });
-  await pane.input({ key: "msg:note:q1:2", text: "with tests" });
-  expect(await pane.find({ type: "Input", key: "msg:plan:0" })).toBeDefined();
-  // The thread's field moves on only when it sends.
-  await pane.input({ key: "msg:plan:0", text: "half a thought, whole now" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] half a thought, whole now");
-  expect(await pane.find({ type: "Input", key: "msg:plan:1" })).toBeDefined();
-  await pane.unmount();
-});
-
-test("the field pointed at a question points back at the thread when the pane moves to another", async ($, on) => {
-  world(on);
-  await start($);
-  for (const id of ["a", "b"])
-    await $.tool.call({
-      tool: "mcp__threads__thread",
-      id,
-      title: id,
-    } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "a",
-    question: "First?",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "b",
-    question: "Second?",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:a" });
-  await pane.press({ key: "note:q1" });
-  await pane.press({ key: "t:a" });
-  await pane.press({ key: "t:b" });
-  const field = (await pane.findAll({ type: "Input" }))[0] as {
-    key: string;
-    props: Record<string, unknown>;
-  };
-  expect(field.props.placeholder).toBe("Message this thread…");
-  // A message typed in b's field is no note of q1's, wherever the field goes next.
-  await pane.input({ key: field.key, text: "hello b", kind: "change" });
-  await pane.press({ key: "note:q2" });
-  await pane.press({ key: "t:b" });
-  await pane.press({ key: "t:a" });
-  expect(await pane.find({ type: "Text", text: /hello b/ })).toBeUndefined();
-  expect((await pane.find({ type: "Button", key: "note:q1" }))?.text).toContain(
-    "Answer q1",
-  );
-  await pane.unmount();
-});
-
-test("sending a question's answer from its subthread points the field back at the subthread", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "db",
-    title: "Cache store",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "db",
-    question: "Which store?",
-    options: ["JSON", "SQLite"],
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:db" });
-  await pane.press({ key: "sub:q1" });
-  await pane.press({ key: "opt:q1:1" });
-  await pane.press({ key: "note:q1" });
-  const placeholder = async () =>
-    (
-      (await pane.findAll({ type: "Input" }))[0] as {
-        props: Record<string, unknown>;
-      }
-    ).props.placeholder;
-  expect(await placeholder()).toContain("Note for q1");
-  await pane.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe("[[db]] q1: SQLite");
-  expect(await placeholder()).toBe("Reply to q1…");
-  await pane.unmount();
-});
-
 test("each prompt carries the open threads and questions for the model", async ($, on) => {
   world(on);
   await start($);
@@ -559,6 +366,56 @@ test("each prompt carries the open threads and questions for the model", async (
   expect(context.join("\n")).toContain(
     'The user filed the message that begins "[[plan]] yes" under [[plan]].',
   );
+});
+
+test("settle puts a question on hold, which frees its thread's status, and the turn's end asks to confirm a status gone stale", async ($, on) => {
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ci",
+    title: "Flaky CI",
+    status: "Bisecting the failures.",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "ci",
+    question: "Quarantine the test?",
+  } as never);
+  const refused = await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ci",
+    status: "Reading the log.",
+  } as never);
+  expect(JSON.stringify(refused)).toContain("its status is theirs");
+  const held = await $.tool.call({
+    tool: "mcp__threads__settle",
+    question: "q1",
+    hold: "Until the bisect ends",
+  } as never);
+  expect(JSON.stringify(held)).toContain("q1 put on hold");
+  const set = await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ci",
+    status: "Reading the log.",
+  } as never);
+  expect(JSON.stringify(set)).toContain("Updated [[ci]]");
+  // A few prompts on, a reply under the thread holds the turn's end once, naming its status.
+  for (let i = 1; i <= 3; i++) await prompt($, `go on ${i}`, `u${i}`);
+  await reply($, "[[ci]]\nFour commits left.", "r1");
+  const stop = await $.classic.Stop({ stop_hook_active: false } as never);
+  expect(stop.block).toContain("- [[ci]]: “Reading the log.”");
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toBeUndefined();
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ci",
+    status: "Reading the log.",
+  } as never);
+  expect(
+    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
+  ).toBeUndefined();
 });
 
 test("the turn's end is held once for an untagged reply, and not after it is filed", async ($, on) => {
@@ -592,31 +449,11 @@ test("a tool error reaches the model as a refusal", async ($, on) => {
   expect(JSON.stringify(out)).toContain("No thread [[nope]]");
 });
 
-test("the band names the threads waiting on the user, and draws nothing when none wait", async ($, on) => {
+test("the band lists every thread, and folded, one line names those waiting on the user", async ($, on) => {
   world(on);
-  on("ui.render", async ($, e) => {
-    const { Text } = $.ui.resolve(e);
-    return <Text>engine</Text>;
-  });
   await start($);
-  const BAND = {
-    plugin: "threads",
-    component: "AbovePrompt",
-    requestId: "band",
-    surface: "terminal",
-    props: {
-      hasSurvey: false,
-      isCollapsed: false,
-      isWorking: false,
-      maxRows: 5,
-      bodyColumns: 80,
-      scroll: { offset: 0, bodyRows: 5 },
-      view: {},
-    },
-  } as const;
-  const empty = await $.ui.mount(BAND as never);
-  expect((await empty.find({ type: "Text" }))?.text).toBe("engine");
-  await empty.unmount();
+  const band = await $.ui.mount(LIST);
+  expect(await band.find({ type: "Button", key: "t:main" })).toBeDefined();
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
@@ -627,22 +464,22 @@ test("the band names the threads waiting on the user, and draws nothing when non
     thread: "plan",
     question: "Approve?",
   } as never);
-  const band = await $.ui.mount(BAND as never);
-  // A list by default: a bullet per thread with its question ids and first question.
+  // The ? column counts them.
+  expect((await band.find({ type: "Button", key: "t:plan" }))?.text).toMatch(
+    /^1 /,
+  );
   expect(
-    await band.find({ type: "Text", text: /1 question waiting on you/ }),
+    await band.find({ type: "Text", text: /1 waiting on you/ }),
   ).toBeDefined();
-  expect(await band.find({ type: "Button", key: "band:plan" })).toBeDefined();
-  expect(await band.find({ type: "Text", text: "Approve?" })).toBeDefined();
   // Folded, one line with the ids alone; the toggle brings the list back.
   await band.press({ key: "band:fold" });
   expect(
     await band.find({ type: "Text", text: /Waiting on you/ }),
   ).toBeDefined();
-  expect(await band.find({ type: "Text", text: / \?1$/ })).toBeDefined();
-  expect(await band.find({ type: "Text", text: "Approve?" })).toBeUndefined();
+  expect(await band.find({ type: "Button", key: "band:plan" })).toBeDefined();
+  expect(await band.find({ type: "Button", key: "t:plan" })).toBeUndefined();
   await band.press({ key: "band:fold" });
-  expect(await band.find({ type: "Text", text: "Approve?" })).toBeDefined();
+  expect(await band.find({ type: "Button", key: "t:plan" })).toBeDefined();
   await band.unmount();
 });
 
@@ -714,7 +551,7 @@ test("after /clear, main's age is blank until the new session's first change dat
   isCleared = true;
   seen.sessionId = "session-2";
   const rows = async () => {
-    const pane = await $.ui.mount(PANE);
+    const pane = await $.ui.mount(LIST);
     const main = (await pane.find({ type: "Button", key: "t:main" }))?.text;
     const plan = await pane.find({ type: "Button", key: "t:plan" });
     await pane.unmount();
@@ -794,7 +631,7 @@ test("a resumed session in a new process gets its book back from the store", asy
     turn: { n: 2, active: [], touched: [], untagged: ["Old words."] },
   });
   await start($);
-  const list = await $.ui.mount(PANE);
+  const list = await $.ui.mount(LIST);
   expect((await list.find({ type: "Button", key: "t:plan" }))?.text).toContain(
     "Approve the plan",
   );
@@ -836,11 +673,38 @@ test("the transcript draws a reply's tag lines as links, and a summary's as mark
   await summary.unmount();
 });
 
-test("a reference in a reply's prose is a link that opens its thread or its question's subthread in the pane", async ($, on) => {
-  const { seen } = world(on);
+// The band above the prompt, as the engine draws it.
+const BAND = {
+  plugin: "threads",
+  component: "AbovePrompt",
+  requestId: "band-2",
+  surface: "terminal",
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 8,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 8 },
+    view: {},
+  },
+} as const;
+
+// What the band says the main view is filtered to, written as "[[plan]]" or "q1 in [[plan]]", or "all".
+const showing = async (band: {
+  find: (q: object) => Promise<{ text: string } | undefined>;
+}) => {
+  const text = (await band.find({ key: "band:filter" }))?.text;
+  const m = text?.match(/^ (q\d+)  in ([\w-]+)|^ ([\w-]+) /);
+  if (m === undefined || m === null) return "all";
+  return m[1] !== undefined ? `${m[1]} in [[${m[2]}]]` : `[[${m[3]}]]`;
+};
+
+test("a reference in a reply's prose is a link that filters the main view to its thread or its question's subthread", async ($, on) => {
+  world(on);
   let engine = 0;
   on("ui.render", async ($, e) => {
-    engine += 1;
+    if (e.component === "AssistantMessage") engine += 1;
     const { Text } = $.ui.resolve(e);
     return <Text>engine</Text>;
   });
@@ -875,23 +739,22 @@ test("a reference in a reply's prose is a link that opens its thread or its ques
   expect((await row.find({ key: "tags" }))?.text).toBe(
     "As [\\[\\[plan\\]\\]](https://threads.invalid/ref/plan) says, [q1](https://threads.invalid/ref/q1) waits.",
   );
+  const band = await $.ui.mount(BAND as never);
   await row.press({
     key: "tags",
     link: { href: "https://threads.invalid/ref/q1" },
   } as never);
-  expect(seen.opened).toContain("threads");
-  const pane = await $.ui.mount(PANE);
-  expect(
-    await pane.find({ type: "Text", text: /^q1 in \[\[plan\]\]/ }),
-  ).toBeDefined();
+  expect(await showing(band)).toBe("q1 in [[plan]]");
+  // The row is no message of q1's: filtered to it, the main view draws nothing of the row.
+  expect(await row.find({ key: "tags" })).toBeUndefined();
+  await band.press({ key: "band:all" });
   await row.press({
     key: "tags",
     link: { href: "https://threads.invalid/ref/plan" },
   } as never);
-  expect(
-    await pane.find({ type: "Text", text: /^\[\[plan\]\] · open/ }),
-  ).toBeDefined();
+  expect(await showing(band)).toBe("[[plan]]");
   // A summary of a reply keeps the engine's drawing, its references as written.
+  await band.press({ key: "band:all" });
   const summary = $.ui.mount({
     plugin: "threads",
     component: "AssistantMessage",
@@ -901,145 +764,11 @@ test("a reference in a reply's prose is a link that opens its thread or its ques
   } as never);
   await (await summary).unmount();
   expect(engine).toBe(2);
-  await Promise.all([row, pane].map((m) => m.unmount()));
+  await Promise.all([row, band].map((m) => m.unmount()));
 });
 
-// A person's wheel over the docked pane's body, at a row of it.
-const wheel = ($: Dollar, by: number, row?: number) =>
-  $.ui.scroll({
-    component: "Pane",
-    requestId: "threads",
-    offset: 0,
-    by,
-    bodyRows: 40,
-    contentRows: 40,
-    origin: { kind: "person" },
-    ...(row === undefined ? {} : { pointer: { row, column: 3 } }),
-  } as never);
-
-test("docked, an open thread shows below the list, whose window keeps its titles pinned and its row in view, and a divider resizes it", async ($, on) => {
-  const { store, clock } = world(on);
-  on("ui.focus", { plugin: "*" } as never, async () => ({}) as never);
-  await start($);
-  const ids = Array.from(
-    { length: 20 },
-    (_, i) => `t${String(i + 1).padStart(2, "0")}`,
-  );
-  for (const id of ids)
-    await $.tool.call({ tool: "mcp__threads__thread", id, title: id } as never);
-  const pane = await $.ui.mount(PANE);
-  const rows = async () => {
-    const out: string[] = [];
-    for (const id of ["main", ...ids])
-      if (await pane.find({ type: "Button", key: `t:${id}` })) out.push(id);
-    return out;
-  };
-  // The list alone fills the pane: all 21 rows fit.
-  expect(await rows()).toHaveLength(21);
-  await pane.press({ key: "t:t20" });
-  // Open, the thread's view takes the foot, and the list its window above: a third of the pane,
-  // moved to show the open thread's row.
-  expect(
-    await pane.find({ type: "Text", text: /^\[\[t20\]\] · open/ }),
-  ).toBeDefined();
-  expect(await rows()).toEqual(ids.slice(8, 20));
-  expect(
-    await pane.find({ type: "Text", text: /open · .* closed/ }),
-  ).toBeDefined();
-  expect(await pane.find({ key: "sort:id" })).toBeDefined();
-  expect(
-    await pane.find({ in: "divider", text: "9 above · 0 below" }),
-  ).toBeDefined();
-  // A double rule in the text's own color, not dim.
-  const bar = (await pane.findAll({ in: "divider", type: "Text" }))[0];
-  expect(bar?.text).toMatch(/^══ 9 above · 0 below ═+$/);
-  expect(bar?.props.dimColor ?? false).toBe(false);
-  // The open thread's id is drawn inverted in the list above it, and no other.
-  const inverted = async (id: string) =>
-    (await pane.findAll({ type: "Text" })).some(
-      (x) => x.text?.trimEnd() === id && x.props.inverse === true,
-    );
-  expect(await inverted("t20")).toBe(true);
-  expect(await inverted("t19")).toBe(false);
-  // The thread's field stays the pane's first focusable.
-  expect(focusables(await pane.drawn())[0]).toMatch(/^msg:t20:/);
-  // The wheel over the list scrolls its window; over the thread's view, the view.
-  await wheel($, -3, 4);
-  expect(await rows()).toEqual(ids.slice(5, 17));
-  await wheel($, -2, 30);
-  expect(await rows()).toEqual(ids.slice(5, 17));
-  // Dragged up four rows, the divider gives the list four fewer.
-  await pane.pointer({ type: "down", x: 3, y: 0, button: "left" });
-  await pane.pointer({ type: "move", x: 3, y: -4, button: "left" });
-  await pane.pointer({ type: "up", x: 3, y: 0, button: "left" });
-  expect(await rows()).toEqual(ids.slice(5, 13));
-  expect(
-    await pane.find({ in: "divider", text: "6 above · 7 below" }),
-  ).toBeDefined();
-  // The round button gives the list back the size it takes by itself, and is dim while it has it.
-  const isAuto = async () =>
-    (await pane.find({ key: "split:auto" }))?.props.dimColor === true;
-  expect(await isAuto()).toBe(false);
-  await pane.press({ key: "split:auto" });
-  expect(await rows()).toHaveLength(12);
-  expect(await isAuto()).toBe(true);
-  // Held to a row at least, and to what the pane holds below the list at most.
-  await pane.pointer({ type: "move", x: 3, y: -100, button: "left" });
-  expect(await rows()).toHaveLength(1);
-  await pane.pointer({ type: "move", x: 3, y: 100, button: "left" });
-  expect(await rows()).toHaveLength(21);
-  await pane.pointer({ type: "move", x: 3, y: -1, button: "left" });
-  // The store keeps it, a moment after the last change, for every session; the round button forgets it.
-  expect(store.get("listRows")).toBeUndefined();
-  await clock.advance(1_000);
-  expect(store.get("listRows")).toBe(20);
-  await pane.press({ key: "split:auto" });
-  expect(store.get("listRows")).toBeUndefined();
-  await pane.pointer({ type: "move", x: 3, y: 8, button: "left" });
-  expect(await rows()).toHaveLength(20);
-  // The scroll keys move what the focus ring is on.
-  await pane.pointer({ type: "move", x: 3, y: -12, button: "left" });
-  const before = await rows();
-  await $.ui.focus({
-    component: "Pane",
-    requestId: "threads",
-    plugin: "threads",
-    element: `t:${before[0]}`,
-    origin: { kind: "person" },
-  } as never);
-  await wheel($, 2);
-  expect((await rows())[0]).not.toBe(before[0]);
-  const scrolled = await rows();
-  await $.ui.focus({
-    component: "Pane",
-    requestId: "threads",
-    plugin: "threads",
-    element: "msg:t20:0",
-    origin: { kind: "person" },
-  } as never);
-  await wheel($, 2);
-  expect(await rows()).toEqual(scrolled);
-  // Another thread opened from elsewhere, here a reference in a reply, brings its row into view.
-  expect(await rows()).not.toContain("t01");
-  const row = await $.ui.mount({
-    plugin: "threads",
-    component: "AssistantMessage",
-    requestId: "r1",
-    surface: "terminal",
-    props: { text: "See [[t01]].", isFirstOfReply: true },
-  } as never);
-  await row.press({
-    key: "tags",
-    link: { href: "https://threads.invalid/ref/t01" },
-  } as never);
-  expect(await rows()).toContain("t01");
-  await row.unmount();
-  await pane.unmount();
-});
-
-test("docked, the list alone keeps its titles pinned and scrolls its rows; inline, the pane shows the list or the thread alone", async ($, on) => {
-  const { store } = world(on);
-  store.set("listRows", 5);
+test("the band lists every thread whatever its rows, for the engine to scroll, and a press keeps the list", async ($, on) => {
+  world(on);
   await start($);
   const ids = Array.from(
     { length: 30 },
@@ -1048,114 +777,26 @@ test("docked, the list alone keeps its titles pinned and scrolls its rows; inlin
   for (const id of ids)
     await $.tool.call({ tool: "mcp__threads__thread", id, title: id } as never);
   const pane = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, scroll: { offset: 0, bodyRows: 20 } },
+    ...LIST,
+    props: { ...LIST.props, maxRows: 20, scroll: { offset: 0, bodyRows: 19 } },
   } as never);
-  const has = async (key: string) =>
-    (await pane.find({ type: "Button", key })) !== undefined;
-  expect(await has("t:main")).toBe(true);
-  expect(await has("t:t30")).toBe(false);
-  await wheel($, 20, 10);
-  expect(await has("t:main")).toBe(false);
-  expect(await has("t:t30")).toBe(true);
+  const rows = async () =>
+    (await pane.findAll({ type: "Button" })).filter((x) =>
+      x.key?.startsWith("t:"),
+    );
+  expect(await rows()).toHaveLength(31);
   expect(
     await pane.find({ type: "Text", text: /open · .* closed/ }),
   ).toBeDefined();
-  expect(await has("sort:age")).toBe(true);
-  // The rows another session set for the list above a thread.
+  expect(await pane.find({ type: "Button", key: "sort:age" })).toBeDefined();
   await pane.press({ key: "t:t30" });
-  expect(
-    (await pane.findAll({ type: "Button" })).filter((x) =>
-      x.key?.startsWith("t:"),
-    ),
-  ).toHaveLength(5);
+  expect(await showing(pane)).toBe("[[t30]]");
+  expect(await rows()).toHaveLength(31);
   await pane.unmount();
-  const inline = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, placement: "inline" },
-  } as never);
-  expect(await inline.find({ key: "t:t30" })).toBeUndefined();
-  expect(await inline.find({ type: "Client" })).toBeUndefined();
-  expect(
-    await inline.find({ type: "Text", text: /^\[\[t30\]\] · open/ }),
-  ).toBeDefined();
-  await inline.unmount();
-  // A docked pane too short for both shows the thread alone.
-  const short = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, scroll: { offset: 0, bodyRows: 12 } },
-  } as never);
-  expect(await short.find({ key: "t:t30" })).toBeUndefined();
-  expect(await short.find({ type: "Client" })).toBeUndefined();
-  await short.unmount();
 });
 
-test("Back and Forward in the pane go through the places it showed, as a browser's do", async ($, on) => {
+test("a tag in the main view filters it to its thread, where the row draws only that thread's sections", async ($, on) => {
   world(on);
-  await start($);
-  for (const id of ["plan", "other"])
-    await $.tool.call({ tool: "mcp__threads__thread", id, title: id } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Approve?",
-  } as never);
-  await prompt($, "go", "p1");
-  await reply($, "[[plan]]\nSee [[other]].", "r1");
-  const pane = await $.ui.mount(PANE);
-  const where = async () =>
-    (await pane.find({ type: "Text", text: / · (open|closed|asked)/ }))?.text ??
-    "list";
-  const isDim = async (move: "back" | "forward") =>
-    (await pane.find({ type: "Button", key: `hist:${move}` }))?.props
-      .dimColor === true;
-  // At the start there is nowhere to go either way: both are dim and do nothing.
-  expect(await isDim("back")).toBe(true);
-  expect(await isDim("forward")).toBe(true);
-  await pane.press({ key: "hist:back" });
-  expect(await where()).toBe("list");
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "sub:q1" });
-  expect(await where()).toMatch(/^q1 in \[\[plan\]\]/);
-  // A link in the main view is a new place too.
-  const row = await $.ui.mount({
-    plugin: "threads",
-    component: "AssistantMessage",
-    requestId: "r1",
-    surface: "terminal",
-    props: { text: "[[plan]]\nSee [[other]].", isFirstOfReply: true },
-  } as never);
-  await row.press({
-    key: "tags",
-    link: { href: "https://threads.invalid/ref/other" },
-  } as never);
-  expect(await where()).toMatch(/^\[\[other\]\]/);
-  expect(await isDim("back")).toBe(false);
-  expect(await isDim("forward")).toBe(true);
-  await pane.press({ key: "hist:back" });
-  expect(await where()).toMatch(/^q1 in \[\[plan\]\]/);
-  await pane.press({ key: "hist:back" });
-  expect(await where()).toMatch(/^\[\[plan\]\]/);
-  await pane.press({ key: "hist:back" });
-  expect(await where()).toBe("list");
-  expect(await isDim("back")).toBe(true);
-  expect(await isDim("forward")).toBe(false);
-  await pane.press({ key: "hist:forward" });
-  await pane.press({ key: "hist:forward" });
-  expect(await where()).toMatch(/^q1 in \[\[plan\]\]/);
-  // A new place drops the places ahead.
-  await pane.press({ key: "back" });
-  expect(await where()).toMatch(/^\[\[plan\]\]/);
-  expect(await isDim("forward")).toBe(true);
-  await pane.press({ key: "hist:forward" });
-  expect(await where()).toMatch(/^\[\[plan\]\]/);
-  await pane.press({ key: "hist:back" });
-  expect(await where()).toMatch(/^q1 in \[\[plan\]\]/);
-  await Promise.all([row, pane].map((m) => m.unmount()));
-});
-
-test("a tag in the main view opens its thread at the section, and a shared message links to its other threads", async ($, on) => {
-  const { seen } = world(on);
   await start($);
   for (const id of ["plan", "other"])
     await $.tool.call({ tool: "mcp__threads__thread", id, title: id } as never);
@@ -1169,33 +810,93 @@ test("a tag in the main view opens its thread at the section, and a shared messa
     surface: "terminal",
     props: { text, isFirstOfReply: true },
   } as never);
+  const band = await $.ui.mount(BAND as never);
   await row.press({
     key: "tags",
     link: { href: "https://threads.invalid/1/other" },
   } as never);
-  expect(seen.opened).toContain("threads");
-  const pane = await $.ui.mount(PANE);
-  // Opened at the section, marked, with the other thread holding it a press away.
-  const anchor = await pane.find({ key: "anchor" });
-  expect(anchor?.text).toContain("Shared.");
-  expect(anchor?.text).toContain("▶");
-  expect(await pane.find({ key: "home" })).toBeUndefined();
-  const also = (await pane.findAll({ type: "Button" })).find((x) =>
-    x.key?.startsWith("also:"),
-  );
-  expect(also?.text).toBe("[[plan]]");
-  await pane.press({ key: also!.key! });
-  expect((await pane.find({ key: "anchor" }))?.text).toContain("Shared.");
-  expect(
-    await pane.find({ type: "Text", text: /^\[\[plan\]\] · open/ }),
-  ).toBeDefined();
-  // In plan, only the shared message links elsewhere: Step one. is plan's alone.
-  const links = (await pane.findAll({ type: "Button" })).filter((x) =>
-    x.key?.startsWith("also:"),
-  );
-  expect(links.map((x) => x.text)).toEqual(["[[other]]"]);
-  await Promise.all([row, pane].map((m) => m.unmount()));
+  expect(await showing(band)).toBe("[[other]]");
+  const tags = (await row.find({ key: "tags" }))?.text ?? "";
+  expect(tags).toContain("Shared.");
+  expect(tags).not.toContain("Step one.");
+  // Its tag goes to plan, where the row draws both sections.
+  await row.press({
+    key: "tags",
+    link: { href: "https://threads.invalid/0/plan" },
+  } as never);
+  expect(await showing(band)).toBe("[[plan]]");
+  expect((await row.find({ key: "tags" }))?.text).toContain("Step one.");
+  await Promise.all([row, band].map((m) => m.unmount()));
 });
+
+// A question's row in the main view, where Claude asked it.
+const askRow = (
+  $: Dollar,
+  output: unknown,
+  requestId = "t1",
+  onScreen: { first: number; last: number; of: number } | null = null,
+) =>
+  $.ui.mount({
+    plugin: "threads",
+    component: "ToolUse",
+    requestId,
+    surface: "terminal",
+    props: {
+      tool_use_id: requestId,
+      tool: "mcp__threads__ask",
+      input: {},
+      output,
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+      onScreen,
+    },
+  } as never);
+
+// Filters the main view to a thread, as a press on its row in the list does.
+const filterTo = async ($: Dollar, thread: string) => {
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: `t:${thread}` });
+  await pane.unmount();
+};
+
+// The band's Send answers: its label, or undefined while it is not drawn; and a press on it. Each mounts a
+// band of its own, beside any a test holds.
+const SENDER = { ...BAND, requestId: "band-send" };
+const bandSend = async ($: Dollar) => {
+  const band = await $.ui.mount(SENDER as never);
+  const label = (await band.find({ type: "Button", key: "band:send" }))?.props
+    .label;
+  await band.unmount();
+  return label as string | undefined;
+};
+// Send answers puts them in the prompt box, and the person's Enter sends what the box holds, which the
+// transcript records as the person's prompt. It resolves with what the box held.
+let sends = 0;
+const sendFromBand = async (
+  $: Dollar,
+  seen: { box: string; prompts: string[] },
+) => {
+  const band = await $.ui.mount(SENDER as never);
+  await band.press({ key: "band:send" });
+  await band.unmount();
+  const text = seen.box;
+  seen.box = "";
+  const before = seen.prompts.length;
+  await $.prompt.submit({ text, origin: { kind: "composer" } } as never);
+  if (seen.prompts.length > before)
+    await $.session.append({
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text: seen.prompts.at(-1) }],
+      },
+      door: "prompt",
+      origin: { kind: "composer" },
+      uuid: `sent-${++sends}`,
+    } as never);
+  return text;
+};
 
 test("a checklist question toggles its picks and shows the preview of the last one picked", async ($, on) => {
   const { seen } = world(on);
@@ -1205,7 +906,8 @@ test("a checklist question toggles its picks and shows the preview of the last o
     id: "db",
     title: "Cache store",
   } as never);
-  await $.tool.call({
+  await filterTo($, "db");
+  const asked = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
     question: "Which stores?",
@@ -1215,91 +917,64 @@ test("a checklist question toggles its picks and shows the preview of the last o
       { label: "SQLite", preview: "create table cache" },
     ],
   } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:db" });
+  const row = await askRow($, asked);
   expect(
-    await pane.find({ type: "Text", text: "No dependencies." }),
+    await row.find({ type: "Text", text: "No dependencies." }),
   ).toBeDefined();
-  await pane.press({ key: "opt:q1:0" });
-  await pane.press({ key: "opt:q1:1" });
+  await row.press({ key: "opt:q1:0" });
+  await row.press({ key: "opt:q1:1" });
+  expect((await row.find({ type: "Button", key: "opt:q1:0" }))?.text).toContain(
+    "[x] JSON",
+  );
   expect(
-    (await pane.find({ type: "Button", key: "opt:q1:0" }))?.text,
-  ).toContain("[x] JSON");
-  expect(
-    await pane.find({ type: "Markdown", text: "create table cache" }),
+    await row.find({ type: "Markdown", text: "create table cache" }),
   ).toBeDefined();
-  await pane.press({ key: "opt:q1:1" });
+  await row.press({ key: "opt:q1:1" });
   expect(
-    await pane.find({ type: "Markdown", text: "create table cache" }),
+    await row.find({ type: "Markdown", text: "create table cache" }),
   ).toBeUndefined();
-  await pane.press({ key: "opt:q1:1" });
-  await pane.press({ key: "send" });
+  await row.press({ key: "opt:q1:1" });
+  await sendFromBand($, seen);
   expect(seen.prompts.at(-1)).toBe("[[db]] q1: JSON, SQLite");
-  // A checklist may be sent with nothing checked, while nothing is.
-  await $.tool.call({
+  // None of the above is a checklist's item of its own: it cannot be checked while another is, and
+  // while it is, the others cannot be.
+  const second = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
     question: "Which did you clear?",
     kind: "checklist",
     options: ["Cache dir", "Lock file"],
   } as never);
-  await pane.press({ key: "opt:q2:0" });
-  expect(await pane.find({ type: "Button", key: "none:q2" })).toBeUndefined();
-  await pane.press({ key: "opt:q2:0" });
-  await pane.press({ key: "none:q2" });
+  const other = await askRow($, second, "t2");
+  const item = async (key: string) =>
+    (await other.find({ type: "Button", key }))!;
+  await other.press({ key: "opt:q2:0" });
+  expect((await item("none:q2")).props.dimColor).toBe(true);
+  await other.press({ key: "none:q2" });
+  expect((await item("none:q2")).text).toContain("[ ] None of the above");
+  await other.press({ key: "opt:q2:0" });
+  expect((await item("none:q2")).props.dimColor).toBe(false);
+  await other.press({ key: "none:q2" });
+  expect((await item("none:q2")).text).toContain("[x] None of the above");
+  expect((await item("opt:q2:0")).props.dimColor).toBe(true);
+  await other.press({ key: "opt:q2:0" });
+  expect((await item("opt:q2:0")).text).toContain("[ ] Cache dir");
+  expect(await bandSend($)).toBe("Send 1 answer");
+  await sendFromBand($, seen);
   expect(seen.prompts.at(-1)).toBe("[[db]] q2: none checked");
-  // Settled, each shows in the history as the question with its picks marked.
-  await $.tool.call({
-    tool: "mcp__threads__settle",
-    question: "q1",
-    answer: "JSON, SQLite",
-  } as never);
+  // Settled, each row says how.
   await $.tool.call({
     tool: "mcp__threads__settle",
     question: "q2",
-    answer: "none checked",
-  } as never);
-  expect(await pane.find({ type: "Text", text: "[x] JSON" })).toBeDefined();
-  expect(await pane.find({ type: "Text", text: "[x] SQLite" })).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: "[ ] Lock file" }),
-  ).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: "None checked." }),
-  ).toBeDefined();
-  // Retracted, it draws the same way under a gray Retracted, with the reason and no picks guessed from it.
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "db",
-    question: "Which cache to drop?",
-    kind: "checklist",
-    options: ["Disk", "Memory"],
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__settle",
-    question: "q3",
-    retract: "Tabled: Disk and Memory both wait on data",
-  } as never);
-  expect(await pane.find({ type: "Text", text: "Retracted" })).toBeDefined();
-  expect(await pane.find({ type: "Text", text: "[ ] Disk" })).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: /Retracted: Tabled/ }),
-  ).toBeDefined();
-  // Settled the wrong way, an answered question corrected to retracted redraws as Retracted, the
-  // user's picks still marked.
-  await $.tool.call({
-    tool: "mcp__threads__settle",
-    question: "q1",
     retract: "Tabled",
   } as never);
   expect(
-    await pane.find({ type: "Text", text: "Retracted: Tabled" }),
+    await other.find({ type: "Text", text: /retracted: Tabled/ }),
   ).toBeDefined();
-  expect(await pane.find({ type: "Text", text: "[x] JSON" })).toBeDefined();
-  await pane.unmount();
+  await Promise.all([row, other].map((m) => m.unmount()));
 });
 
-test("the thread list lines its rows up in columns sized to the pane", async ($, on) => {
+test("the thread list lines its rows up in columns sized to the band", async ($, on) => {
   world(on);
   await start($);
   await $.tool.call({
@@ -1312,17 +987,17 @@ test("the thread list lines its rows up in columns sized to the pane", async ($,
     thread: "db",
     question: "Which?",
   } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const rows = [
     (await pane.find({ type: "Button", key: "t:main" }))!.text,
     (await pane.find({ type: "Button", key: "t:db" }))!.text,
   ];
   expect(rows[0].length).toBe(rows[1].length);
   expect(rows[0]).toMatch(/ now$/);
-  expect(rows[0].length).toBeLessThanOrEqual(PANE.props.bodyColumns);
+  expect(rows[0].length).toBeLessThanOrEqual(LIST.props.bodyColumns);
   expect(rows[1]).toContain("…");
   // The count of questions waiting leads the row, beside the toggle that unfolds them.
-  expect(rows[1].startsWith("?1")).toBe(true);
+  expect(rows[1].startsWith("1 ")).toBe(true);
   await pane.unmount();
 });
 
@@ -1336,8 +1011,8 @@ test("the thread list shows each thread's status in a column, cut to fit, and dr
     status: "Waiting on the migration review, then the release.",
   } as never);
   const wide = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, bodyColumns: 80 },
+    ...LIST,
+    props: { ...LIST.props, bodyColumns: 80 },
   });
   const db = (await wide.find({ type: "Button", key: "t:db" }))!.text;
   const main = (await wide.find({ type: "Button", key: "t:main" }))!.text;
@@ -1348,8 +1023,8 @@ test("the thread list shows each thread's status in a column, cut to fit, and dr
   expect(JSON.stringify(await wide.drawn())).toMatch(/"status +"/);
   await wide.unmount();
   const narrow = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, bodyColumns: 54 },
+    ...LIST,
+    props: { ...LIST.props, bodyColumns: 54 },
   });
   // Too narrow for a useful status beside the whole longest title: the titles keep the room.
   const cut = (await narrow.find({ type: "Button", key: "t:db" }))!.text;
@@ -1374,8 +1049,8 @@ test("pressing a column title sorts the list by it, again turns it round, and th
     title: "Alpha",
   } as never);
   const pane = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, bodyColumns: 80 },
+    ...LIST,
+    props: { ...LIST.props, bodyColumns: 80 },
   });
   const order = async () =>
     (await pane.findAll({ type: "Button" }))
@@ -1398,7 +1073,7 @@ test("pressing a column title sorts the list by it, again turns it round, and th
   await pane.unmount();
 });
 
-test("real row shapes: the prompt row's own text, a context row, a turn of thinking and tools, a mid-turn message, a pane-sent answer", async ($, on) => {
+test("real row shapes: the prompt row's own text, a context row, a turn of thinking and tools, a mid-turn message, a card-sent answer", async ($, on) => {
   const { store } = world(on);
   await start($);
   await $.tool.call({
@@ -1537,13 +1212,9 @@ test("real row shapes: the prompt row's own text, a context row, a turn of think
     ["Plan the parser", ["main"]],
     ["Keep the old lexer", ["main"]],
   ]);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  expect(await pane.find({ type: "Text", text: "in [[main]]" })).toBeDefined();
-  await pane.unmount();
   await look();
   expect(book().turn.untagged).toEqual([]);
-  // The pane's own prompt reaches the plugin as a row alone: its prompt.submit hook does not run on it.
+  // A card's answer reaches the plugin as a row alone: its prompt.submit hook does not run on it.
   await append({
     message: {
       type: "user",
@@ -1580,32 +1251,6 @@ test("real row shapes: the prompt row's own text, a context row, a turn of think
   expect(
     book().messages.some((x) => x.text.includes("task-notification")),
   ).toBe(false);
-});
-
-test("docked, a long summary is cut in the pinned head, and Details shows it whole in place of the history", async ($, on) => {
-  world(on);
-  await start($);
-  const long = Array.from(
-    { length: 8 },
-    (_, i) => `Sentence ${i + 1} of a summary that runs on for a while.`,
-  ).join(" ");
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "db",
-    title: "Cache store",
-    summary: long,
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:db" });
-  const head = await pane.find({ type: "Markdown", text: /^Sentence 1/ });
-  expect(head?.text.endsWith("…")).toBe(true);
-  expect(await pane.find({ type: "Text", text: "History" })).toBeDefined();
-  await pane.press({ key: "details" });
-  expect(await pane.find({ type: "Markdown", text: long })).toBeDefined();
-  expect(await pane.find({ type: "Text", text: "History" })).toBeUndefined();
-  await pane.press({ key: "details" });
-  expect(await pane.find({ type: "Text", text: "History" })).toBeDefined();
-  await pane.unmount();
 });
 
 test("the transcript draws nothing for a threads call that went through", async ($, on) => {
@@ -1656,93 +1301,105 @@ test("the transcript draws nothing for a threads call that went through", async 
   expect(await drawn("ToolUse", { ...call, tool: "Bash" })).toBe(true);
 });
 
-test("the list marks a thread ◌ while a message sent to it from the pane has not reached Claude", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "The plan",
-    status: "Testing the plan.",
+// A reply's row in the main view, on screen or not.
+const replyRow = (
+  $: Dollar,
+  requestId: string,
+  text: string,
+  onScreen: { first: number; last: number; of: number } | null = null,
+) =>
+  $.ui.mount({
+    plugin: "threads",
+    component: "AssistantMessage",
+    requestId,
+    surface: "terminal",
+    props: { text, isFirstOfReply: true, onScreen },
   } as never);
-  const pane = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, bodyColumns: 80 },
+
+// A row's drawing that read the book would copy all of it, which in a long session takes milliseconds,
+// on every draw of every row; and every write of the book draws again every row that read it.
+test("filtered, a row's drawing reads none of the book, and drawing it again with nothing new on it writes nothing", async ($, on) => {
+  const { clock } = world(on);
+  const count = { isOn: false, reads: 0, writes: 0 };
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine {(e.props as { text?: string }).text ?? ""}</Text>;
   });
-  expect(
-    (await pane.find({ type: "Button", key: "t:plan" }))!.text,
-  ).not.toContain("◌");
-  await pane.press({ key: "t:plan" });
-  await pane.input({ key: "msg:plan:0", text: "One more thought" });
-  await pane.press({ key: "t:plan" });
-  const row = (await pane.find({ type: "Button", key: "t:plan" }))!.text;
-  expect(row).toContain("◌ Testing the plan.");
-  // The ring has a column of its own: the verbs of marked and unmarked rows line up.
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "other",
-    title: "Other",
-    status: "Building it.",
-  } as never);
-  const other = (await pane.find({ type: "Button", key: "t:other" }))!.text;
-  const plan = (await pane.find({ type: "Button", key: "t:plan" }))!.text;
-  expect(other.indexOf("Building")).toBe(plan.indexOf("Testing"));
-  expect(
-    (await pane.find({ type: "Button", key: "t:main" }))!.text,
-  ).not.toContain("◌");
-  await $.session.append({
-    message: {
-      type: "user",
-      role: "user",
-      content: [{ type: "text", text: "[[plan]] One more thought" }],
+  on(
+    "state.get",
+    { plugin: "threads", key: "book" } as never,
+    async ($, e, next) => {
+      if (count.isOn) count.reads += 1;
+      return next(e);
     },
-    door: "prompt",
-    origin: { kind: "plugin", name: "threads", asUser: true },
-    uuid: "u1",
-  } as never);
-  expect(
-    (await pane.find({ type: "Button", key: "t:plan" }))!.text,
-  ).not.toContain("◌");
-  await pane.unmount();
-});
-
-test("a message sent from the pane draws dim in its thread until its row is recorded", async ($, on) => {
-  world(on);
+  );
+  on(
+    "state.set",
+    { plugin: "threads", key: "book" } as never,
+    async ($, e, next) => {
+      count.writes += 1;
+      return next(e);
+    },
+  );
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
-    title: "The plan",
+    title: "Plan",
   } as never);
-  const pane = await $.ui.mount(PANE);
+  await prompt($, "[[plan]] go", "p1");
+  await reply($, "[[plan]]\nStarted.", "r1");
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    status: "Testing it.",
+  } as never);
+  const pane = await $.ui.mount(LIST);
   await pane.press({ key: "t:plan" });
-  await pane.input({ key: "msg:plan:0", text: "One more thought" });
-  expect(
-    await pane.find({ type: "Text", text: /not seen by Claude yet/ }),
-  ).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: "[[plan]] One more thought" }),
-  ).toBeDefined();
-  await $.session.append({
-    message: {
-      type: "user",
-      role: "user",
-      content: [{ type: "text", text: "[[plan]] One more thought" }],
-    },
-    door: "prompt",
-    origin: { kind: "plugin", name: "threads", asUser: true },
-    uuid: "u1",
-  } as never);
-  expect(
-    await pane.find({ type: "Text", text: /not seen by Claude yet/ }),
-  ).toBeUndefined();
-  expect(
-    await pane.find({ type: "Markdown", text: "[[plan]] One more thought" }),
-  ).toBeDefined();
   await pane.unmount();
+  const onScreen = { first: 0, last: 1, of: 2 };
+  const drawAll = async () => {
+    count.isOn = true;
+    expect(
+      await drawnRow($, "AssistantMessage", "r1", {
+        text: "[[plan]]\nStarted.",
+        isFirstOfReply: true,
+        onScreen,
+      }),
+    ).toContain("Started.");
+    expect(
+      await drawnRow($, "UserMessage", "p1", {
+        text: "[[plan]] go",
+        origin: { kind: "composer" },
+        isExpanded: true,
+        onScreen,
+      }),
+    ).toContain("go");
+    expect(
+      await drawnRow($, "ToolUse", "t1", {
+        tool: "mcp__threads__thread",
+        input: { id: "plan", status: "Testing it." },
+        isRunning: false,
+        isErrored: false,
+        isInterrupted: false,
+        onScreen,
+      }),
+    ).toContain("Testing it.");
+    count.isOn = false;
+  };
+  await drawAll();
+  expect(count.reads).toBe(0);
+  // What showed is marked read in one write; drawn again, the rows have nothing new to mark.
+  await clock.advance(1000);
+  expect(count.writes).toBeGreaterThan(0);
+  count.writes = 0;
+  await drawAll();
+  await clock.advance(1000);
+  expect(count.reads).toBe(0);
+  expect(count.writes).toBe(0);
 });
 
-test("the thread list marks a thread unread until the user has had it open", async ($, on) => {
+test("the thread list marks a thread unread until its replies have been on screen in the filtered main view, and not in the unfiltered one", async ($, on) => {
   const { clock } = world(on);
   await start($);
   await $.tool.call({
@@ -1750,18 +1407,39 @@ test("the thread list marks a thread unread until the user has had it open", asy
     id: "demo",
     title: "Demo",
   } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const rowText = async () =>
     (await pane.find({ type: "Button", key: "t:demo" }))?.text ?? "";
   // Opened, it holds no news yet; what Claude says there is.
   expect(await rowText()).not.toContain("●");
-  await reply($, "[[demo]]\nStarted.", "r-demo");
+  await prompt($, "go", "p1");
+  await reply($, "[[demo]]\nStarted.", "r1");
   expect(await rowText()).toContain("●");
   expect(await pane.find({ type: "Text", text: /1 unread/ })).toBeDefined();
+  // On screen in the unfiltered main view, it stays unread.
+  const unfiltered = await replyRow($, "r1", "[[demo]]\nStarted.", {
+    first: 0,
+    last: 2,
+    of: 3,
+  });
+  await clock.advance(1000);
+  expect(await rowText()).toContain("●");
+  await unfiltered.unmount();
+  // Filtered to it, a row off screen is not read; once its drawing says it is on screen, it is.
   await pane.press({ key: "t:demo" });
-  await pane.press({ key: "t:demo" });
+  const off = await replyRow($, "r1", "[[demo]]\nStarted.");
+  await clock.advance(1000);
+  expect(await rowText()).toContain("●");
+  await off.unmount();
+  const seen = await replyRow($, "r1", "[[demo]]\nStarted.", {
+    first: 0,
+    last: 2,
+    of: 3,
+  });
+  await clock.advance(1000);
   expect(await rowText()).not.toContain("●");
   expect(await pane.find({ type: "Text", text: /0 unread/ })).toBeDefined();
+  await seen.unmount();
   await clock.advance(60_000);
   await $.tool.call({
     tool: "mcp__threads__ask",
@@ -1772,61 +1450,40 @@ test("the thread list marks a thread unread until the user has had it open", asy
   await pane.unmount();
 });
 
-test("the band names unread threads other than main, until the user has had them open", async ($, on) => {
+test("folded, the band names unread threads other than main and the one the main view is filtered to", async ($, on) => {
   world(on);
-  on("ui.render", async ($, e) => {
-    const { Text } = $.ui.resolve(e);
-    return <Text>engine</Text>;
-  });
   await start($);
-  const BAND = {
-    plugin: "threads",
-    component: "AbovePrompt",
-    requestId: "band",
-    surface: "terminal",
-    props: {
-      hasSurvey: false,
-      isCollapsed: false,
-      isWorking: false,
-      maxRows: 5,
-      bodyColumns: 80,
-      scroll: { offset: 0, bodyRows: 5 },
-      view: {},
-    },
-  } as const;
-  // Main gains entries with every reply, so it alone never raises the band.
+  // Main gains entries with every reply, so it alone is never named.
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "main",
     summary: "Going.",
   } as never);
-  const quiet = await $.ui.mount(BAND as never);
-  expect((await quiet.find({ type: "Text" }))?.text).toBe("engine");
-  await quiet.unmount();
+  const band = await $.ui.mount(LIST);
+  await band.press({ key: "band:fold" });
+  expect(
+    await band.find({ type: "Text", text: /1 open thread/ }),
+  ).toBeDefined();
+  expect(await band.find({ type: "Button", key: "band:main" })).toBeUndefined();
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
     title: "The plan",
   } as never);
   await reply($, "[[plan]]\nStarted.", "r-plan");
-  const band = await $.ui.mount(BAND as never);
-  expect(await band.find({ type: "Text", text: /1 unread/ })).toBeDefined();
+  expect(await band.find({ type: "Text", text: /Unread/ })).toBeDefined();
   expect(await band.find({ type: "Button", key: "band:plan" })).toBeDefined();
-  expect(await band.find({ type: "Text", text: "The plan" })).toBeDefined();
+  // Its name filters the main view to it; then the band shows it as the filter, not as unread.
+  await band.press({ key: "band:plan" });
+  expect(await band.find({ type: "Button", key: "band:plan" })).toBeUndefined();
+  expect(await showing(band)).toBe("[[plan]]");
   await band.unmount();
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  await pane.unmount();
-  const after = await $.ui.mount(BAND as never);
-  expect((await after.find({ type: "Text" }))?.text).toBe("engine");
-  await after.unmount();
 });
 
 test("the thread list redraws its ages as time passes, with nothing else changing", async ($, on) => {
   const { clock } = world(on);
   await start($);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const age = async () =>
     (await pane.find({ type: "Button", key: "t:main" }))?.text ?? "";
   expect(await age()).toContain("now");
@@ -1862,7 +1519,7 @@ test("a reply in the transcript shows a mark per thread it is unread in, gone on
       // A summary row, drawn by the engine, marks its threads below it.
       props: { text: "[[plan]]\nStep.", isFirstOfReply: true, isSummary: true },
     } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const planRow = async () =>
     (await pane.find({ type: "Button", key: "t:plan" }))?.text ?? "";
   expect(await planRow()).toContain("●");
@@ -1894,24 +1551,15 @@ test("a reply in the transcript shows a mark per thread it is unread in, gone on
 });
 
 test("a question draws where Claude asked it in the transcript, to answer there", async ($, on) => {
-  const { seen } = world(on);
-  const filled: string[] = [];
-  let box = "";
-  on("prompt.fill", async ($, e) => {
-    filled.push(e.text);
-    box = e.mode === "append" ? box + e.text : e.text;
-    return { isFilled: true } as never;
-  });
-  on(
-    "prompt.read",
-    async () => ({ value: { text: box, cursor: box.length } }) as never,
-  );
+  const { seen, clock } = world(on);
+  seen.box = "";
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "db",
     title: "Cache store",
   } as never);
+  await filterTo($, "db");
   const output = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
@@ -1936,16 +1584,19 @@ test("a question draws where Claude asked it in the transcript, to answer there"
   expect(
     await row.find({ type: "Text", text: /Waiting on you/ }),
   ).toBeDefined();
-  expect(await row.find({ type: "Button", key: "send:q1" })).toBeUndefined();
+  expect(await bandSend($)).toBeUndefined();
   // No field: a transcript row never holds the keyboard. The note goes in the prompt box instead.
   await row.press({ key: "opt:q1:0" });
   await row.press({ key: "note:q1" });
-  expect(filled).toEqual(["q1: "]);
-  // Started in the prompt, the answer goes from there alone: no Send button, and no second line.
-  expect(await row.find({ type: "Button", key: "send:q1" })).toBeUndefined();
+  expect(seen.filled).toEqual(["q1: "]);
+  // Send answers stays while the note is in the prompt, and a second press adds no second line.
+  expect(await bandSend($)).toBeDefined();
+  expect(
+    await row.find({ type: "Text", text: /Enter there keeps it on this card/ }),
+  ).toBeDefined();
   await row.press({ key: "note:q1" });
-  expect(filled).toEqual(["q1: "]);
-  // The picks stay on the card, to change while the note is written, and join the note when it goes.
+  expect(seen.filled).toEqual(["q1: "]);
+  // The picks stay on the card, to change while the note is written.
   expect((await row.find({ type: "Button", key: "opt:q1:0" }))?.text).toContain(
     "(•) JSON",
   );
@@ -1953,8 +1604,30 @@ test("a question draws where Claude asked it in the transcript, to answer there"
   expect((await row.find({ type: "Button", key: "opt:q1:1" }))?.text).toContain(
     "(•) SQLite",
   );
-  await prompt($, "q1: fast lookups", "u1");
-  expect(seen.prompts.at(-1)).toBe("q1: SQLite (fast lookups)");
+  // Enter on nothing but the note keeps it on the card, sends nothing, and empties the box.
+  seen.box = "q1: fast lookups";
+  const kept = await $.prompt.submit({
+    text: seen.box,
+    origin: { kind: "composer" },
+  } as never);
+  expect(kept.drop).toContain("q1's card");
+  expect(seen.prompts).toEqual([]);
+  await clock.advance(300);
+  expect(seen.box).toBe("");
+  expect(await row.find({ type: "Text", text: "fast lookups" })).toBeDefined();
+  expect(
+    await row.find({ type: "Text", text: /Enter there keeps it/ }),
+  ).toBeUndefined();
+  expect((await row.find({ type: "Button", key: "note:q1" }))?.text).toContain(
+    "Change the note",
+  );
+  // ✎ again puts the note back in the prompt, to change.
+  await row.press({ key: "note:q1" });
+  expect(seen.box).toBe("q1: fast lookups");
+  seen.box = "";
+  // The band's Send answers sends the picks with the note.
+  await sendFromBand($, seen);
+  expect(seen.prompts.at(-1)).toBe("[[db]] q1: SQLite (fast lookups)");
   expect(await row.find({ type: "Text", text: /you replied/ })).toBeDefined();
   await $.tool.call({
     tool: "mcp__threads__settle",
@@ -2039,6 +1712,7 @@ test("a question the user replied to leaves Waiting on you, and a revision bring
     id: "db",
     title: "Cache store",
   } as never);
+  await filterTo($, "db");
   const asked = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
@@ -2062,17 +1736,17 @@ test("a question the user replied to leaves Waiting on you, and a revision bring
       },
     } as never);
   const first = await toolRow(asked, "t1");
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const listRow = async () =>
     (await pane.find({ type: "Button", key: "t:db" }))?.text ?? "";
-  expect(await listRow()).toContain("?1");
+  expect(await listRow()).toMatch(/^1 /);
   // Asked about at the prompt, it waits on Claude, and the context says how to clear it.
   const entered = await prompt($, "q1: what is the difference?", "u1");
   const context = (
     (entered as { context?: readonly string[] }).context ?? []
   ).join("\n");
   expect(context).toContain("revise: q1");
-  expect(await listRow()).not.toContain("?1");
+  expect(await listRow()).toMatch(/^ {3}/);
   expect(await first.find({ type: "Text", text: /you replied/ })).toBeDefined();
   // Revised, it keeps its id, waits on the user again, and the first row points to the new one.
   const revised = await $.tool.call({
@@ -2081,9 +1755,10 @@ test("a question the user replied to leaves Waiting on you, and a revision bring
     question: "Which store: JSON (no dependencies) or SQLite (fast lookups)?",
     options: [{ label: "JSON" }, { label: "SQLite" }],
     revise: "q1",
+    changed: "Says what each store is good for.",
   } as never);
   expect(JSON.stringify(revised)).toContain("Revised q1");
-  expect(await listRow()).toContain("?1");
+  expect(await listRow()).toMatch(/^1 /);
   expect(
     await first.find({ type: "Text", text: /was revised below/ }),
   ).toBeDefined();
@@ -2092,6 +1767,12 @@ test("a question the user replied to leaves Waiting on you, and a revision bring
     await second.find({ type: "Markdown", text: /fast lookups/ }),
   ).toBeDefined();
   expect(await second.find({ type: "Button", key: "opt:q1:0" })).toBeDefined();
+  expect(
+    await second.find({
+      type: "Text",
+      text: "Changed in v2: Says what each store is good for.",
+    }),
+  ).toBeDefined();
   // A settled question cannot be revised.
   await $.tool.call({
     tool: "mcp__threads__settle",
@@ -2109,22 +1790,15 @@ test("a question the user replied to leaves Waiting on you, and a revision bring
 });
 
 test("the note button adds its line below what the prompt box holds, never over it", async ($, on) => {
-  world(on);
-  let box = "draft about something else";
-  on("prompt.fill", async ($, e) => {
-    box = e.mode === "append" ? box + e.text : e.text;
-    return { isFilled: true } as never;
-  });
-  on(
-    "prompt.read",
-    async () => ({ value: { text: box, cursor: box.length } }) as never,
-  );
+  const { seen } = world(on);
+  seen.box = "draft about something else";
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "db",
     title: "Cache store",
   } as never);
+  await filterTo($, "db");
   const output = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
@@ -2146,51 +1820,163 @@ test("the note button adds its line below what the prompt box holds, never over 
     },
   } as never);
   await row.press({ key: "note:q1" });
-  expect(box).toBe("draft about something else\nq1: ");
+  expect(seen.box).toBe("draft about something else\nq1: ");
   await row.unmount();
 });
 
-test("opening a thread marks each of its messages read, in every thread that holds it", async ($, on) => {
+test("a note's line sent with other words goes to Claude, and a line no longer in the box leaves the card as it was", async ($, on) => {
+  const { seen } = world(on);
+  seen.box = "";
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await filterTo($, "db");
+  const output = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  const row = await askRow($, output);
+  await row.press({ key: "opt:q1:1" });
+  await row.press({ key: "note:q1" });
+  // With words besides the note, the message goes as typed, the picks joined to the note.
+  await prompt($, "q1: fast\nAnd how big is the cache?", "u1");
+  expect(seen.prompts.at(-1)).toBe(
+    "q1: SQLite (fast)\nAnd how big is the cache?",
+  );
+  const second = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which size?",
+    options: [{ label: "Small" }, { label: "Large" }],
+  } as never);
+  const row2 = await askRow($, second, "t2");
+  await row2.press({ key: "opt:q2:0" });
+  await row2.press({ key: "note:q2" });
+  // The person deletes the line and sends something else: the band keeps Send answers, the card no hint.
+  seen.box = "";
+  await prompt($, "Something else", "u2");
+  expect(
+    await row2.find({ type: "Text", text: /Enter there keeps it/ }),
+  ).toBeUndefined();
+  expect(await bandSend($)).toBeDefined();
+  // A line for q2 typed now, with no ✎ press, goes to Claude as an answer.
+  await prompt($, "q2: small is fine", "u3");
+  expect(seen.prompts.at(-1)).toBe("q2: Small (small is fine)");
+  await Promise.all([row, row2].map((r) => r.unmount()));
+});
+
+test("unfiltered, a waiting question is one line that filters to its subthread, where it draws its card", async ($, on) => {
   world(on);
-  on("ui.render", async ($, e) => {
-    const { Text } = $.ui.resolve(e);
-    return <Text>engine</Text>;
-  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  const asked = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?\nThe second line stays on the card.",
+    context: "Both fit.",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  const row = await askRow($, asked, "t7");
+  const line = await row.find({ type: "Button", key: "brief:q1" });
+  expect(line?.text).toBe("? q1 in [[db]] Which store?");
+  expect(await row.find({ type: "Button", key: "opt:q1:0" })).toBeUndefined();
+  expect(
+    await row.find({ type: "Markdown", text: "Both fit." }),
+  ).toBeUndefined();
+  const band = await $.ui.mount(BAND as never);
+  await row.press({ key: "brief:q1" });
+  expect(await showing(band)).toBe("q1 in [[db]]");
+  // Filtered, the row draws the card, which has no Send button of its own.
+  expect(await row.find({ type: "Button", key: "opt:q1:0" })).toBeDefined();
+  await row.press({ key: "opt:q1:0" });
+  expect(await row.find({ type: "Button", key: "send:q1" })).toBeUndefined();
+  expect(await bandSend($)).toBe("Send 1 answer");
+  await Promise.all([row, band].map((m) => m.unmount()));
+});
+
+test("an answer on its way holds off a revision, and a draft on an old version says so", async ($, on) => {
+  const { seen } = world(on);
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
     title: "Plan",
   } as never);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "other",
-    title: "Other",
+  await filterTo($, "plan");
+  const ask = (question: string, revise?: string) =>
+    $.tool.call({
+      tool: "mcp__threads__ask",
+      thread: "plan",
+      question,
+      options: [{ label: "Yes" }, { label: "No" }],
+      ...(revise === undefined ? {} : { revise, changed: "Asks it again." }),
+    } as never);
+  const asked = await ask("Ship it?");
+  const card = await askRow($, asked);
+  await card.press({ key: "opt:q1:0" });
+  await sendFromBand($, seen);
+  expect(seen.prompts.at(-1)).toBe("[[plan]] q1: Yes");
+  // An answer typed over the turn has not reached Claude until its row joins: a revision is refused.
+  await $.prompt.submit({
+    text: "q1: Yes, today",
+    origin: { kind: "composer" },
+    turnId: "turn-1",
   } as never);
-  await prompt($, "go", "p1");
-  await reply($, "[[plan]] [[other]]\nShared.", "r1");
-  await prompt($, "more", "p2");
-  await reply($, "[[other]]\nOnly other.", "r2");
-  const pane = await $.ui.mount(PANE);
-  const listRow = async (id: string) =>
-    (await pane.find({ type: "Button", key: `t:${id}` }))?.text ?? "";
-  expect(await listRow("other")).toContain("●");
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  // The shared reply is read in other too, so its row has no mark for other; other's own reply is unread.
-  const row = await $.ui.mount({
-    plugin: "threads",
-    component: "AssistantMessage",
-    requestId: "r1",
-    surface: "terminal",
-    props: { text: "Shared.", isFirstOfReply: true },
+  expect(JSON.stringify(await ask("Ship it today?", "q1"))).toContain(
+    "on its way",
+  );
+  await $.session.append({
+    message: {
+      type: "attachment",
+      name: "queued_command",
+      content: [
+        {
+          type: "text",
+          text: "<system-reminder>\nThe user sent a new message while you were working:\n[[plan]] q1: Yes, today\n</system-reminder>",
+        },
+      ],
+    },
+    door: "attachment",
+    origin: { kind: "composer" },
+    uuid: "u2",
   } as never);
-  expect(await row.find({ type: "Button", key: "read:other" })).toBeUndefined();
-  expect(await listRow("other")).toContain("●");
-  await pane.press({ key: "t:other" });
-  await pane.press({ key: "t:other" });
-  expect(await listRow("other")).not.toContain("●");
-  await Promise.all([row, pane].map((m) => m.unmount()));
+  const revised = await ask("Ship it today?", "q1");
+  expect(JSON.stringify(revised)).toContain("Revised q1 in [[plan]] (v2)");
+
+  const row2 = await askRow($, revised, "t2");
+  expect(
+    await row2.find({ type: "Markdown", text: /\*\*q1\*\* \(v2\)/ }),
+  ).toBeDefined();
+  // Drafted on v2, then revised to v3: the card and the band say the draft is for v2, and it is sent as
+  // such.
+  await row2.press({ key: "opt:q1:1" });
+  const third = await ask("Ship it this week?", "q1");
+  const row3 = await askRow($, third, "t3");
+  expect(
+    await row3.find({
+      type: "Text",
+      text: /Drafted for v2: check it against this version/,
+    }),
+  ).toBeDefined();
+  const band = await $.ui.mount(BAND as never);
+  expect(
+    (await band.findAll({ type: "Text", text: "✓ " })).map(
+      (x) => x.props.color,
+    ),
+  ).toEqual(["warning"]);
+  await band.unmount();
+  await sendFromBand($, seen);
+  expect(seen.prompts.at(-1)).toBe("[[plan]] q1 (v2): No");
+  await Promise.all([card, row2, row3].map((m) => m.unmount()));
 });
 
 test("the recommended option is marked on the question's card", async ($, on) => {
@@ -2201,95 +1987,24 @@ test("the recommended option is marked on the question's card", async ($, on) =>
     id: "db",
     title: "Cache store",
   } as never);
-  await $.tool.call({
+  await filterTo($, "db");
+  const asked = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "db",
     question: "Which store?",
     options: [{ label: "JSON" }, { label: "SQLite", recommended: true }],
   } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:db" });
+  const row = await askRow($, asked);
+  expect((await row.find({ type: "Button", key: "opt:q1:1" }))?.text).toContain(
+    "SQLite (recommended)",
+  );
   expect(
-    (await pane.find({ type: "Button", key: "opt:q1:1" }))?.text,
-  ).toContain("SQLite (recommended)");
-  expect(
-    (await pane.find({ type: "Button", key: "opt:q1:0" }))?.text,
+    (await row.find({ type: "Button", key: "opt:q1:0" }))?.text,
   ).not.toContain("recommended");
-  await pane.unmount();
+  await row.unmount();
 });
 
-test("a thread opens at its first unread message, under a divider, and at its latest once all is read", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  for (let i = 1; i <= 6; i++) {
-    await prompt($, `go ${i}`, `p${i}`);
-    await reply($, `[[plan]]\nRead ${i}.`, `r${i}`);
-  }
-  const pane = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, scroll: { offset: 0, bodyRows: 20 } },
-  } as never);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  for (let i = 7; i <= 14; i++) {
-    await prompt($, `go ${i}`, `p${i}`);
-    await reply($, `[[plan]]\nNew ${i}.`, `r${i}`);
-  }
-  await pane.press({ key: "t:plan" });
-  const order = (await pane.findAll({})).flatMap((x) =>
-    x.key === "unread"
-      ? ["divider"]
-      : x.type === "Markdown" && /^(Read|New) \d+\.$/.test(x.text)
-        ? [x.text]
-        : [],
-  );
-  // The divider sits above the first unread message, and the history reaches back past it.
-  expect(
-    order.slice(order.indexOf("divider") - 1, order.indexOf("divider") + 2),
-  ).toEqual(["Read 6.", "divider", "New 7."]);
-  // Docked, the view is lifted so the divider shows, not held at the latest message.
-  expect(
-    await pane.find({ type: "Text", text: /▾ \d+ more rows/ }),
-  ).toBeDefined();
-  // Messages that come while it is open, however many, and one filed in its place above, leave the
-  // divider above the same message.
-  for (let i = 15; i <= 30; i++) {
-    await prompt($, `go ${i}`, `p${i}`);
-    await reply($, `[[plan]]\nNew ${i}.`, `r${i}`);
-  }
-  await prompt($, "[[plan]] file go 1 here", "p31");
-  await $.tool.call({
-    tool: "mcp__threads__file",
-    threads: ["plan"],
-    quote: "go 1",
-    prompts: true,
-  } as never);
-  const after = (await pane.findAll({})).flatMap((x) =>
-    x.key === "unread"
-      ? ["divider"]
-      : x.type === "Markdown" && /^(Read|New) \d+\.$/.test(x.text)
-        ? [x.text]
-        : [],
-  );
-  expect(
-    after.slice(after.indexOf("divider") - 1, after.indexOf("divider") + 2),
-  ).toEqual(["Read 6.", "divider", "New 7."]);
-  // Opened again with all of it read, it shows its latest, with no divider.
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  expect(await pane.find({ key: "unread" })).toBeUndefined();
-  expect(
-    await pane.find({ type: "Text", text: /▾ \d+ more rows/ }),
-  ).toBeUndefined();
-  await pane.unmount();
-});
-
-test("above an open thread or subthread, the list draws its id inverted, and pressing it closes the view", async ($, on) => {
+test("the list draws the id of what the main view is filtered to inverted, and pressing it shows the whole conversation", async ($, on) => {
   world(on);
   await start($);
   for (const id of ["db", "ui"])
@@ -2299,10 +2014,11 @@ test("above an open thread or subthread, the list draws its id inverted, and pre
     thread: "db",
     question: "Which store?",
   } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
+  // The list's inverted ids; the filter line's, padded with a space each side, are left out.
   const inverted = async () =>
     (await pane.findAll({ type: "Text" }))
-      .filter((x) => x.props.inverse === true)
+      .filter((x) => x.props.inverse === true && !x.text?.startsWith(" "))
       .map((x) => x.text?.trimEnd());
   expect(await inverted()).toEqual([]);
   await pane.press({ key: "t:ui" });
@@ -2313,13 +2029,8 @@ test("above an open thread or subthread, the list draws its id inverted, and pre
   expect(await inverted()).toEqual(["q1"]);
   await pane.press({ key: "x:db" });
   expect(await inverted()).toEqual(["db"]);
-  // The open row's press closes the view; the head has no way back to the list, which it sits under.
-  expect(await pane.find({ key: "home" })).toBeUndefined();
   await pane.press({ key: "t:db" });
   expect(await inverted()).toEqual([]);
-  expect(
-    await pane.find({ type: "Text", text: /^\[\[db\]\] · open/ }),
-  ).toBeUndefined();
   await pane.press({ key: "t:ui" });
   await pane.press({ key: "t:ui" });
   expect(await inverted()).toEqual([]);
@@ -2327,75 +2038,74 @@ test("above an open thread or subthread, the list draws its id inverted, and pre
 });
 
 test("a closed thread stays above the fold until read, and a read one shows only while the fold is open", async ($, on) => {
-  world(on);
+  const { clock } = world(on);
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
     title: "Plan",
   } as never);
-  const pane = await $.ui.mount(PANE);
-  const viewing = async () =>
-    (await pane.find({ type: "Text", text: /^\[\[plan\]\] · / })) !== undefined;
+  const pane = await $.ui.mount(LIST);
+  const band = await $.ui.mount(BAND as never);
+  const viewing = async () => (await showing(band)) === "[[plan]]";
   await pane.press({ key: "t:plan" });
   expect(await viewing()).toBe(true);
-  // Closed while the user reads it, with the fold folded, it holds news: its row stays above the
-  // fold and its view stays.
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    close: "Done.",
-  } as never);
+  // Closed while the main view is filtered to it, with the fold folded, it holds news: its row stays
+  // above the fold and the filter stays.
+  const closing = { tool: "mcp__threads__thread", id: "plan", close: "Done." };
+  await $.tool.call(closing as never);
   expect(await viewing()).toBe(true);
   expect(await pane.find({ key: "t:plan" })).toBeDefined();
-  // Left, it is read, and moves into the folded fold.
+  // Its close's row on screen reads it; shown whole again, it moves into the folded fold.
+  const row = await $.ui.mount({
+    plugin: "threads",
+    component: "ToolUse",
+    requestId: "t1",
+    surface: "terminal",
+    props: {
+      tool_use_id: "t1",
+      tool: "mcp__threads__thread",
+      input: closing,
+      output: "Closed [[plan]].",
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+      onScreen: { first: 0, last: 0, of: 1 },
+    },
+  } as never);
+  expect(
+    await row.find({ type: "Text", text: /closed: Done\./ }),
+  ).toBeDefined();
+  await clock.advance(1000);
   await pane.press({ key: "t:plan" });
   expect(await viewing()).toBe(false);
   expect(await pane.find({ key: "t:plan" })).toBeUndefined();
-  // Opened again, here by Back, it opens the fold so its row shows.
-  await pane.press({ key: "hist:back" });
-  expect(await viewing()).toBe(true);
-  expect(await pane.find({ key: "t:plan" })).toBeDefined();
-  // Folding the fold hides it again.
-  await pane.press({ key: "closed" });
-  expect(await viewing()).toBe(false);
-  // Closed while the view shows it, even with nothing unread, it stays until the user leaves it.
-  await pane.press({ key: "closed" });
-  await pane.press({ key: "t:plan" });
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    reopen: true,
+  // Filtered to it again, here by a reference in a reply, it opens the fold so its row shows.
+  const said = await $.ui.mount({
+    plugin: "threads",
+    component: "AssistantMessage",
+    requestId: "r1",
+    surface: "terminal",
+    props: { text: "As [[plan]] says.", isFirstOfReply: true },
   } as never);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    close: "Done at last.",
+  await said.press({
+    key: "tags",
+    link: { href: "https://threads.invalid/ref/plan" },
   } as never);
   expect(await viewing()).toBe(true);
   expect(await pane.find({ key: "t:plan" })).toBeDefined();
-  await pane.press({ key: "t:plan" });
+  // Folding the fold shows the whole conversation again.
+  await pane.press({ key: "closed" });
   expect(await viewing()).toBe(false);
-  // Closed while the fold is open, it stays.
-  await pane.press({ key: "t:plan" });
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    reopen: true,
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    close: "Done again.",
-  } as never);
-  expect(await viewing()).toBe(true);
-  await pane.unmount();
+  await Promise.all([pane, band, row, said].map((m) => m.unmount()));
 });
 
-test("a question's subthread lists under its thread, opens to what it holds, and its field answers in the user's words", async ($, on) => {
-  const { seen } = world(on);
+test("a question's subthread lists under its thread, and filters the main view to what it holds", async ($, on) => {
+  world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine</Text>;
+  });
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
@@ -2409,10 +2119,11 @@ test("a question's subthread lists under its thread, opens to what it holds, and
     options: [{ label: "JSON" }, { label: "SQLite", recommended: true }],
   } as never);
   await prompt($, "go", "p1");
-  await reply($, "[[db]]\nThe plan.\n\n[[db]] [[q1]]\nq1: which store?", "r1");
+  const first = "[[db]]\nThe plan.\n\n[[db]] [[q1]]\nq1: which store?";
+  await reply($, first, "r1");
   await prompt($, "[[q1]] tell me more", "p2");
   await reply($, "[[q1]]\nSQLite is one file.", "r2");
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   // Collapsed, the list shows the thread alone; expanded, a row per open question under it.
   expect(await pane.find({ key: "s:q1" })).toBeUndefined();
   expect((await pane.find({ key: "x:db" }))?.text).toContain("▸");
@@ -2423,110 +2134,74 @@ test("a question's subthread lists under its thread, opens to what it holds, and
   expect(sub).toContain("●");
   expect(sub).toContain("?");
   await pane.press({ key: "s:q1" });
-  const says = async (text: string) =>
-    (await pane.find({ type: "Markdown", text })) !== undefined;
-  expect(await says("SQLite is one file.")).toBe(true);
-  expect(await says("[[q1]] tell me more")).toBe(true);
-  expect(await says("The plan.")).toBe(false);
-  expect((await pane.find({ key: "back" }))?.text).toContain("[[db]]");
-  expect(await pane.find({ key: "home" })).toBeUndefined();
-  // The field sends its words as an answer to the question, beside the card and its picks.
-  await pane.press({ key: "opt:q1:0" });
-  await pane.input({ key: "msg:q1:0", text: "what about backups?" });
-  expect(seen.prompts.at(-1)).toBe("q1: what about backups?");
-  // Replied to, the question stays in its subthread, said to wait on Claude, as it leaves Waiting on you.
-  await $.session.append({
-    message: {
-      type: "user",
-      role: "user",
-      content: [{ type: "text", text: "q1: what about backups?" }],
-    },
-    door: "prompt",
-    origin: { kind: "composer" },
-    uuid: "p3",
-  } as never);
-  expect(await pane.find({ key: "opt:q1:0" })).toBeDefined();
+  const drawn = async (component: string, requestId: string, props: object) => {
+    const row = await $.ui.mount({
+      plugin: "threads",
+      component,
+      requestId,
+      surface: "terminal",
+      props,
+    } as never);
+    const text = JSON.stringify(await row.drawn());
+    await row.unmount();
+    return text;
+  };
+  // The first reply draws its q1 section alone; the second, and the message tagged [[q1]], whole.
+  const r1 = await drawn("AssistantMessage", "r1", {
+    text: first,
+    isFirstOfReply: true,
+  });
+  expect(r1).toContain("which store?");
+  expect(r1).not.toContain("The plan.");
   expect(
-    await pane.find({ type: "Text", text: /waiting on Claude/ }),
-  ).toBeDefined();
-  // Back goes to the thread, and its open row in the list closes it, the subthreads folded as left.
-  await pane.press({ key: "back" });
-  expect(await says("The plan.")).toBe(true);
-  // In the thread, the replied question has left Waiting on you; the list still leads to it.
-  expect(await pane.find({ key: "sub:q1" })).toBeUndefined();
-  await pane.press({ key: "t:db" });
-  expect(await pane.find({ key: "s:q1" })).toBeDefined();
-  // From a subthread, its open row closes it too.
+    await drawn("AssistantMessage", "r2", {
+      text: "[[q1]]\nSQLite is one file.",
+      isFirstOfReply: true,
+    }),
+  ).toContain("SQLite is one file.");
+  const user = (requestId: string, text: string) =>
+    drawn("UserMessage", requestId, {
+      text,
+      origin: { kind: "composer" },
+      isExpanded: true,
+    });
+  expect(await user("p2", "[[q1]] tell me more")).toContain("engine");
+  expect(await user("p1", "go")).not.toContain("engine");
+  // The open row closes it, the subthreads folded as left.
   await pane.press({ key: "s:q1" });
-  await pane.press({ key: "s:q1" });
   expect(await pane.find({ key: "s:q1" })).toBeDefined();
+  expect(await user("p1", "go")).toContain("engine");
   await pane.press({ key: "x:db" });
   expect(await pane.find({ key: "s:q1" })).toBeUndefined();
   await pane.unmount();
 });
 
-test("the band lines its rows up in columns: questions waiting, unread dot, id, then text", async ($, on) => {
-  world(on);
-  await start($);
-  for (const [id, title] of [
-    ["plan", "Plan"],
-    ["database-cache", "Cache store"],
-  ])
-    await $.tool.call({ tool: "mcp__threads__thread", id, title } as never);
-  for (const question of ["Approve?", "Ship it?"])
-    await $.tool.call({
-      tool: "mcp__threads__ask",
-      thread: "plan",
-      question,
-    } as never);
-  await prompt($, "go", "p1");
-  await reply($, "[[database-cache]]\nNews.", "r1");
-  const band = await $.ui.mount({
-    plugin: "threads",
-    component: "AbovePrompt",
-    requestId: "band",
-    surface: "terminal",
-    props: {
-      hasSurvey: false,
-      isCollapsed: false,
-      isWorking: false,
-      maxRows: 5,
-      bodyColumns: 80,
-      scroll: { offset: 0, bodyRows: 5 },
-      view: {},
-    },
-  } as never);
-  const plan = (await band.find({ key: "band:row:plan" }))!.text;
-  const db = (await band.find({ key: "band:row:database-cache" }))!.text;
-  expect(plan.indexOf("?2")).toBe(2);
-  expect(plan.indexOf("plan")).toBe(db.indexOf("database-cache"));
-  expect(plan.indexOf("Approve?")).toBe(db.indexOf("Cache store"));
-  expect(db.indexOf("●")).toBe(plan.indexOf("plan") - 2);
-  await band.unmount();
-});
-
-test("the user's own acts are no news: an answer sent from the pane, settled after they left, leaves no dot; Claude's reply does", async ($, on) => {
-  world(on);
+test("the user's own acts are no news: an answer sent from a card, settled after, leaves no dot; Claude's reply does", async ($, on) => {
+  const { seen, clock } = world(on);
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
     title: "Plan",
   } as never);
-  await $.tool.call({
+  const asked = await $.tool.call({
     tool: "mcp__threads__ask",
     thread: "plan",
     question: "Approve?",
     options: [{ label: "Approve" }, { label: "Revise" }],
   } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const dot = async () =>
     ((await pane.find({ key: "t:plan" }))?.text ?? "").includes("●");
+  // The question is news until its card has been on screen in the filtered main view.
+  expect(await dot()).toBe(true);
   await pane.press({ key: "t:plan" });
-  await pane.press({ key: "opt:q1:0" });
-  await pane.press({ key: "send" });
-  await pane.press({ key: "t:plan" });
+  const card = await askRow($, asked, "t1", { first: 0, last: 9, of: 10 });
+  await clock.advance(1000);
   expect(await dot()).toBe(false);
+  await card.press({ key: "opt:q1:0" });
+  await sendFromBand($, seen);
+  await pane.press({ key: "t:plan" });
   await $.session.append({
     message: {
       type: "user",
@@ -2547,7 +2222,7 @@ test("the user's own acts are no news: an answer sent from the pane, settled aft
   // Claude's reply after it is its own new text, and news.
   await reply($, "[[plan]]\nApproved; going ahead.", "r1");
   expect(await dot()).toBe(true);
-  await pane.unmount();
+  await Promise.all([pane, card].map((m) => m.unmount()));
 });
 
 test("a tag in the main view carries its thread's unread mark: the dot marks it read, the name opens it", async ($, on) => {
@@ -2580,89 +2255,6 @@ test("a tag in the main view carries its thread's unread mark: the dot marks it 
   await row.unmount();
 });
 
-test("the pane's field is its first focusable, inline and docked, whatever is filed above it", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  // The engine keeps a pane's focus by its place among the focusable elements, so the field's place
-  // must not move as messages and cards are filed above it.
-  for (const placement of ["dock", "inline"] as const) {
-    const pane = await $.ui.mount({
-      ...PANE,
-      props: { ...PANE.props, placement },
-    } as never);
-    await pane.press({ key: "t:plan" });
-    const first = async () => focusables(await pane.drawn())[0];
-    expect(await first()).toMatch(/^msg:plan:/);
-    await reply($, `[[plan]]\nA reply ${placement}.`, `r-${placement}`);
-    await $.tool.call({
-      tool: "mcp__threads__ask",
-      thread: "plan",
-      question: `Which ${placement}?`,
-      options: ["A", "B"],
-    } as never);
-    expect(await first()).toMatch(/^msg:plan:/);
-    // A question's subthread too.
-    await pane.press({ key: placement === "dock" ? "t:plan" : "home" });
-    const q = placement === "dock" ? "q1" : "q2";
-    await pane.press({ key: `x:plan` });
-    await pane.press({ key: `s:${q}` });
-    expect(await first()).toMatch(new RegExp(`^msg:${q}:`));
-    await pane.press({ key: placement === "dock" ? `s:${q}` : "home" });
-    await pane.press({ key: `x:plan` });
-    await pane.unmount();
-  }
-});
-
-test("a thread draws its whole history, its first message too", async ($, on) => {
-  world(on);
-  await start($);
-  for (let i = 1; i <= 20; i++) {
-    await prompt($, `[[plan]] go ${i}`, `p${i}`);
-    await reply($, `[[plan]]\nDone ${i}.`, `r${i}`);
-  }
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "t:plan" });
-  expect(await pane.find({ type: "Markdown", text: /Done 1\./ })).toBeDefined();
-  await pane.unmount();
-});
-
-test("a summary edit shows in the thread's history with the summary as it then read", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-    summary: "First.",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    summary: "Second, **bold**.",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    summary: "Third.",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  expect(
-    await pane.findAll({ type: "Text", text: /· Summary updated$/ }),
-  ).toHaveLength(2);
-  expect(
-    await pane.find({ type: "Markdown", text: "Second, **bold**." }),
-  ).toBeDefined();
-  await pane.unmount();
-});
-
 test("a thread's id in the list is bold only while it is unread", async ($, on) => {
   world(on);
   await start($);
@@ -2671,7 +2263,7 @@ test("a thread's id in the list is bold only while it is unread", async ($, on) 
     id: "plan",
     title: "Plan",
   } as never);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   const id = async () =>
     (await pane.findAll({ type: "Text" })).find(
       (x) => x.text?.trimEnd() === "plan",
@@ -2682,93 +2274,7 @@ test("a thread's id in the list is bold only while it is unread", async ($, on) 
   await pane.unmount();
 });
 
-test("a thread's status shows at its top, under the title", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-    summary: "Builds the parser.",
-    status: "Waiting on q1.",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  expect(
-    await pane.find({ type: "Text", text: /^Status: Waiting on q1\.$/ }),
-  ).toBeDefined();
-  expect(
-    await pane.find({ type: "Markdown", text: "Builds the parser." }),
-  ).toBeDefined();
-  await pane.unmount();
-});
-
-test("a card's row estimate counts its kept note only while the card draws it, with the card's label", () => {
-  const free = {
-    id: "q1",
-    thread: "plan",
-    text: "Which lexer?",
-    status: "open" as const,
-    askedAt: 0,
-  };
-  const choice = { ...free, id: "q2", options: [{ label: "Approve" }] };
-  const note = "x".repeat(39);
-  const bare = cardRows(free, undefined, undefined, 50);
-  // "Answer: " and 39 characters wrap past 46 columns; "Note: " and 39 fit in one.
-  expect(cardRows(free, { picks: [], note }, undefined, 50)).toBe(bare + 3);
-  expect(cardRows(free, { picks: [], note }, "q1", 50)).toBe(bare);
-  const plain = cardRows(choice, undefined, undefined, 50);
-  expect(cardRows(choice, { picks: [], note }, undefined, 50)).toBe(plain + 2);
-  expect(cardRows(choice, { picks: [], note }, "q2", 50)).toBe(plain);
-});
-
-test("an answer typed at the prompt reads back on its settled card as the answer, and retracted as what the user replied", async ($, on) => {
-  world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "db",
-    title: "Cache store",
-  } as never);
-  for (const question of ["Which stores?", "Which to drop?"])
-    await $.tool.call({
-      tool: "mcp__threads__ask",
-      thread: "db",
-      question,
-      kind: "checklist",
-      options: ["JSON", "SQLite"],
-    } as never);
-  await prompt($, "q1: sqlite only", "u1");
-  await prompt($, "q2: not sure yet", "u2");
-  await $.tool.call({
-    tool: "mcp__threads__settle",
-    question: "q1",
-    answer: "SQLite",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__settle",
-    question: "q2",
-    retract: "Tabled until the data is in",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:db" });
-  expect(await pane.find({ type: "Text", text: "[x] SQLite" })).toBeDefined();
-  expect(
-    await pane.find({ type: "Markdown", text: "**Answer:** SQLite" }),
-  ).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: "None checked." }),
-  ).toBeUndefined();
-  expect(
-    await pane.find({
-      type: "Markdown",
-      text: "**You replied:** q2: not sure yet",
-    }),
-  ).toBeDefined();
-  await pane.unmount();
-});
-
-test("a book whose events are words, left in the store, comes back typed and draws in the same words", async ($, on) => {
+test("a book whose events are words, left in the store, comes back typed, its news unread", async ($, on) => {
   const { store } = world(on);
   const thread = (id: string, entries: object[]) => ({
     id,
@@ -2811,26 +2317,11 @@ test("a book whose events are words, left in the store, comes back typed and dra
     turn: { n: 1, active: [], touched: [], untagged: [] },
   });
   await start($);
-  const pane = await $.ui.mount(PANE);
+  const pane = await $.ui.mount(LIST);
   // The answer is news, as it was in the store: the thread is unread.
   expect((await pane.find({ type: "Button", key: "t:db" }))?.text).toContain(
     "●",
   );
-  await pane.press({ key: "t:db" });
-  expect(
-    await pane.find({ type: "Text", text: /· Summary updated$/ }),
-  ).toBeDefined();
-  expect(
-    await pane.find({ type: "Markdown", text: "Pick a **store**." }),
-  ).toBeDefined();
-  expect(await pane.find({ type: "Text", text: /· Opened\.$/ })).toBeDefined();
-  expect(
-    await pane.find({ type: "Text", text: /Status: Asking\./ }),
-  ).toBeDefined();
-  // The settled question's event draws as its card.
-  expect(
-    await pane.find({ type: "Markdown", text: "**Answer:** SQLite" }),
-  ).toBeDefined();
   await pane.unmount();
   // Kept again, the book holds its events typed.
   await $.classic.Stop({ stop_hook_active: true } as never);
@@ -2845,7 +2336,7 @@ test("a book whose events are words, left in the store, comes back typed and dra
   ).toBe(false);
 });
 
-test("a book with a copy of a message in each thread, left in the store, comes back with it kept once and drawn the same", async ($, on) => {
+test("a book with a copy of a message in each thread, left in the store, comes back with it kept once", async ($, on) => {
   const { store } = world(on);
   const thread = (id: string, entries: object[]) => ({
     id,
@@ -2875,15 +2366,6 @@ test("a book with a copy of a message in each thread, left in the store, comes b
     turn: { n: 1, active: [], touched: [], untagged: [] },
   });
   await start($);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  // The message filed from main shows as from there, and the shared one links to its other thread.
-  expect(await pane.find({ type: "Text", text: "in [[main]]" })).toBeDefined();
-  const links = (await pane.findAll({ type: "Button" })).filter((x) =>
-    x.key?.startsWith("also:"),
-  );
-  expect(links.map((x) => x.text)).toEqual(["[[main]]", "[[other]]"]);
-  await pane.unmount();
   await $.classic.Stop({ stop_hook_active: true } as never);
   const kept = store.get(`book:${ID}`) as {
     messages: { text: string; threads: string[] }[];
@@ -2892,144 +2374,6 @@ test("a book with a copy of a message in each thread, left in the store, comes b
     ["Plan it", ["main", "plan"]],
     ["Shared.", ["plan", "other"]],
   ]);
-});
-
-test("a pane answer still on its way holds no stop, and the same short words answering another question do not hide it", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "ui",
-    title: "UI",
-  } as never);
-  for (const question of ["Ship it?", "Tag it?"])
-    await $.tool.call({
-      tool: "mcp__threads__ask",
-      thread: "ui",
-      question,
-    } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:ui" });
-  const answer = async (id: string) => {
-    await pane.press({ key: `note:${id}` });
-    await pane.input({ key: `msg:note:${id}:1`, text: "yes" });
-    await pane.press({ key: "send" });
-  };
-  // q2's answer reaches the session as its row; q1's, the same words, is still queued.
-  await answer("q2");
-  expect(seen.prompts.at(-1)).toBe("[[ui]] q2: yes");
-  await $.session.append({
-    message: {
-      type: "user",
-      role: "user",
-      content: [{ type: "text", text: "[[ui]] q2: yes" }],
-    },
-    door: "prompt",
-    origin: { kind: "plugin", name: "threads", asUser: true },
-    uuid: "p1",
-  } as never);
-  await answer("q1");
-  expect(seen.prompts.at(-1)).toBe("[[ui]] q1: yes");
-  await pane.unmount();
-  const block = (await $.classic.Stop({ stop_hook_active: false } as never))
-    .block;
-  expect(block).toContain("- q2 in [[ui]]: “yes”");
-  expect(block).not.toContain("- q1 in [[ui]]");
-});
-
-test("a message the pane sends that a hook drops comes back to its field, and the reason shows", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  seen.isDropping = true;
-  await pane.input({ key: "msg:plan:0", text: "go ahead" });
-  expect(
-    await pane.find({ type: "Text", text: /not seen by Claude yet/ }),
-  ).toBeUndefined();
-  expect(
-    (await pane.find({ type: "Input", key: "msg:plan:2" }))?.props.value,
-  ).toBe("go ahead");
-  expect(seen.toasts.at(-1)).toContain("not sent (Not now.)");
-  // Sent again, it goes, and the field after it is empty.
-  seen.isDropping = false;
-  await pane.input({ key: "msg:plan:2", text: "go ahead" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] go ahead");
-  expect(
-    (await pane.find({ type: "Input", key: "msg:plan:3" }))?.props.value,
-  ).toBeUndefined();
-  await pane.unmount();
-});
-
-test("a pane message queued behind a turn that an interrupt discards comes back, and the next send lifts the Stop", async ($, on) => {
-  const { seen, clock } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  seen.isRunning = true;
-  const sending = pane.input({ key: "msg:plan:0", text: "go ahead" });
-  await clock.settle();
-  expect(seen.queued).toHaveLength(1);
-  // The person interrupts: the queued prompt is discarded, and a Stop stands.
-  seen.isRunning = false;
-  seen.isStopped = true;
-  for (const discard of seen.queued.splice(0)) discard();
-  await sending;
-  expect(
-    (await pane.find({ type: "Input", key: "msg:plan:2" }))?.props.value,
-  ).toBe("go ahead");
-  expect(seen.toasts.at(-1)).toContain("removed from the queue");
-  // Enter in the pane is the person's input: it lifts the Stop, and the message goes.
-  seen.inGesture = true;
-  await pane.input({ key: "msg:plan:2", text: "go ahead" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] go ahead");
-  expect(seen.isStopped).toBe(false);
-  await pane.unmount();
-});
-
-test("answers sent while a Stop stands go at once; dropped ones are drafted again and not marked sent", async ($, on) => {
-  const { seen } = world(on);
-  await start($);
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "plan",
-    title: "Plan",
-  } as never);
-  await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "plan",
-    question: "Which lexer?",
-    options: [{ label: "Old" }, { label: "New" }],
-  } as never);
-  const pane = await $.ui.mount(PANE);
-  await pane.press({ key: "t:plan" });
-  await pane.press({ key: "opt:q1:1" });
-  seen.isDropping = true;
-  await pane.press({ key: "send" });
-  expect(seen.toasts.at(-1)).toContain("answers were not sent (Not now.)");
-  expect((await pane.find({ type: "Button", key: "send" }))?.text).toContain(
-    "Send 1 answer",
-  );
-  // Not marked sent: the turn's end does not count it as an answer on its way.
-  const held = await $.classic.Stop({ stop_hook_active: false } as never);
-  expect(held.block ?? "").not.toContain("q1 in [[plan]]");
-  seen.isDropping = false;
-  seen.isStopped = true;
-  seen.inGesture = true;
-  await pane.press({ key: "send" });
-  expect(seen.prompts.at(-1)).toBe("[[plan]] q1: New");
-  expect(seen.isStopped).toBe(false);
-  await pane.unmount();
 });
 
 test("when the store is full, the books of the sessions started longest ago make room for this one's", async ($, on) => {
@@ -3096,7 +2440,7 @@ test(
       },
     } as never);
     expect(await band.find({ type: "Text", text: "engine" })).toBeDefined();
-    expect(await band.find({ key: "band:plan" })).toBeUndefined();
+    expect(await band.find({ key: "t:plan" })).toBeUndefined();
     await band.unmount();
   },
 );
@@ -3166,3 +2510,1115 @@ test("the band's fold toggle sits at the far right of its first row, after a gap
   expect(await ending()).toEqual(expected);
   await band.unmount();
 });
+
+// A row of the main view drawn through the plugin: what it draws, as text, or "" for nothing.
+const drawnRow = async (
+  $: Dollar,
+  component: string,
+  requestId: string,
+  props: object,
+  viewport?: object,
+) => {
+  const row = await $.ui.mount({
+    plugin: "threads",
+    component,
+    requestId,
+    surface: "terminal",
+    props,
+    ...(viewport === undefined ? {} : { viewport }),
+  } as never);
+  const texts = (await row.findAll({})).flatMap((x) =>
+    typeof x.text === "string" && x.text !== "" ? [x.text] : [],
+  );
+  await row.unmount();
+  return texts.join("\n");
+};
+
+test("while a subagent's transcript is in view, the band and the rows draw as the engine's, and a prompt goes on untouched", async ($, on) => {
+  const { clock, seen } = world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine {(e.props as { text?: string }).text ?? ""}</Text>;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  await prompt($, "go", "p1");
+  await reply($, "[[plan]]\nStep one.", "r1");
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  await pane.unmount();
+  const row = (requestId: string, text: string) =>
+    drawnRow($, "AssistantMessage", requestId, { text, isFirstOfReply: true });
+  // Filtered, a row of no thread draws nothing.
+  expect(await row("a1", "The agent's report.")).toBe("");
+  const agentBand = await $.ui.mount({
+    ...LIST,
+    props: { ...LIST.props, view: { agentId: "agent-1" } },
+  } as never);
+  expect((await agentBand.findAll({})).some((x) => x.text === "engine ")).toBe(
+    true,
+  );
+  await clock.advance(100);
+  expect(await row("a1", "The agent's report.")).toBe(
+    "engine The agent's report.",
+  );
+  // Typed while filtered, a prompt would open with the filter's tag.
+  await $.prompt.submit({
+    text: "carry on",
+    origin: { kind: "composer" },
+  } as never);
+  expect(seen.prompts.at(-1)).toBe("carry on");
+  await agentBand.unmount();
+  // Back on the main conversation, the filter holds again.
+  const mainBand = await $.ui.mount(LIST);
+  await clock.advance(100);
+  expect(await row("a1", "The agent's report.")).toBe("");
+  await mainBand.unmount();
+});
+
+test("an ask whose question the rows' state lacks draws its card from the book", async ($, on) => {
+  const { clock } = world(on);
+  on("state.set", async ($, e, next) => {
+    // The question's member is written as holding nothing, as a write that never landed leaves it.
+    if ((e as { key?: string }).key === "questions")
+      return next({
+        ...(e as object),
+        value: { shape: "questions-1", value: null },
+      } as never);
+    return next(e);
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await filterTo($, "db");
+  const output = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  await clock.advance(100);
+  const row = await $.ui.mount({
+    plugin: "threads",
+    component: "ToolUse",
+    requestId: "t1",
+    surface: "terminal",
+    props: {
+      tool_use_id: "t1",
+      tool: "mcp__threads__ask",
+      input: {},
+      output,
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+    },
+  } as never);
+  expect(
+    await row.find({ type: "Text", text: /Waiting on you/ }),
+  ).toBeDefined();
+  await row.unmount();
+});
+
+test("filtered to a thread, the main view draws only what the thread holds, and the rows that belong to no thread draw nothing", async ($, on) => {
+  world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine {(e.props as { text?: string }).text ?? ""}</Text>;
+  });
+  await start($);
+  for (const id of ["plan", "other"])
+    await $.tool.call({ tool: "mcp__threads__thread", id, title: id } as never);
+  await prompt($, "go", "p1");
+  const mixed = "Lead.\n\n[[plan]]\nStep one.\n\n[[other]]\nAside.";
+  await reply($, mixed, "r1");
+  // Claude files the untagged lead under plan: it counts as plan's.
+  await $.tool.call({
+    tool: "mcp__threads__file",
+    threads: ["plan"],
+  } as never);
+  await prompt($, "[[plan]] more", "p2");
+  await reply($, "[[other]]\nOnly other.", "r2");
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  const assistant = (requestId: string, text: string, viewport?: object) =>
+    drawnRow(
+      $,
+      "AssistantMessage",
+      requestId,
+      { text, isFirstOfReply: true },
+      viewport,
+    );
+  const r1 = await assistant("r1", mixed);
+  expect(r1).toContain("Lead.");
+  expect(r1).toContain("Step one.");
+  expect(r1).not.toContain("Aside.");
+  expect(await assistant("r2", "[[other]]\nOnly other.")).toBe("");
+  const user = (requestId: string, text: string) =>
+    drawnRow($, "UserMessage", requestId, {
+      text,
+      origin: { kind: "composer" },
+      isExpanded: true,
+    });
+  expect(await user("p2", "[[plan]] more")).toContain("engine");
+  expect(await user("p1", "go")).toBe("");
+  // Another tool's call, a turn's duration and a background task's notice draw nothing.
+  const call = { isRunning: false, isErrored: false, isInterrupted: false };
+  expect(
+    await drawnRow($, "ToolUse", "t1", { ...call, tool: "Bash", input: {} }),
+  ).toBe("");
+  expect(
+    await drawnRow($, "TurnDuration", "d1", {
+      word: "Baked",
+      durationMs: 3000,
+    }),
+  ).toBe("");
+  expect(
+    await drawnRow($, "UserMessage", "n1", {
+      text: "Task done",
+      origin: { kind: "task-notification" },
+      isExpanded: false,
+    }),
+  ).toBe("");
+  // A threads call that changed plan says how, dim, in its place.
+  expect(
+    await drawnRow($, "ToolUse", "t2", {
+      ...call,
+      tool: "mcp__threads__thread",
+      input: { id: "plan", status: "Testing the parser." },
+      output: "Updated [[plan]].",
+    }),
+  ).toBe("◇ status: Testing the parser.");
+  expect(
+    await drawnRow($, "ToolUse", "t3", {
+      ...call,
+      tool: "mcp__threads__thread",
+      input: { id: "other", status: "Elsewhere." },
+      output: "Updated [[other]].",
+    }),
+  ).toBe("");
+  // The terminal's main screen has printed its rows into scrollback already: there the main view is
+  // never filtered.
+  const main = { columns: 100, rows: 40, isFullscreen: false };
+  expect(await assistant("r2", "[[other]]\nOnly other.", main)).toContain(
+    "Only other.",
+  );
+  // Pressed again, the row shows the whole conversation.
+  await pane.press({ key: "t:plan" });
+  expect(await user("p1", "go")).toContain("engine");
+  expect(
+    await drawnRow($, "ToolUse", "t1", { ...call, tool: "Bash", input: {} }),
+  ).toContain("engine");
+  await pane.unmount();
+});
+
+test("on the terminal's main screen, a press in the list says the main view filters only in the fullscreen layout", async ($, on) => {
+  const { seen } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  const pane = await $.ui.mount({
+    ...LIST,
+    props: { ...LIST.props, placement: "inline" },
+    viewport: { columns: 100, rows: 40, isFullscreen: false },
+  } as never);
+  await pane.press({ key: "t:plan" });
+  expect(seen.toasts.at(-1)).toContain("fullscreen");
+  const band = await $.ui.mount(BAND as never);
+  expect(await showing(band)).toBe("all");
+  await Promise.all([pane, band].map((m) => m.unmount()));
+});
+
+test("the band shows what the main view is filtered to, its status and what it is about, and show all ends it", async ($, on) => {
+  const { seen } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Parser plan",
+    summary: "Rewrites the parser in two steps.",
+    status: "Testing the lexer.",
+  } as never);
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  const band = await $.ui.mount(BAND as never);
+  const head = (await band.find({ key: "band:filter" }))?.text ?? "";
+  expect(head).toMatch(/^ plan  Parser plan/);
+  expect(head).not.toContain("Showing");
+  // A rule in the prompt box's color across the band's top, and a dim one under the filter's section.
+  const rules = await band.findAll({ type: "Text", text: /^─+$/ });
+  expect(rules.map((r) => r.props.color ?? "dim")).toEqual([
+    "promptBorder",
+    "dim",
+  ]);
+  expect(head).toContain("Testing the lexer.");
+  expect(head).not.toContain("What you send goes to");
+  expect(head).not.toContain("Rewrites the parser");
+  await band.press({ key: "band:about" });
+  expect((await band.find({ key: "band:filter" }))?.text).toContain(
+    "Rewrites the parser in two steps.",
+  );
+  // A message typed while filtered, naming no thread, goes to the filter's thread; one that names
+  // another goes there.
+  await prompt($, "go ahead", "p1");
+  expect(seen.prompts.at(-1)).toBe("[[plan]] go ahead");
+  await prompt($, "[[main]] an aside", "p2");
+  expect(seen.prompts.at(-1)).toBe("[[main]] an aside");
+  // A slash command with no command set keeps its text; a path is no command.
+  await prompt($, "/reload-plugins", "p4");
+  expect(seen.prompts.at(-1)).toBe("/reload-plugins");
+  expect(seen.contexts.at(-1) ?? []).toEqual([]);
+  // Handed to a running turn as text, it never runs: the person and Claude are told so.
+  await $.prompt.submit({
+    text: "/reload-plugins",
+    origin: { kind: "composer" },
+    turnId: "t1",
+  } as never);
+  expect(seen.prompts.at(-1)).toBe("/reload-plugins");
+  expect(seen.contexts.at(-1)?.join("\n")).toContain(
+    "it did not run and will not",
+  );
+  expect(seen.toasts.at(-1)).toContain(
+    "/reload-plugins reached Claude as text while it worked",
+  );
+  await prompt($, "/compact keep the plan", "p5");
+  expect(seen.prompts.at(-1)).toBe("/compact keep the plan");
+  await prompt($, "/src/parser.py fails", "p6");
+  expect(seen.prompts.at(-1)).toBe("[[plan]] /src/parser.py fails");
+  await band.press({ key: "band:all" });
+  expect(await showing(band)).toBe("all");
+  await prompt($, "and now", "p3");
+  expect(seen.prompts.at(-1)).toBe("and now");
+  await Promise.all([pane, band].map((m) => m.unmount()));
+});
+
+test("/threads hides the band and shows the whole conversation, and shows the band again; a link's filter shows it too", async ($, on) => {
+  const { seen } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Parser plan",
+  } as never);
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  const band = await $.ui.mount(BAND as never);
+  expect(await showing(band)).toBe("[[plan]]");
+  const hid = await $.command.run({ command: "threads", args: "" } as never);
+  expect((hid as { text?: string }).text).toContain("the band is hidden");
+  // Hidden, the band draws none of its own, and a message goes on unfiltered.
+  expect(await band.find({ key: "band:filter" })).toBeUndefined();
+  expect(await pane.find({ key: "t:plan" })).toBeUndefined();
+  await prompt($, "go ahead", "p1");
+  expect(seen.prompts.at(-1)).toBe("go ahead");
+  const shown = await $.command.run({ command: "threads", args: "" } as never);
+  expect((shown as { text?: string }).text).toContain("the band is shown");
+  expect(await pane.find({ key: "t:plan" })).toBeDefined();
+  expect(await showing(band)).toBe("all");
+  // A tag in the conversation filters, and so shows the band again.
+  await $.command.run({ command: "threads", args: "" } as never);
+  const row = await $.ui.mount({
+    plugin: "threads",
+    component: "AssistantMessage",
+    requestId: "r1",
+    surface: "terminal",
+    props: { text: "As [[plan]] says.", isFirstOfReply: true },
+  } as never);
+  await row.press({
+    key: "tags",
+    link: { href: "https://threads.invalid/ref/plan" },
+  } as never);
+  expect(await showing(band)).toBe("[[plan]]");
+  await Promise.all([pane, band, row].map((m) => m.unmount()));
+});
+
+test("filtered, the band lists the filter's waiting questions, a line each that moves the main view to its card", async ($, on) => {
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  for (const question of ["Which parser?", "Which lexer?"])
+    await $.tool.call({
+      tool: "mcp__threads__ask",
+      thread: "plan",
+      question,
+      options: [{ label: "Pratt", recommended: true }, { label: "Other" }],
+    } as never);
+  // Unfiltered, the band lists none of them.
+  let band = await $.ui.mount(BAND as never);
+  expect(await band.find({ key: "band:cards" })).toBeUndefined();
+  await band.unmount();
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  band = await $.ui.mount(BAND as never);
+  expect((await band.find({ key: "band:line:q1" }))?.text).toContain(
+    "q1 Which parser?",
+  );
+  expect((await band.find({ key: "band:line:q2" }))?.text).toContain(
+    "q2 Which lexer?",
+  );
+  // No card: what the band draws is a line per question.
+  expect(await band.find({ key: "opt:q1:0" })).toBeUndefined();
+  await band.press({ key: "band:jump:q1" });
+  expect(await showing(band)).toBe("[[plan]]");
+  // Filtered to a question, only its line shows.
+  await pane.press({ key: "x:plan" });
+  await pane.press({ key: "s:q2" });
+  expect(await showing(band)).toBe("q2 in [[plan]]");
+  expect(await band.find({ key: "band:line:q2" })).toBeDefined();
+  expect(await band.find({ key: "band:line:q1" })).toBeUndefined();
+  await Promise.all([pane, band].map((m) => m.unmount()));
+});
+
+test("filtered, the band marks what each question has drafted, and Send answers above its lines puts them in the prompt box for Enter to send", async ($, on) => {
+  const { seen, clock } = world(on);
+  seen.box = "";
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  const rows = [];
+  for (const [i, question] of [
+    "Parser?",
+    "Lexer?",
+    "Printer?",
+    "Linter?",
+  ].entries()) {
+    const output = await $.tool.call({
+      tool: "mcp__threads__ask",
+      thread: "plan",
+      question,
+      options: [{ label: "Yes" }, { label: "No" }],
+    } as never);
+    rows.push(await askRow($, output, `t${i + 1}`));
+  }
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  const band = await $.ui.mount(BAND as never);
+  // The two marks lead each line, before the id.
+  const marks = async (id: string) =>
+    (await band.find({ key: `band:line:${id}` }))?.text?.slice(0, 2);
+  // Nothing drafted: no marks, and no Send answers.
+  expect(await marks("q1")).toBe("  ");
+  expect(await band.find({ key: "band:send" })).toBeUndefined();
+  // q1 picks only, q2 a note only, q3 both; q4 nothing.
+  await rows[0].press({ key: "opt:q1:0" });
+  await rows[2].press({ key: "opt:q3:1" });
+  await rows[1].press({ key: "note:q2" });
+  await rows[2].press({ key: "note:q3" });
+  seen.box = "q2: Why not both?\nq3: Later.";
+  await $.prompt.submit({
+    text: seen.box,
+    origin: { kind: "composer" },
+  } as never);
+  await clock.advance(300);
+  expect(await marks("q1")).toBe("✓ ");
+  expect(await marks("q2")).toBe(" ✎");
+  expect(await marks("q3")).toBe("✓✎");
+  expect(await marks("q4")).toBe("  ");
+  expect(
+    (await band.findAll({ type: "Text", text: "✓ " })).map(
+      (x) => x.props.color,
+    ),
+  ).toEqual(["suggestion"]);
+  expect((await band.find({ key: "band:line:q1" }))?.text).toContain(
+    "q1 Parser?",
+  );
+  // Send answers counts the thread's drafted answers and puts them in the prompt box, below what it
+  // holds; the plugin sends nothing itself, and the drafts stay on their cards.
+  const send = await band.find({ type: "Button", key: "band:send" });
+  expect(send?.props.label).toBe("Send 3 answers");
+  expect(send?.props.variant).toBe("primary");
+  const sent = seen.prompts.length;
+  seen.box = "About the plan:";
+  await band.press({ key: "band:send" });
+  const message = "[[plan]]\nq1: Yes\nq2: Why not both?\nq3: No (Later.)";
+  expect(seen.box).toBe(`About the plan:\n${message}`);
+  expect(seen.prompts).toHaveLength(sent);
+  expect(await marks("q3")).toBe("✓✎");
+  expect(
+    await rows[2].find({ type: "Text", text: /Your answer is in the prompt/ }),
+  ).toBeDefined();
+  // Pressed again, it adds no second copy.
+  await band.press({ key: "band:send" });
+  expect(seen.box).toBe(`About the plan:\n${message}`);
+  // Enter sends the box as it reads, the picks not joined in again, and the drafts are done with.
+  await $.prompt.submit({
+    text: seen.box,
+    origin: { kind: "composer" },
+  } as never);
+  seen.box = "";
+  expect(seen.prompts.at(-1)).toBe(`About the plan:\n${message}`);
+  await $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: seen.prompts.at(-1) }],
+    },
+    door: "prompt",
+    origin: { kind: "composer" },
+    uuid: "p1",
+  } as never);
+  // Sent, they wait on Claude and leave the band; q4 still waits, and nothing is drafted.
+  expect(await band.find({ key: "band:line:q1" })).toBeUndefined();
+  expect(await marks("q4")).toBe("  ");
+  expect(await band.find({ key: "band:send" })).toBeUndefined();
+  await Promise.all([pane, band, ...rows].map((m) => m.unmount()));
+});
+
+test("answers Send answers put in the prompt box and the person took out stay drafted on their cards", async ($, on) => {
+  const { seen } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await filterTo($, "db");
+  const asked = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  const card = await askRow($, asked);
+  await card.press({ key: "opt:q1:1" });
+  const band = await $.ui.mount(SENDER as never);
+  await band.press({ key: "band:send" });
+  expect(seen.box).toBe("[[db]] q1: SQLite");
+  // The person sends something else instead: the card keeps its pick, and Send answers puts it back.
+  await $.prompt.submit({
+    text: "[[db]] what about Redis?",
+    origin: { kind: "composer" },
+  } as never);
+  seen.box = "";
+  expect(seen.prompts.at(-1)).toBe("[[db]] what about Redis?");
+  expect(
+    await card.find({ type: "Text", text: /Your answer is in the prompt/ }),
+  ).toBeUndefined();
+  expect(
+    (await card.find({ type: "Button", key: "opt:q1:1" }))?.text,
+  ).toContain("(•) SQLite");
+  await band.press({ key: "band:send" });
+  expect(seen.box).toBe("[[db]] q1: SQLite");
+  await Promise.all([band, card].map((m) => m.unmount()));
+});
+
+test("filtered, the band draws inverted the ids of the questions whose rows are on screen", async ($, on) => {
+  const { clock } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  const asked = [];
+  for (const question of ["Which parser?", "Which lexer?"])
+    asked.push(
+      await $.tool.call({
+        tool: "mcp__threads__ask",
+        thread: "plan",
+        question,
+        options: [{ label: "Pratt" }, { label: "Other" }],
+      } as never),
+    );
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  await pane.press({ key: "x:plan" });
+  const band = await $.ui.mount(BAND as never);
+  const inverted = async (id: string) =>
+    (await band.findAll({ type: "Text", text: new RegExp(`^${id}\s*$`) })).map(
+      (x) => x.props.inverse === true,
+    );
+  expect(await inverted("q2")).toEqual([false, false]);
+  // q2's card comes on screen: its id is inverted in the band's line and the list's subthread row.
+  let row = await askRow($, asked[1], "t2", { first: 0, last: 5, of: 6 });
+  await clock.advance(100);
+  expect(await inverted("q2")).toEqual([true, true]);
+  expect(await inverted("q1")).toEqual([false, false]);
+  await row.unmount();
+  // Scrolled off, it is not.
+  row = await askRow($, asked[1], "t2", null);
+  await clock.advance(100);
+  expect(await inverted("q2")).toEqual([false, false]);
+  await row.unmount();
+  // Unfiltered, nothing is inverted for being on screen.
+  row = await askRow($, asked[1], "t2", { first: 0, last: 5, of: 6 });
+  await pane.press({ key: "t:plan" });
+  expect(
+    (await band.findAll({ type: "Text", text: /^q2\s*$/ })).map(
+      (x) => x.props.inverse === true,
+    ),
+  ).toEqual([false]);
+  await Promise.all([row, pane, band].map((m) => m.unmount()));
+});
+
+test("filtered, the Unread line marks the first message that was unread when the filter came", async ($, on) => {
+  const { clock } = world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine</Text>;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  await prompt($, "go", "p1");
+  await reply($, "[[plan]]\nRead 1.", "r1");
+  await $.tool.call({
+    tool: "mcp__threads__file",
+    threads: ["plan"],
+    prompts: true,
+  } as never);
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  const onScreen = { first: 0, last: 1, of: 2 };
+  const seen = await replyRow($, "r1", "[[plan]]\nRead 1.", onScreen);
+  await clock.advance(1000);
+  await seen.unmount();
+  await pane.press({ key: "t:plan" });
+  await prompt($, "[[plan]] more", "p2");
+  await reply($, "[[plan]]\nNew 2.", "r2");
+  await prompt($, "[[plan]] again", "p3");
+  await reply($, "[[plan]]\nNew 3.", "r3");
+  await pane.press({ key: "t:plan" });
+  const has = async (requestId: string, text: string) => {
+    const row = await replyRow($, requestId, text);
+    const line = await row.find({ key: "unread" });
+    await row.unmount();
+    return line !== undefined;
+  };
+  expect(await has("r1", "[[plan]]\nRead 1.")).toBe(false);
+  expect(await has("r2", "[[plan]]\nNew 2.")).toBe(true);
+  expect(await has("r3", "[[plan]]\nNew 3.")).toBe(false);
+  // Read as it shows, the line stays where it was until the filter changes.
+  const r2 = await replyRow($, "r2", "[[plan]]\nNew 2.", onScreen);
+  await clock.advance(1000);
+  expect(await r2.find({ key: "unread" })).toBeDefined();
+  await r2.unmount();
+  await pane.unmount();
+});
+
+test("filtering moves the main view: the first unread message near the middle, the latest at the foot, and back, the top row it had", () => {
+  const book: Book = {
+    ...emptyBook(0),
+    threads: [
+      ...emptyBook(0).threads,
+      {
+        id: "plan",
+        title: "Plan",
+        summary: "",
+        status: "open",
+        createdAt: 0,
+        updatedAt: 0,
+        touchedTurn: 0,
+        events: [],
+      },
+    ],
+  };
+  // Ten replies of four lines each, the first six read.
+  let b = book;
+  for (let i = 1; i <= 10; i++)
+    b = recordReply(
+      startTurn(b, undefined, undefined, i),
+      `[[plan]]\nLine ${i}a\nLine ${i}b\nLine ${i}c\nLine ${i}d`,
+      `r${i}`,
+      i,
+    );
+  b = markRead(
+    b,
+    b.messages.slice(0, 6).map((m) => m.id),
+  );
+  const boot = { before: 0, kept: [] };
+  const size = { rows: 30, columns: 80 };
+  const plan = { thread: "plan" };
+  // Above the first unread, r7, the rows that come to half the screen go to the top.
+  expect(scrollFor(b, boot, plan, new Set(), size)).toEqual({
+    to: { requestId: "r4" },
+    block: "start",
+  });
+  // A row too tall to leave it on screen above it: its own row goes to the middle.
+  const tall = { rows: 8, columns: 80 };
+  expect(scrollFor(b, boot, plan, new Set(), tall)).toEqual({
+    to: { requestId: "r7" },
+    block: "center",
+  });
+  // All read, the latest row goes to the foot.
+  const all = markRead(
+    b,
+    b.messages.map((m) => m.id),
+  );
+  expect(scrollFor(all, boot, plan, new Set(), size)).toEqual({
+    to: { requestId: "r10" },
+    block: "end",
+  });
+  // Shown whole again, the earliest row the filter had on screen stays at the top.
+  expect(scrollFor(b, boot, undefined, new Set(["r9", "r8"]), size)).toEqual({
+    to: { requestId: "r8" },
+    block: "start",
+  });
+  expect(scrollFor(b, boot, undefined, new Set(), size)).toBeUndefined();
+});
+
+test("a compaction notes what the compacted conversation kept, and a process that starts on it draws the rest above the first row while filtered", async ($, on) => {
+  const { store } = world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine</Text>;
+  });
+  on("session.compact", async () => ({
+    messages: [
+      { role: "user", text: "Summary of the session.", toolUses: [] },
+      { role: "assistant", text: "[[plan]]\nKept step.", toolUses: [] },
+    ],
+  }));
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  await prompt($, "[[plan]] start", "p1");
+  await reply($, "[[plan]]\nOld step.", "r1");
+  await prompt($, "[[plan]] go on", "p2");
+  await reply($, "[[plan]]\nKept step.", "r2");
+  await $.session.compact({
+    trigger: "manual",
+    messages: [{ role: "user", text: "[[plan]] start", toolUses: [] }],
+  } as never);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  const kept = store.get(`book:${ID}`) as {
+    compacted?: { before: number; kept: number[] };
+    messages: { id: number; text: string }[];
+  };
+  expect(kept.compacted?.kept).toEqual(
+    kept.messages.filter((m) => m.text === "Kept step.").map((m) => m.id),
+  );
+  // This process drew every row itself, so it draws no Earlier block.
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  expect(
+    await drawnRow($, "AssistantMessage", "r2", {
+      text: "[[plan]]\nKept step.",
+      isFirstOfReply: true,
+    }),
+  ).not.toContain("Earlier in");
+  await pane.unmount();
+});
+
+test("a process that starts on a compacted session draws, while filtered, the entries the compaction dropped above the first row it draws", async ($, on) => {
+  const { store } = world(on);
+  on("ui.render", async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>engine</Text>;
+  });
+  let b = emptyBook(1);
+  b = changeThread(b, { id: "plan", title: "Plan" }, 1).book;
+  b = startTurn(b, "[[plan]] start", "p1", 2);
+  b = recordReply(b, "[[plan]]\nOld step.", "r1", 3);
+  b = startTurn(b, "[[plan]] go on", "p2", 4);
+  b = recordReply(b, "[[plan]]\nKept step.", "r2", 5);
+  b = noteCompaction(b, ["[[plan]]\nKept step."]);
+  b = startTurn(b, "[[plan]] after", "p3", 6);
+  store.set(`book:${ID}`, b);
+  await start($);
+  const pane = await $.ui.mount(LIST);
+  await pane.press({ key: "t:plan" });
+  // The first row this process draws is the reply the compaction kept: the Earlier block is above it.
+  const top = await drawnRow($, "AssistantMessage", "r2", {
+    text: "[[plan]]\nKept step.",
+    isFirstOfReply: true,
+  });
+  expect(top).toContain("Earlier in [[plan]]");
+  expect(top).toContain("Old step.");
+  expect(top).toContain("[[plan]] start");
+  expect(top.indexOf("Old step.")).toBeLessThan(top.indexOf("Kept step."));
+  expect(
+    await drawnRow($, "UserMessage", "p3", {
+      text: "[[plan]] after",
+      origin: { kind: "composer" },
+      isExpanded: true,
+    }),
+  ).not.toContain("Earlier in");
+  // Shown whole, the main view draws no Earlier block.
+  await pane.press({ key: "t:plan" });
+  expect(
+    await drawnRow($, "AssistantMessage", "r2", {
+      text: "[[plan]]\nKept step.",
+      isFirstOfReply: true,
+    }),
+  ).not.toContain("Earlier in");
+  await pane.unmount();
+});
+
+test("a message the browser queued reaches Claude as the person's own prompt, and is acked once submitted", async ($, on) => {
+  const { seen } = world(on);
+  const spawned: string[][] = [];
+  on("process.spawn", async function* ($, e) {
+    spawned.push([...e.argv]);
+    // A line can come in pieces; the same message printed again is delivered once.
+    yield {
+      stream: "stdout",
+      text: '{"id": 7, "text": "[[db]] q1: SQL',
+    } as never;
+    yield {
+      stream: "stdout",
+      text: 'ite"}\n{"id": 7, "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    yield {
+      stream: "stderr",
+      text: '{"id": 8, "text": "not a message"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    // The shared folder the start makes is no part of the outbox's work.
+    if (!e.argv.includes("shared")) ran.push([...e.argv]);
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  // The follower runs on after the start, so the test waits for its ack.
+  for (let i = 0; i < 200 && ran.length === 0; i++)
+    await new Promise((resolve) =>
+      (
+        globalThis as unknown as {
+          setTimeout: (f: (v?: unknown) => void, ms: number) => unknown;
+        }
+      ).setTimeout(resolve, 10),
+    );
+  expect(spawned).toHaveLength(1);
+  expect(spawned[0]?.slice(0, 2)).toEqual(["python3", "-I"]);
+  expect(spawned[0]?.slice(-2)).toEqual(["follow", ID]);
+  expect(seen.prompts.filter((p) => p === "[[db]] q1: SQLite")).toHaveLength(1);
+  expect(seen.origins).toContainEqual(
+    expect.objectContaining({ kind: "plugin", asUser: true }),
+  );
+  expect(ran.map((a) => a.slice(-3))).toEqual([["ack", ID, "7"]]);
+});
+
+// A real wait, for a test that lets the follower run.
+const wait = (ms: number) =>
+  new Promise<void>((resolve) =>
+    (
+      globalThis as unknown as {
+        setTimeout: (f: () => void, ms: number) => unknown;
+      }
+    ).setTimeout(resolve, ms),
+  );
+
+test("a message submitted before a reload, and not yet entered, is acked by the new follower and not submitted again", async ($, on) => {
+  const { seen } = world(on);
+  // The submission waits, as one made during a turn waits for the prompt to enter.
+  let release = () => {};
+  seen.hold = new Promise<void>((resolve) => (release = resolve));
+  let spawns = 0;
+  // Each follower is printed the entry, which nobody has acked yet.
+  on("process.spawn", async function* () {
+    spawns++;
+    yield {
+      stream: "stdout",
+      text: '{"id": 5, "text": "mark a whole thread read"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  const acks: string[] = [];
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack")) acks.push(...e.argv.slice(-1));
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  for (let i = 0; i < 200 && spawns === 0; i++) await wait(10);
+  await wait(30);
+  // A reload: the module starts again, with a follower of its own, while the submission waits.
+  await start($);
+  for (let i = 0; i < 200 && acks.length === 0; i++) await wait(10);
+  expect(spawns).toBe(2);
+  expect(acks).toEqual(["5"]);
+  release();
+  for (let i = 0; i < 200 && acks.length < 2; i++) await wait(10);
+  await wait(30);
+  expect(seen.prompts).toEqual(["mark a whole thread read"]);
+});
+
+test("a reload the page asks for is acked before it runs, and runs once though the reload starts a new follower", async ($, on) => {
+  world(on);
+  let spawns = 0;
+  // Each follower is printed the entry, as one that saw it before the ack landed would be.
+  on("process.spawn", async function* () {
+    spawns++;
+    yield {
+      stream: "stdout",
+      text: '{"id": 9, "kind": "command", "command": "reload-plugins"}\n{"id": 10, "kind": "command", "command": "clear"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  const order: string[] = [];
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack")) order.push(`ack ${e.argv.at(-1)}`);
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  on("command.run", async ($, e) => {
+    order.push(`run ${e.command}`);
+    return { text: "" } as never;
+  });
+  await start($);
+  for (let i = 0; i < 200 && !order.includes("run reload-plugins"); i++)
+    await wait(10);
+  // The reload starts the module again, whose follower is printed the entry once more.
+  await start($);
+  for (let i = 0; i < 200 && spawns < 2; i++) await wait(10);
+  await wait(50);
+  expect(order).toEqual(["ack 9", "run reload-plugins", "ack 9"]);
+});
+
+test("a message the browser queued reaches Claude with the context a typed prompt gets, as a row its turn carries", async ($, on) => {
+  const { seen, store } = world(on);
+  const session = mock.session(on);
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 4, "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  on(
+    "process.run",
+    async () => ({ value: { exitCode: 0, stdout: "", stderr: "" } }) as never,
+  );
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  // A render before the diffs section changed.
+  const record = store.get(`sections:${ID}`) as Record<string, string>;
+  const [, diffsId] = Object.keys(record);
+  store.set(`sections:${ID}`, { ...record, [diffsId]: "0:0" });
+  print();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  expect(seen.prompts).toEqual(["[[db]] q1: SQLite"]);
+  // The engine need not run the plugin's own hook on its own prompt; where it does, the hook adds nothing.
+  expect(seen.contexts.flat().join("\n")).not.toContain("[threads]");
+  await $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: "[[db]] q1: SQLite" }],
+    },
+    door: "prompt",
+    origin: { kind: "plugin", name: "threads", asUser: true },
+    uuid: "b1",
+  } as never);
+  const notes = session
+    .appended()
+    .filter((r) => r.door === "note")
+    .map((r) =>
+      r.message.content.map((c) => (c as unknown as { text: string }).text),
+    );
+  expect(notes).toHaveLength(1);
+  const [threads, diffs] = notes[0];
+  expect(threads).toContain("[threads] Open threads: [[main]]");
+  expect(threads).toContain("[[db]] Cache store");
+  expect(threads).toContain("q1 in [[db]]: Which store?");
+  expect(threads).toContain("under [[db]]");
+  expect(diffs).toContain('replaces its "Showing diffs" section');
+  expect(notes[0]).toHaveLength(2);
+  // Another plugin's prompt, or a typed one, gets no row: its context comes from the hook.
+  await prompt($, "[[db]] more", "p1");
+  expect(session.appended().filter((r) => r.door === "note")).toHaveLength(1);
+});
+
+test("an answer the browser queued counts as on its way until its prompt row arrives", async ($, on) => {
+  const { seen } = world(on);
+  let release = () => {};
+  seen.hold = new Promise<void>((resolve) => (release = resolve));
+  // The follower prints the message once the question is asked.
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 3, "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    // The shared folder the start makes is no part of the outbox's work.
+    if (!e.argv.includes("shared")) ran.push([...e.argv]);
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  print();
+  const revise = () =>
+    $.tool.call({
+      tool: "mcp__threads__ask",
+      thread: "db",
+      question: "Which store, JSON or SQLite?",
+      revise: "q1",
+      changed: "Names both.",
+    } as never);
+  // The message waits in submit: the answer is on its way, and revising is refused.
+  await wait(200);
+  const held = JSON.stringify(await revise());
+  expect(held).toContain("q1 has the user's answer on its way");
+  expect(ran).toEqual([]);
+  // Its row arrives: the answer is delivered, and the question may be revised.
+  release();
+  await $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: "[[db]] q1: SQLite" }],
+    },
+    door: "prompt",
+    origin: { kind: "plugin", asUser: true },
+    uuid: "w1",
+  } as never);
+  for (let i = 0; i < 200 && ran.length === 0; i++) await wait(10);
+  expect(JSON.stringify(await revise())).toContain("Revised q1");
+});
+
+test("read marks and drafts the browser queued apply to the book and the cards, and a message answering a drafted question goes as the browser wrote it", async ($, on) => {
+  const { seen, store, clock } = world(on);
+  const gates = [0, 1].map(() => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  });
+  const lines: string[] = [];
+  on("process.spawn", async function* () {
+    for (const gate of gates) {
+      await gate.opened;
+      yield { stream: "stdout", text: lines.splice(0).join("") } as never;
+    }
+    return { value: { code: 0 } } as never;
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    // The shared folder the start makes is no part of the outbox's work.
+    if (!e.argv.includes("shared")) ran.push([...e.argv]);
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  await clock.advance(5_000);
+  type Kept = {
+    threads: {
+      id: string;
+      events: { id: number; event: string; read?: boolean }[];
+    }[];
+  };
+  const asked = () =>
+    (store.get(`book:${ID}`) as Kept).threads
+      .find((t) => t.id === "db")!
+      .events.find((x) => x.event === "asked")!;
+  expect(asked().read).toBeUndefined();
+  lines.push(
+    `${JSON.stringify({ id: 1, kind: "draft", question: "q1", draft: { picks: ["SQLite"], note: "" } })}\n`,
+    `${JSON.stringify({ id: 2, kind: "read", ids: [asked().id] })}\n`,
+  );
+  gates[0].open();
+  for (let i = 0; i < 200 && ran.length === 0; i++) await wait(10);
+  expect(ran.map((a) => a.slice(-4))).toEqual([["ack", ID, "1", "2"]]);
+  await clock.advance(5_000);
+  expect(store.get(`drafts:${ID}`)).toEqual({
+    q1: { picks: ["SQLite"], note: "" },
+  });
+  expect(asked().read).toBe(true);
+  lines.push(
+    `${JSON.stringify({ id: 3, text: "[[db]] q1: SQLite (one worker)" })}\n`,
+  );
+  gates[1].open();
+  for (let i = 0; i < 200 && ran.length === 1; i++) await wait(10);
+  expect(ran.map((a) => a.slice(-3))[1]).toEqual(["ack", ID, "3"]);
+  expect(seen.prompts).toContain("[[db]] q1: SQLite (one worker)");
+  await clock.advance(1_000);
+  expect(store.get(`drafts:${ID}`)).toEqual({});
+});
+
+test("each Stop of the main conversation keeps the background work still in flight, for the local server", async ($, on) => {
+  const { store } = world(on);
+  await start($);
+  await $.classic.Stop({
+    stop_hook_active: true,
+    background_tasks: [
+      {
+        id: "a1",
+        type: "subagent",
+        status: "running",
+        description: "Review the parser",
+      },
+      { id: "b2", status: "running", description: "no type" },
+    ],
+  } as never);
+  expect(store.get(`background:${ID}`)).toEqual([
+    { type: "subagent", description: "Review the parser" },
+  ]);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  expect(store.get(`background:${ID}`)).toEqual([]);
+});
+
+test(
+  "with the server setting off, nothing follows the outbox",
+  { options: { server: false } },
+  async ($, on) => {
+    world(on);
+    const spawned: string[][] = [];
+    on("process.spawn", async function* ($, e) {
+      spawned.push([...e.argv]);
+      return { value: { code: 0 } } as never;
+    });
+    await start($);
+    expect(spawned).toEqual([]);
+  },
+);

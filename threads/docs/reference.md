@@ -4,10 +4,11 @@ How threads works, in detail. For what it does and how to start, see the
 [README](../README.md).
 
 - [Why](#why)
-- [Parts of the pane](#parts-of-the-pane)
+- [Parts of the screen](#parts-of-the-screen)
 - [How it works](#how-it-works)
 - [Using it](#using-it)
 - [State](#state)
+- [The local server](#the-local-server)
 - [Known limits](#known-limits)
 
 ## Why
@@ -18,25 +19,20 @@ question is somewhere above, often explained under another topic. Plugins that
 keep a list of open questions show the question without its context, and leave
 Claude to keep the list current, which it forgets to do.
 
-## Parts of the pane
+## Parts of the screen
 
-The rest of this page uses these names. From the top of the docked pane:
+The rest of this page uses these names.
 
-- **List:** every thread, in rows. Its **stats line** (counts, and ← → when no
-  thread view is below) and **column titles** stay at the top. Each thread has a
-  **thread row**; ▸ beside it unfolds a **subthread row** per question. The
-  **closed fold**, `▸ n closed`, holds the closed threads you have read.
-- **Divider:** the `══ n above · n below ══ ●` rule between the list and the
-  thread view, when both show.
-- **Thread view:** one thread, or one question's **subthread**. At the top, its
-  **head**: ← →, the way back (`‹ [[thread]]` from a subthread), the title, an
-  info line, `Status:` and the summary. Below that come the **history** (its
-  messages and events), the **question cards** waiting on you, and, at the foot,
-  the **field** to message it.
-
-Outside the pane, the **band** is the rows above the prompt box, and the **main
-view** is the chat transcript. Inline, or docked and too short for both, the
-pane shows the list or the thread view, not both.
+- **Main view:** the chat transcript. **Filtered** to a thread, or to one
+  question's **subthread**, it draws only what that thread or subthread holds.
+- **Band:** the rows above the prompt box. While the main view is filtered, its
+  **filter line** says what to, with a line below it for each of the filter's
+  questions waiting on you. Then comes the **list** of threads: a **stats line**
+  (counts), the **column titles**, and a **thread row** for each thread; ▸
+  beside one unfolds a **subthread row** per question. The **closed fold**,
+  `▸ n closed`, holds the closed threads you have read. A rule in the prompt
+  box's color runs across the band's top, and while the main view is filtered a
+  dim one parts the filter line and its questions from the list.
 
 ## How it works
 
@@ -46,8 +42,25 @@ pane shows the list or the thread view, not both.
     on its own.
   - It keeps a summary of what the thread is, and a one-line status of what is
     happening on it now. The status starts with a verb as if after "I am"
-    ("Waiting on q3", "Testing the fix"), and never says what is done.
-  - It closes the thread with its outcome when it is done.
+    ("Testing the fix"), and never says what is done. A status or an outcome is
+    one line of at most 60 characters.
+  - While questions of a thread wait on you, its status is yours, derived from
+    them ("Waiting on q3, q6"), and Claude cannot set it; asking drops the
+    status Claude had set. Every other open thread but `main` has a status
+    Claude sets: the turn's end is held while one has none, as when your answer
+    leaves nothing waiting. Setting a status again unchanged confirms it.
+  - A question you defer but still want kept goes on hold, with Claude's reason
+    ("Until the bisect names a commit"). It stays open and you can still answer
+    it, but it waits on nobody: the thread's status is Claude's again, and the
+    list and the band show the question dim, as "q11 on hold". A reply that puts
+    it on hold ("not yet") is handled by the hold; Claude waits for a reply
+    still on its way from the browser before holding the question, and a later
+    reply to it asks to be handled again. Claude lifts the hold by asking it
+    again (a revision) when its time comes.
+  - It closes the thread with its outcome when it is done: one short line of
+    what the work came to, starting with a past-tense verb ("Merged in #212",
+    "Fixed 9 typos"), which the list shows in place of the status, its first
+    word colored as the verb.
 - **Tags.** Claude starts every reply with a tag line such as `[[parser]]`, and
   writes a new tag line where the reply moves to another thread.
   - A line of several tags files the section under each, so an explanation that
@@ -56,25 +69,21 @@ pane shows the list or the thread view, not both.
     question.
   - In the transcript each tag line draws as a marker. Each reference in the
     prose (outside code) to a thread or question the session has is a link that
-    opens the pane at it.
+    filters the main view to it.
   - Claude's calls to the threads tools draw nothing there unless one fails;
     ctrl+o still shows them all.
 - **History.** A thread's history holds the full text of every reply section
   tagged with it, your messages filed under it, and its events (opened, renamed,
   asked, answered, summary updated, status, closed, reopened).
-  - A new summary shows there as it then read, and a new status shows too;
-    neither marks the thread unread.
+  - A new summary or status is an event too; neither marks the thread unread.
   - A thread's age is that of its latest entry.
-  - A message is filed under the threads it opens with: its tags, a question's
-    id, or the thread you sent it from in the pane. One with none of these is
-    filed under `main` alone.
-  - When a message is about other threads as well, Claude files it there too.
-    There it shows indented under `in [[parser]]`, naming the threads it was
-    sent under.
-  - An answered question shows in the history as the question, its picks marked,
-    with your note. A retracted one shows the same way under a gray Retracted,
-    with the reason.
-  - Each entry links back to its transcript row.
+  - A message is filed under the threads it opens with: its tags or a question's
+    id. Typed while the main view is filtered, a message with neither opens with
+    the filter's tag, as Claude reads it. One with none of these is filed under
+    `main` alone.
+  - When a message is about other threads as well, Claude files it there too,
+    and the main view filtered to any of them shows it. The book keeps when it
+    was filed under each such thread.
   - Only your own messages count as prompts: a background task's notification,
     another session's message or a scheduled prompt is filed nowhere.
 - **Questions.** Claude asks every question with the `ask` tool, under a thread,
@@ -84,22 +93,49 @@ pane shows the list or the thread view, not both.
     is reminded when it leaves the mark off.
   - A question is free text, a choice (pick one) or a checklist (check any).
   - The question does not block the turn; your answer comes as a later message.
-  - In the main view the question draws where Claude asked it, with its options
-    as in the pane, and **Send answer** sends it from there.
+  - The question draws where Claude asked it in the main view. Filtered to its
+    thread, it is a card with its options. In the whole conversation it is one
+    line, `? q3 in [[parser]] Which parser?`, and pressing it filters to the
+    question's subthread with the card in the middle of the screen.
+  - **Send n answers** in the band puts what the cards hold in the prompt box,
+    as one message below anything already there, and Enter sends it as your own.
+    Cards have no Send button of their own.
   - The main view takes no typing, so **✎ Note…** adds a `q1: ` line to the
-    prompt box, below anything already there, for your note. From then on the
-    answer goes from the prompt alone, and the card hides **Send answer**. What
-    you pick on the card until you send joins the note, as
-    `q1: SQLite (your note)`.
+    prompt box, below anything already there, for your note. Enter on a prompt
+    that holds nothing but such lines sends nothing: each note goes onto its
+    card, and the band's **Send answers** puts it in the prompt with the picks,
+    as `q1: SQLite (your note)`, beside the thread's other drafted answers. **✎
+    Change the note…** puts it back in the prompt to change.
+  - Sent with other words, the lines go to Claude as typed, each with its
+    question's picks joined in. So does a `q1: …` line typed without **✎**.
   - Once Claude settles the question, that spot says how.
-  - Once you have answered, whether from the pane, the main view or the prompt
-    with `q1: …`, the question leaves **Waiting on you**, the `?n` counts and
-    the band (when it is on). It waits on Claude until Claude settles it, and
-    the history shows your answer.
+  - Once you have answered, from its card or from the prompt with `q1: …`, the
+    question leaves **Waiting on you**, the list's counts and the band (when it
+    is on). It waits on Claude until Claude settles it, and its card shows your
+    answer.
   - When your reply asks about the question instead, Claude answers and revises
     the question in place, keeping its id, so that it reads as clarified and
     waits on you again. In the main view, the first spot points down to the
     revision.
+  - Each revision is a new version of the question: v1 as first asked, then v2
+    and on, shown beside a revised question's id on its card (`q3 (v2)`). An
+    answer to a revised question names the version it answers, `q3 (v2): yes`,
+    so Claude can tell an answer to a version it has since revised from one to
+    the latest.
+  - Revising, Claude says in one line what the new version changes, and the card
+    shows it under the question (`Changed in v2: Added Redis.`). The book keeps
+    every version a revision replaced, with what it asked and when.
+  - While your answer to a question is on its way (sent while Claude's turn
+    runs, or sent from the browser and not yet delivered to it), Claude cannot
+    revise the question: it waits for the answer. A browser answer counts as
+    sent, and as on its way (`onItsWay` on the question), from the moment the
+    session takes it from the outbox until its prompt row arrives. Until then,
+    neither the end-of-turn check nor another prompt's context quotes it to
+    Claude: the prompt that carries it delivers it.
+  - A draft made on a version the card no longer asks says so on the card
+    (**Drafted for v2: check it against this version**), and its marks in the
+    band turn the warning color. Changing it makes it a draft of the latest
+    version; sent as it is, it names the version it was made on.
   - What Claude waits on you to do yourself comes as a checklist of to-dos.
     Check off the ones done and send, and Claude asks again with what is left
     and anything new.
@@ -133,14 +169,19 @@ pane shows the list or the thread view, not both.
     - A thread whose status says it waits on you ("Waiting on the user's look")
       with no open question. Only questions show as waiting on you, so Claude
       asks one or changes the status.
+    - A thread the reply worked under whose status Claude has not set for three
+      prompts or more, with no question waiting on you: Claude updates the
+      status, or sets it again unchanged to confirm it.
 
 The model's tools serve the main session only: a subagent's or background job's
 work belongs to the thread of the reply that started it.
 
 - `mcp__threads__thread`: open, update or close a thread.
 - `mcp__threads__ask`: ask a question.
-- `mcp__threads__settle`: answer a question, or retract one that is moot or that
-  the user tabled. Settling it again the other way corrects a mistake.
+- `mcp__threads__settle`: answer a question, retract one that is moot or that
+  the user tabled, or put one on hold (`hold`: the reason) that the user
+  deferred but still wants kept, or sent back with work for Claude to do before
+  they can answer it. Settling it again the other way corrects a mistake.
 - `mcp__threads__file`: file a turn's untagged text, or the user's messages of
   the turn, under threads. Given words quoted from it, it files an earlier
   message or reply section under more threads, in its place in their history.
@@ -149,29 +190,65 @@ work belongs to the thread of the reply that started it.
 
 ## Using it
 
-- **Opening the pane.** `/threads` opens the pane beside the chat (the terminal
-  docks it in fullscreen from 110 columns); `/threads <id>` opens one thread.
-  The pane opens only when you open it: a question shows in the main view, and
-  in the band when it is on.
-- **Back and Forward.** **←** and **→**, at the top of the list and of a thread,
-  go Back and Forward through what the pane showed (the list, a thread, a
-  question's subthread), as a browser's do.
-  - Going anywhere new, from the pane, the band, or a tag or reference in the
-    main view, drops the places ahead.
-  - Each is dim, and does nothing, while there is nowhere to go that way.
-- **The list's columns.** The list lines its rows up in columns: `?n` for the
-  questions waiting on you, beside the toggle that unfolds them, then id, title,
-  status and age.
+- **Filtering.** Pressing a thread row filters the main view to that thread, and
+  a subthread row to that question's subthread. Pressing the same row again, or
+  **✕ show all** in the band, shows the whole conversation again.
+  - A reply draws the sections filed under the thread: its tag lines, a section
+    Claude filed there later, and a block that goes on with a section of the
+    block before it. Your messages show when they are filed there. A question's
+    card shows in its thread and its subthread.
+  - A call of Claude's to the threads tools that changed the thread draws as a
+    dim line where it was made (`◇ status: Testing the parser.`). Every other
+    tool call, a turn's duration, a background task's notice and the other
+    threads' messages draw nothing. The spinner stays, so you see Claude
+    working. ctrl+o still shows every tool call.
+  - The main view moves so that the first message you had not read sits near the
+    middle of the screen, under an `─ Unread` line across the screen, with the
+    rows before it above. With nothing unread it moves to the thread's latest
+    row. Shown whole again, it keeps at its top the earliest row the filtered
+    view had on screen.
+  - A tag in a reply (`▸ plan`) filters the main view to its thread, or its
+    question's subthread, keeping that reply in view. A reference in a reply's
+    prose, `[[plan]]` or `q3`, filters to that thread or subthread.
+  - What you type at the prompt goes to the thread the main view is filtered to,
+    unless it opens with a tag or a question's id of its own, or is a slash
+    command (`/name`), which runs as typed.
+  - Filtering needs the fullscreen layout (the `tui` setting). On the terminal's
+    main screen the transcript is printed into the scrollback, where nothing can
+    draw it again: there a press on a row says so, and the main view stays
+    whole.
+- **The band's filter line** names the thread or subthread the main view is
+  filtered to, its id inverted (`plan`, or `q3` in `plan`), with the thread's
+  title and status. **▸ about** unfolds its summary, or the question for a
+  subthread. Its line shows even with the `band` setting off.
+  - Below it, each question waiting on you in what the filter shows has a line,
+    `✓✎ q3 Which parser?`. Pressing it moves the main view to the question's
+    card, where Claude asked it, to answer there.
+  - The two marks before the id say what its card has drafted, in the color of
+    the Send button: `✓` picks and `✎` a note. A question with neither shows
+    blanks there.
+  - Above the lines, while something is drafted, **Send n answers** puts the
+    thread's drafted answers in the prompt box. It is the one way to send what
+    the cards hold. Filtered to a question, it still takes every drafted answer
+    in its thread, and n counts them.
+  - Unfiltered, the band draws no such lines.
+  - While filtered, the id of each question whose card (or the line it leaves
+    once settled) is on screen is drawn inverted, in these lines and in the
+    list's subthread rows, so the band shows where you are as you scroll.
+- **The list's columns.** The list lines its rows up in columns: under `?`, the
+  count of questions waiting on you (a `?` on a subthread row that waits),
+  beside the toggle that unfolds them, then id, title, status and age.
   - The status is cut to fit. Its column is dropped when no thread has one or
-    the pane is too narrow. `main` has no status.
-  - A `◌` marks a thread holding a message you sent from the pane that has not
-    reached Claude yet. It has a column of its own before the status, so the
-    verbs stay aligned, or sits in the dot column when the status column is
-    dropped.
+    the band is too narrow. `main` has no status, and a closed thread shows its
+    outcome.
   - A status's leading verb takes a color hashed from the word, one of 24 (12
     hues at two lightnesses). Verbs in use never share one: a new verb whose
     color is taken moves on to the next free one. A verb keeps its color for as
-    long as some thread's status starts with it.
+    long as some open thread's status starts with it. A closed thread's outcome
+    takes its first word's hashed color without claiming one, so it may share a
+    color with another word.
+  - The id of what the main view is filtered to is drawn inverted (a subthread's
+    own id when its row is unfolded).
 - **Sorting.** Threads keep the order they were opened in until you press a
   column's title. The list then sorts by that column, and pressing it again
   turns the order round.
@@ -179,89 +256,58 @@ work belongs to the thread of the reply that started it.
   - Age ascends from the newest.
 - **Closed threads** fold under a row at the end once you have read them. A
   closed thread with anything unread keeps its row among the open threads, dim,
-  and stays there while you read it; it moves into the fold when you leave it. A
-  thread closed while you have it open stays in the view, its row above the
-  fold, until you leave it. A read closed thread shows in the pane only while
-  the fold is open: folding it hides one, and opening one opens the fold.
+  and stays there while the main view is filtered to it; it moves into the fold
+  when the filter leaves it. A thread closed while the main view is filtered to
+  it stays there, its row above the fold, until the filter leaves it. A read
+  closed thread shows in the list only while the fold is open: folding it shows
+  the whole conversation again, and filtering to one opens it.
 - **Unread.** A `●` and a bold id and title mark a thread unread: it holds a
   reply or an event you have not seen.
   - Each message is read or unread on its own, and a thread is read when all of
     its messages are.
-  - Opening a thread in the pane marks every message in it read, in every other
-    thread that holds the same message too.
-  - In the main view, a reply's tag reads `● plan` while plan holds its sections
-    unread. Pressing the `●` marks them read, and the same section where another
-    thread holds it too, and the tag reads `▸ plan` again.
+  - In the filtered main view, a message is read once its row has been on
+    screen, in every other thread that holds the same message too. So is a
+    question once its card has, and a change to the thread once its line has.
+  - In the whole main view, nothing is read by being on screen. A reply's tag
+    reads `● plan` while plan holds its sections unread. Pressing the `●` marks
+    them read, and the same section where another thread holds it too, and the
+    tag reads `▸ plan` again.
   - A thread the reply files sections under with no tag line drawn (its lead
     text, or a summary row) gets its mark in an `unread:` row below it instead,
     such as `○ plan`.
   - A read reply covers the events before it in its thread.
-- **Scrolling the list.** Docked, the list's stats line and column titles stay
-  at the top of the pane, and its rows scroll under them: by the wheel over
-  them, or the scroll keys while the focus is on the list.
-  - With a thread open, the list keeps a window of rows above the thread. The
-    window moves to show that thread's row when it opens.
-  - The open thread's id is drawn inverted (a subthread's own id when its row is
-    unfolded). Pressing that row again closes the thread.
-  - The divider between them says how many rows are out of view. Drag it to give
-    the list fewer rows or more. The round **●** at its end, like a window's
-    zoom button, gives the list back its automatic size: its own rows, up to a
-    third of the pane. It is dim while the list has that size. The list's rows
-    are kept for every session.
-  - Inline, or docked too short for both, the pane shows the list or a thread
-    view, and the head's **‹ All threads** goes back to the list.
-- **The thread view** shows its head, its history, latest last, the question
-  cards waiting on you, and the field to message the thread.
-  - It opens at its first message you had not read, under an `─ Unread` line
-    that stays while the thread is open, or at the latest when you had read it
-    all.
-  - Docked, the head stays at the top and the field at the foot, and the history
-    and question cards scroll between them.
-  - A summary longer than four rows is cut there; **▸ details** shows it whole.
-  - What you send from the pane goes out as your own message, opening with the
-    thread's tag. It shows dim at the foot of the history, marked not seen by
-    Claude yet, until it reaches the session: at once when Claude is idle, or
-    when the running turn ends.
-  - A message that does not reach the session comes back to the field, or to the
-    prompt box when the field holds something else, and a toast says why.
-    Interrupting a turn discards what the pane queued behind it, so a message
-    sent while Claude was working comes back this way. Answers sent from cards
-    are drafted on their cards again.
+- **Folding and scrolling the list.** **▾ one line**, at the right of the stats
+  line, folds the list to a single line naming the threads with questions
+  waiting on you (with their counts) and the open threads you have not read,
+  other than `main` and the thread the main view is filtered to; **▸ list**
+  unfolds it. The band takes at most half the screen; a list taller than that
+  scrolls with the wheel or the scroll keys, the filter line with it.
+- **Hiding the band.** `/threads` hides the band and shows the whole
+  conversation; run it again to show the band. A tag or reference pressed in the
+  conversation filters it, and so shows the band again.
 - **Question cards.** A question works like AskUserQuestion, except that it
-  waits in its thread instead of stopping the session.
+  waits where it was asked instead of stopping the session.
   - Its options show their descriptions. A choice takes one pick, `( )`, and a
     checklist any number, `[ ]`. The preview of the option you picked shows
     below them.
-  - Each card's **✎ Note…** points the pane's one field at the question, for a
-    note or an answer of your own, and moves the keyboard there unless the
-    prompt holds text. Enter, or ✎ pressed again, keeps what you typed on the
-    card and points the field back at the thread. ✎ on a kept note opens the
-    field on it to change it.
-  - Picks and notes are drafts until you press **Send** (Send 2 answers). It
-    sends every drafted answer of the thread as one message, a line per question
-    (`q3: SQLite (keep a JSON export)`).
-  - A checklist with nothing checked has **Send with none checked**.
-  - A sent answer shows under its question until Claude settles it.
-- **The pane and the transcript.** **→ transcript** scrolls to a history entry's
-  row.
-  - The other way, a reply's tag lines in the main view are links (`▸ plan`).
-    Each opens the pane at that section in the thread, or in a question's
-    subthread, marked `▶`.
-  - A reference in a reply's prose, `[[plan]]` or `q3`, opens that thread or the
-    question's subthread.
-  - A message that other threads or subthreads hold too shows them after its
-    time, `also [[other]]`, each a press away from the same message there.
-- **The band** above the prompt, unless the `band` setting turns it off, lists
-  the threads with questions waiting on you and the open threads you have not
-  read.
-  - A thread with questions gets a row with how many wait (`?2`) and the first
-    one's text. An unread thread is marked `●`, with its title.
-  - Its rows are in columns as in the pane's list: `?n`, `●`, thread id, text.
-  - `main` never counts as unread there, and neither does the thread the pane
-    has open.
-  - Pressing a row opens its thread in the pane. **▾ one line** folds the band
-    to a single line of thread names and question ids, and **▸ list** unfolds
-    it.
+  - **✎ Note…** adds a `q1: ` line to the prompt box for a note or an answer of
+    your own. Enter there keeps the note on the card, which shows it.
+  - Picks are drafts until you send them. **Send answers** in the band puts
+    every drafted answer of the thread in the prompt box as one message, a line
+    per question (`q3: SQLite (keep a JSON export)`), below what the box holds,
+    and Enter sends it. It leaves out a question whose line the box holds
+    already.
+  - The box holds what is sent: once an answer is there, its card says so, and a
+    pick changed on the card does not change the line. Edit the line in the box,
+    or take it out and press **Send answers** again. A card whose line you take
+    out before sending keeps its draft.
+  - A checklist ends with **None of the above**. It cannot be checked while
+    another option is, and while it is checked, the others cannot be. It is sent
+    as `none checked`.
+  - A sent answer shows on its card until Claude settles it.
+- **The `band` setting.** Turned off, the band draws no list: only the filter
+  line and its question lines while the main view is filtered. A tag or a
+  reference in the main view still filters it.
 - **Answering at the prompt.** To say what a message typed at the prompt
   answers, start it with the thread's tag, `[[parser]] yes, go ahead`, or a
   question's id, `q3: yes`, which names its thread too.
@@ -273,15 +319,21 @@ work belongs to the thread of the reply that started it.
   - In the list, **▸** by a thread with questions unfolds a row per open
     question, with `?` while it waits on you and `●` while it holds news, and a
     `▸ n settled` row for the rest.
-  - In the pane, a question's card opens with a line naming it, with Answered or
-    Retracted once it is settled (`q3 ─ Answered · 2m`). Pressing the id opens
-    the subthread; in the main view, **▸ q3's subthread** does.
-  - A subthread shows the question's card and its history, with a field that
-    sends `q3: …` in your own words, apart from the card's picks.
-  - **‹ [[thread]]** goes back to its thread, and, where the list is not above
-    it, **‹ All threads** to the list.
+  - On a card in the main view, **▸ q3's subthread** filters to it.
+  - Typed while the main view is filtered to a subthread, a message opens with
+    `[[q3]]`: it goes to the subthread without answering the question.
   - Its messages are its thread's, so reading them in either place reads them in
     both.
+- **A slash command sent during a turn.** Typed in the terminal, it waits and
+  runs once the turn ends. Sent from elsewhere, such as Remote Control, Claude
+  Code can hand it to the running turn as text, and then it never runs. Threads
+  leaves that text as sent, shows a toast saying it did not run, and tells
+  Claude so, so that Claude asks you to send it again once the turn ends.
+- **After a compaction.** The process that compacts keeps drawing every row. A
+  process that starts on a compacted session, as `--resume` does, draws only the
+  messages the compaction kept and what came after. Filtered, it draws the
+  thread's other messages from before then, from what threads keeps, in an
+  **Earlier** block above the first row it draws.
 
 ## State
 
@@ -294,15 +346,360 @@ session's plugin state and in the plugin store under the session id, so
 - A session's threads that nobody touched for 30 days are dropped.
 - They stay bounded:
   - Each message is kept once, however many threads hold it.
-  - A thread keeps its latest 200 entries, and a closed one its latest 50.
+  - A thread keeps its latest 1000 entries, and a closed one its latest 200.
   - A settled question goes once its history stops showing it.
   - A message typed while a turn ran, and never delivered to that turn, is
     dropped a turn later.
 - The store is one file for every session, held to 4 MiB. When a session's
   threads do not fit, those of the sessions started longest ago make room.
 
+## The local server
+
+`threads-server` is the backend for a browser view of every session's threads.
+It never writes the plugin store. With the `server` setting on, the default,
+each session starts it and follows its outbox (below). To run it yourself, run
+`python3 -I <plugin folder>/bin/threads-server serve` (add `--detach` to leave
+it running in the background; it prints its URL, and does nothing more when a
+server already runs).
+
+- It listens on 127.0.0.1 only, on `THREADS_PORT` (default 7402, or `--port`),
+  and refuses a request whose `Host` is not `127.0.0.1`, `localhost`, or a name
+  listed in `config.json` in its own folder (`THREADS_DIR`, by default
+  `~/.claude/threads`): `{"hosts": ["laptop.example-tailnet.ts.net"]}`. The file
+  is read on each request.
+- To reach it from another device, such as a phone, put a proxy in front of it
+  and list the name the proxy is reached by. With Tailscale, run
+  `tailscale serve --bg --https=7402 http://127.0.0.1:7402` and list this
+  computer's MagicDNS name; the UI is then at `https://<that name>:7402/` on
+  every device of your tailnet, and nowhere else. Anyone on a listed name can
+  read every session's threads and send Claude messages as you.
+- It knows every session whose book in the plugin store holds a thread besides
+  `main` or a question, across the store files of every install of the plugin.
+  Where two files hold a session, the one written last wins.
+- A session's name is the one you or Claude Code gave it, else its title, else
+  its first eight characters of id; its working directory comes from its
+  transcript and Claude Code's registry of live processes. It runs while a
+  process in that registry names it, by pid and start time.
+- The server exits 5 minutes after no session with threads runs and no page or
+  event stream is open, checking every 30 seconds.
+- A server runs the plugin version it started with. A session whose plugin is
+  newer asks it to quit (`POST /api/quit` with `{"for": "<version>"}`, which it
+  obeys only for a newer version than its own, `GET /api/version`) and starts
+  its own, so an update takes over within 30 seconds; an older session's never
+  replaces a newer server.
+- It reads its page and version when it starts, so a change to its plugin folder
+  does not reach it, and a removed folder does not stop it serving. Every 30
+  seconds it reads its folder's version again; when the folder no longer holds
+  the version it runs (it was updated or removed; a manifest unreadable for a
+  moment is read again a second later), it exits, and a session's next check
+  starts a server from that session's own copy.
+- Each session's hooks write the plugin version they loaded to the store. The
+  entry page and a session's header show it as `threads <version>`, in the
+  warning colour while the session runs a version older than the server's. A
+  session that wrote no version shows none.
+- While a running session's version is behind the server's, a **Reload plugins**
+  button follows it, in the session's row of the entry page and in its header,
+  when the session's hooks say they run a reload the page asks for
+  (`reloads:<session id>` in the store); hooks too old to say so get
+  `run /reload-plugins in it` instead. The button runs `/reload-plugins` in the
+  session as if typed there: at once while the session is idle, and once the
+  turn ends while Claude works. Until then the button reads _Reloading when
+  idle…_; a second press asks for nothing more.
+
+Routes:
+
+- `/`: the web UI's entry page, which lists the sessions, each linking to
+  `/s/<session id>`, that session's inbox: its threads grouped by what they wait
+  on, one thread read at a time with its question cards (a question's discussion
+  shows in its card, and the thread draws each message of it as one line that
+  leads there), and an Inbox | Conversation switch to the whole conversation.
+  Every message box (a thread's, a question's discussion and the whole
+  conversation's) sends on Enter and starts a new line on Shift-Enter. An entry
+  that has been in view for a second is read. An unread thread's blue dot in the
+  inbox is a button that marks all of that thread read, and with two or more
+  closed threads unread, a **Mark all N read** row under them marks them all
+  read at once. What was unread when a view opened keeps a blue bar at its left
+  for the visit. While the view holds unread entries, a **↓ N unread** button,
+  at the foot of the pane or in a phone's header, or the `n` key, goes to the
+  next one in order, inside a question's discussion as well, and puts it in
+  view; a press marks read the entry the last press showed. After a scroll by
+  hand it starts again from the first unread entry below the top of the view. It
+  stays within the thread and hides when the thread has none left. On a phone it
+  follows the thread's line to a question's discussion page, and from there
+  leads back to the thread while it has more. A message or answer sent there
+  shows from the press on: its box empties, its Send button says **Sending…**
+  and does nothing more until the server has it, and the message is listed as
+  **Sending…**, then as **Waiting to be delivered** until the session takes it,
+  in its thread, on its question's card and in the whole conversation. A send
+  that fails gives the text and the drafts back and says so. Read marks, drafted
+  answers and messages made there go to the session through the outbox (below),
+  so the browser and the terminal agree. The page follows the system's light or
+  dark theme; the theme button in its header cycles Auto, Light and Dark, and
+  the browser keeps the choice. A unified diff (a ` ```diff ` or ` ```patch `
+  block, an unlabeled block that starts like one, or an option's preview that is
+  one) draws as a diff: a header per file with its added and removed counts,
+  line numbers where hunk headers give them, removed and added lines colored,
+  and the words that changed within a line marked, however long the line, as
+  long as the two lines share most of their text. Each removed line pairs with
+  the added line most like it, so a line added or dropped among edited ones
+  leaves the rest paired right. A diff longer than 60 lines shows its first 40
+  and a button for the rest, and each file's lines scroll within a sixth of the
+  window's height, which the grip below them drags taller or shorter. **Pop
+  out** shows any diff whole in a window over the page, nearly as wide as it,
+  with the same controls, each file's header staying at the top while its lines
+  scroll by; Escape, Close, a press outside it or the browser's Back closes it.
+  **Wrap** breaks long lines at the box's width instead of scrolling them
+  sideways, in every diff at once; the page remembers the choice in the browser.
+  Side by side, the two columns always wrap.
+
+  A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
+  theme, with **Source** for its text; one Mermaid cannot read shows its text
+  and the error. A press on a diagram opens it in a window like a popped-out
+  diff's, as large as the window lets it be and never smaller than drawn, so a
+  wide one on a phone scrolls sideways; it closes as a popped-out diff does. TeX
+  math draws as GitHub reads it: `$$...$$` on lines of its own, or a ` ```math `
+  block, as display math, and `$...$` within a line when each dollar hugs the
+  math, so "$5 and $10" stays text; `\$` is a dollar, and code spans and blocks
+  are never math. Mermaid runs in its strict mode, and KaTeX with `trust` off,
+  so neither runs script or loads anything. Each library loads from the server
+  the first time a message needs it; until then, and if it cannot load, the
+  source shows. In the terminal both stay as written.
+
+  A ` ```diff-files ` block names two files on disk, one `old: <path>` and one
+  `new: <path>` line, each relative to the session's directory. When the hooks
+  record the message or the question holding it, they run `threads-server snap`,
+  which copies each named file under the sha256 of its bytes (text up to 1 MiB)
+  into `<threads dir>/files/<session id>/`, and keep what became of each path in
+  the message's or the question version's `files`: `{"sha", "size"}`, or
+  `{"missing": true}` (drawn as an empty file, for a file added or deleted),
+  `{"large": n}`, `{"binary": true}` or `{"error": "..."}`. The page reads the
+  two copies, diffs them by line, and draws the diff with three unchanged lines
+  around each change; **Expand** shows the whole file and **Side by side** puts
+  the old file and the new one in two columns. The copies keep showing what the
+  block showed when Claude wrote it, however the files change later. A session's
+  copies are deleted once it took none for 30 days. In the terminal the block
+  shows as written.
+
+  A section of Claude's instructions of its own, Showing diffs, says when to use
+  each kind: ` ```diff-files ` for two files on disk, a tool's own output pasted
+  unchanged in a ` ```diff ` block for a change a tool can print, and a
+  ` ```diff ` block written by hand only for a change that exists nowhere yet.
+
+  Each session has a **shared folder**, `<threads dir>/shared/<session id>/`,
+  which the hooks make as the session starts (`threads-server shared`), and
+  which a section of Claude's instructions, Sharing files, names by its real
+  path. Claude writes files there for you, such as a report, generated pages or
+  images, and links them in a message with a `shared:` address relative to the
+  folder: `[the report](shared:report/)` for a folder,
+  `[summary](shared:report/summary.md)` for a file. The page draws the link as
+  one that opens a file browser over the page, a phone's whole screen, showing
+  the folder as it is now: a path of links to each folder above, a folder's
+  entries with their sizes and times, a text file with line numbers, a Markdown
+  file rendered (with **Source** for its text, and its links to files beside it
+  opening in the browser), an image as an image, a video (MP4, M4V, WebM, MOV,
+  OGV) as a player, and anything else with a link to download it. The
+  instructions tell Claude to show each picture it means you to look at in the
+  message rather than link it. An image link,
+  `![a chart](shared:charts/runs.png)`, draws the image in the message itself,
+  as wide as the message allows, and a press opens it in the browser; one the
+  folder no longer holds shows its words. Images written on one line, with
+  nothing else in the paragraph, sit side by side, each shrinking to fit. An
+  image link to a video, `![the run](shared:clips/run.webm)`, plays it in the
+  message with its controls, never on its own, with its words below linking to
+  the browser. The server answers a player's byte ranges, so seeking works and a
+  phone's browser plays it, and sends a file in pieces rather than reading it
+  whole. An image link to anywhere else stays a link, so the page loads nothing
+  from other sites. In the terminal an image link is a link to the file. Text
+  over 1 MiB, or an image over 8 MiB, first says how big it is, with **Show it
+  anyway**. **Reload** reads it again. The browser's Back steps back through the
+  folders and files it showed, and from the first one closes it; Forward goes
+  again. Escape, **Close** or a press outside closes it at once. In the terminal
+  the link opens the file itself (`file://`). Nothing outside the folder is
+  served: the server resolves each path, symlinks included, and refuses one that
+  leads out, and a folder's listing leaves out entries that do. A file's own
+  bytes go to the browser only as an image, a video or a download, under a
+  policy that sandboxes it, so nothing a shared file holds runs on the page. A
+  session's shared folder is deleted when no process runs it and none started it
+  for 30 days.
+
+  Claude Code writes a session's system prompt at its start and at each
+  compaction, and `/reload-plugins` does not write it again. So the hooks note
+  which text of the instructions the prompt carries, when a process starts and
+  after each compaction, and when the plugin runs with instructions that differ,
+  your next message, typed or sent from the browser, brings each changed section
+  beside it, once, marked as replacing the one in the system prompt.
+
+- `/api/sessions`: JSON, newest write first. Each session has `session`, `name`,
+  `cwd`, `running`, `working` (a turn of its main conversation runs now, in a
+  running process), `background` (the background work, such as subagents and
+  background commands, still in flight when its last turn ended, each
+  `{"type", "description"}`; empty unless it runs), `waiting` (open questions
+  that wait on you), `unread` (threads with an entry you have not seen),
+  `threads` and `updated`.
+- `/api/s/<session id>`: the same row, with `book`, the session's book as the
+  store holds it, `drafts`, the answers drafted on its cards by question (as the
+  hooks keep them, `{"picks": [...], "note": "..."}`, with `revision` for one
+  made on a revised question), `outbox`, the messages queued for it that it has
+  not taken yet, and `verbs`. A book kept in another shape (threads that hold
+  their own entries, for one) is served as it is, not converted. `verbs` is the
+  first word of each status and of each closed thread's outcome, lower-cased,
+  once each, in the order each first appeared in the session: the book's
+  `status` and `closed` events by id, then the threads' current statuses and
+  outcomes that no event shows. Every client that colors a verb by its place in
+  this list agrees on the order.
+- `/api/s/<session id>/transcript`: the conversation, from the session's
+  transcript, as `{"rows": [...], "more": false}`. Each row has `n` (its place,
+  counting from 1) and `kind`, and `at` (an ISO time) when the transcript gives
+  one:
+  - `prompt`: `text`, and `origin` (such as `human`, `plugin` or `peer`) when
+    the row names one.
+  - `text`: a piece of Claude's reply, with `text` and `uuid`, the transcript
+    row's, which is the `uuid` of the book's message made from it.
+  - `tool`: a tool call, with `id`, `name`, `summary` (its command, file,
+    pattern or description, cut to 120 characters) and `error`, true when the
+    result was an error. The result's output is never sent.
+  - `notice`: a background task's notification or status, `text` cut to 300
+    characters.
+
+  Thinking, subagents' rows and meta rows are left out, and a text is cut at
+  20000 characters. `?after=<n>` returns only the rows after row `n`, and
+  `?limit=<m>` (at most 2000, the default) at most `m` rows; `more` says whether
+  rows remain. A page that follows a session keeps the last `n` it got and asks
+  again with it. The server keeps the rows of the transcripts it read last and
+  reads only the lines appended since (a line counts once it ends with a
+  newline); a file that shrank, or another file in its place, is read anew. A
+  tool call's `error` can turn true on a row a page already holds, so a page
+  that wants it right asks again from the start. It answers 404 for a session
+  without threads or a transcript.
+
+- `/api/s/<session id>/file/<sha256>`: the copy of a file that a
+  ` ```diff-files ` block named, as text; 404 when there is none.
+
+- `/api/s/<session id>/shared/<path>`: a folder of the session's shared folder,
+  as `{"kind": "dir", "entries": [{"name", "kind", "size", "mtime"}]}` (folders
+  first, at most 2000, with `more` for the rest), or a file in it, as
+  `{"kind": "file", "size", "mtime", "type"}`, where `type` is `text` (with
+  `text`, for UTF-8), `image`, `binary`, `large` (text over 1 MiB, whose text
+  comes with `?full=1`) or `other`. 403 for a path that leads out of the folder
+  (a `.` or `..` segment, an encoded separator or NUL, an empty segment, or a
+  symlink out), 404 for nothing there.
+
+- `/api/s/<session id>/raw/<path>`: a file of the shared folder itself: an image
+  or a video (by its extension) as its own type, with `Accept-Ranges: bytes` and
+  a single `Range` answered with 206 (416 past the end), anything else, or any
+  file with `?download=1`, as a download (`Content-Disposition: attachment`).
+  Each is sent with `Content-Security-Policy: sandbox; default-src 'none'; ...`,
+  `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Resource-Policy: same-origin`.
+
+- `/vendor/<tag>/<library>/<file>`: the libraries the page loads for diagrams
+  and math (Mermaid, and KaTeX with its stylesheet and fonts), read when the
+  server starts. The tag is a hash of their contents, which the server writes
+  into the page as it reads it, so under the current tag a file is sent with
+  `Cache-Control: public, max-age=31536000, immutable`, and under any other (a
+  page from before a restart) with `no-store`. Script and stylesheets go gzipped
+  to a browser that takes it.
+
+- `/events`: server-sent events, polled twice a second. A `change` event's data
+  maps each session that changed to the kinds of what did: `book`, `row` (its
+  name, whether it runs or works, its background work), `drafts`, `outbox` and
+  `transcript` (its size). The page fetches the session again for any kind but
+  `transcript`, and only the conversation's new rows for `transcript`, one fetch
+  at a time. An unnamed event after it lists the same sessions' ids.
+
+A JSON answer longer than 64 KiB goes gzipped to a client whose
+`Accept-Encoding` takes it. The server keeps a log of each POST, and of each
+other request that took a second or more, in `requests.log` in its folder: a
+line of JSON each, with the time, method, path, status, duration in
+milliseconds, the peer's address and any `X-Forwarded-For`. Past 256 KiB the
+file becomes `requests.log.1`, replacing the one before. A request that fails on
+the server answers 500 and is kept too, with an `error`: the exception and the
+line it was raised from.
+
+The outbox carries what the browser sends a session: messages for its agent, and
+the read marks and drafts you made there, which the session's hooks apply so
+that the browser and the terminal agree. It is kept in the server's own folder
+(`THREADS_DIR`, by default `~/.claude/threads`, in `outbox/<session id>.json`),
+never in the plugin store. Each entry gets an `id` that counts up within the
+session and is never reused, and an `at`. Delivery is at least once:
+
+- `POST /s/<session id>/messages` with a JSON body `{"text": "..."}` (not empty,
+  at most 100000 characters) queues a message and answers with it: `id`, `text`
+  and `at`.
+- `POST /s/<session id>/read` with `{"ids": [...]}` (1 to 10000 entry ids of the
+  book) queues a read mark: `{"id", "kind": "read", "ids", "at"}`. The session
+  marks those entries read, wherever another thread holds them too.
+- `POST /s/<session id>/drafts` with `{"question": "q3", "draft": ...}` queues a
+  draft: the session sets that card's draft to
+  `{"picks": [...], "note": "..."}`, with `"none": true` for a checklist sent
+  with nothing checked and `"revision": n` for a draft made on a revised
+  question, or clears it with `null`.
+- `POST /s/<session id>/reload` (any JSON body) queues a reload of the plugins,
+  `{"id", "kind": "command", "command": "reload-plugins", "at"}`, unless one is
+  queued already, which it answers with instead. It is the only command the page
+  can run, and only in a session that is running (409 otherwise). The session
+  acks it before it runs `/reload-plugins`, since the reload replaces the hooks
+  that run it, and a session's answer from `GET /api/s/<session id>` says
+  `"reloading": true` while one is queued.
+- `GET /s/<session id>/outbox` is a server-sent event stream for the one
+  consumer in that session. It sends every queued entry that was not acked, each
+  once per connection, as `id: <n>` and the entry as JSON in `data:`, and then
+  each new one as it arrives.
+- `POST /s/<session id>/outbox/<id>/ack` marks it applied and drops it; a second
+  ack is harmless. A consumer that reconnects, or dies before it acks, is sent
+  the entry again, so it keeps the ids it handled and skips repeats. The threads
+  hooks keep the messages they submitted and have not acked in the session's
+  state, which outlives a reload of the plugin: a message is submitted once,
+  even when the plugin reloads while it waits for the running turn to end.
+- A POST needs a `Host` of `127.0.0.1` or `localhost`, an `Origin` that is
+  absent or the server's own (`http://127.0.0.1:<port>` or
+  `http://localhost:<port>`, or a listed name at any port), and
+  `Content-Type: application/json`, so a page of another site cannot queue a
+  message (its JSON POST needs a preflight that the server never answers). Any
+  local process can still post, as any can read the store.
+
+Each session delivers its own messages:
+
+- At its start, with the `server` setting on, the session runs
+  `threads-server follow <session id>`. That makes sure the server runs, now and
+  every 30 seconds, and prints each entry the outbox holds for the session as a
+  line of JSON: `{"id": 7, "text": "..."}` for a message, and the entry as
+  queued, without `at`, for a read mark or a draft.
+- The hooks apply each read mark and draft, then ack them together with
+  `threads-server ack <session id> <id>...`. They keep the session's drafts in
+  the plugin store too, as `drafts:<session id>`, half a second after each
+  change, which is what `/api/s/<session id>` serves.
+- The hooks submit each message as your own prompt
+  (`$.prompt.submit({ text, asUser: true })`), so Claude reads it as words you
+  typed. The browser builds a message's answers from the drafts it shows, so the
+  drafts of the questions it answers are cleared first, and the prompt goes as
+  the browser wrote it. One sent while Claude works waits, and starts a turn of
+  its own once the session is idle; the questions it answers are marked sent and
+  on their way as soon as the follower prints it, even while it waits behind
+  another. Once submitted, `threads-server ack <session id> <id>` drops it from
+  the queue.
+- A message whose submission failed stays queued, and the follower, started
+  again, prints it again.
+- The transcript draws a delivered message with a
+  `Prompt from the threads plugin` label, which shows even where a filter hides
+  the row.
+
 ## Known limits
 
+- When a drawing of the plugin's fails, or outruns the time Claude Code gives
+  it, Claude Code draws that row itself, and a prompt goes on without the
+  threads' context. threads then says what failed, once, as a dim line in the
+  transcript that Claude does not read.
+
+- Filtering needs the fullscreen layout: the terminal's main screen prints the
+  transcript into its scrollback, which no plugin can draw again.
+- A subagent's transcript, opened from the tasks list, holds no threads. While
+  one is in view, the plugin steps aside: the transcript draws whole, the band
+  draws nothing of its own, and a prompt goes to the agent as typed. Back on the
+  main conversation, the filter holds again. The plugin learns of the switch
+  from the band, so the rows catch up a moment later.
+- The main view is placed by estimating rows from text, so the Unread line lands
+  near the middle of the screen, not on it.
 - The tags are plain text in the replies, so a session without the plugin shows
   them as typed.
 - Text Claude only thinks, and never writes as reply text, files nothing. When a

@@ -17,6 +17,7 @@ claude plugin test tidy
 python3 -m unittest discover -s haskell/tests
 python3 -m unittest discover -s rootcause/tests
 python3 -m unittest discover -s runway/tests
+python3 -m unittest discover -s threads/tests
 python3 -m unittest discover -s tidy/tests
 npx prettier --check .
 ```
@@ -124,6 +125,71 @@ npx prettier --check .
 
 ## threads
 
+- The web page's diagrams and math come from libraries kept in
+  `threads/web/vendor/` as their authors publish them, each with its license:
+  Mermaid 12.4.0 (`mermaid/mermaid.min.js`, from the npm package's `dist/`) and
+  KaTeX 0.19.1 (`katex/katex.min.js`, `katex.min.css` and the `.woff2` files of
+  `fonts/`, from its `dist/`). To update one, unpack the new version with
+  `npm pack <name>@<version>`, copy the same files over, update the versions
+  here, and check a diagram and a formula in the web fixture in light and dark
+  themes. The server names them by a hash of their contents, so a browser never
+  keeps an old copy. Prettier skips the folder.
+- `threads/bin/threads-server` has its tests in
+  `threads/tests/test_threads_server.py`
+  (`python3 -m unittest discover -s threads/tests`), on scratch Claude Code
+  folders with invented sessions. It reads files that Claude Code writes and
+  documents nowhere, checked against 2.1.330:
+  - The plugin store, `~/.claude/plugins/store/threads_<install>.json`: a JSON
+    object whose `sessions` maps a session id to the time of its last write, and
+    whose `book:<session id>` holds the book (the types in
+    `threads/types/index.d.ts`). There is one file per install source, so a
+    session can appear in two. A file can be caught mid-write, in which case the
+    server keeps what it read before. The server never writes it.
+  - The unread count in `unread_threads` repeats `isRead` from `hooks/model.ts`,
+    so change them together.
+  - The transcript and the live registry (`~/.claude/sessions/<pid>.json`), as
+    for rootcause's server.
+  - The transcript route (`transcript_rows`) reads each line of the JSONL
+    transcript, checked against 2.1.332: an assistant row holds one block in
+    `message.content` (`text`, `thinking` or `tool_use` with `id`, `name` and
+    `input`), with the row's `uuid`; a user row holds a string or blocks, and a
+    result comes as a `tool_result` block with `tool_use_id` and `is_error` in a
+    user row; `origin.kind` names a user row's sender, and `task-notification`
+    marks a background task's notice; `isMeta` and `isSidechain` mark rows that
+    are not the conversation; a `task_status` attachment carries `description`
+    and `status`. A row of another shape is left out, so a change in these shows
+    as missing rows, not an error.
+  - The book has no flag for a running turn: `turn.n` counts the user's prompts,
+    and `finishedTurn` is the count when a thread last closed or a question was
+    last settled, not when a turn ended. So the hooks write
+    `working:<session id>` to the store, true at the main conversation's
+    `turn.start` and false at its `turn.complete` and at the session's end, and
+    the server reads that, with `running`. The test kit cannot raise turn
+    events, so no register test covers those two hooks.
+- The system prompt, checked live on 2.1.332 with a headless `claude -p` run of
+  a scratch plugin: `prompt.section` fires only for core's named sections, never
+  for the sections a plugin's `prompt.compose` adds, which go out as composed;
+  and the prompt is rendered at a session's start and at each compaction, never
+  at `/reload-plugins`. `prompt.compose` is also called again when the tool list
+  changes, and its answer is not sent: the session keeps the prompt it rendered.
+  So the plugin's changed instructions reach a running session as
+  `prompt.submit` context (`sectionUpdates`), against a record of section
+  digests written only where a render is known to be sent: at the process's
+  first `session.start`, after a compaction, and when `sectionUpdates` brings
+  them. The test kit has no core composer, so no register test can show these
+  facts. The live check `threads/tests/live/prompt_sections.py` checks the first
+  and the recompose, that `prompt.submit` context reaches the model, and that a
+  row a plugin appends at its own prompt's row does too.
+- The session-start hook runs `threads-server follow` with `$.process.spawn` and
+  submits each message it prints. Under `claude plugin test` nothing of the host
+  runs, so the tests answer `process.spawn` and `process.run` themselves. Two
+  processes on one session (a resumed session still open elsewhere) would each
+  follow it, and each would submit the same message once. A message from the
+  browser is the one prompt threads submits itself, so it draws with the
+  plugin's label described below, and its context (the threads, the waiting
+  questions, changed sections) goes in as a user row the hooks append at its
+  prompt row, since the `prompt.submit` hook leaves the plugin's own prompts
+  alone (below).
 - Facts it relies on that can change without an error, checked against the
   transcript of a live session on 2.1.322. The register test "real row shapes"
   pins them.
@@ -136,54 +202,102 @@ npx prettier --check .
   - A message typed while a turn runs raises `prompt.submit` with `turnId` and
     joins the turn as an attachment row named `queued_command`, whose content is
     the engine's rendering, which contains the typed text.
-  - A plugin's own `$.prompt.submit` does not run its own `prompt.submit` hook.
+  - A plugin's own `$.prompt.submit` need not run its own `prompt.submit` hook:
+    on 2.1.332 the browser's messages never did, and the live check reports
+    whether its probe's prompt did. Its prompt row does reach the plugin's
+    `session.append` hook, and a user row `$.session.append` adds there goes out
+    with that prompt's request.
   - A transcript message's `ui.render` `requestId` is its row's `uuid`, which
     `$.ui.scroll` takes.
   - `classic.Stop` with `block` continues the turn.
-- A pane has one text field, at its foot, unframed. The engine's `Input` wraps
-  and grows only while the boxes around it inset it by 2 columns or less; past
-  that it stays one row and cuts its text with an ellipsis. Keep every `Input`
-  out of padded or bordered Boxes.
-- Pane fields stay uncontrolled: no `value` that echoes what `onInput` stored.
-  The echo lands a key or more behind fast typing, and the engine takes a
-  changed value over what was typed since, so keys are lost.
-- The engine keeps a field's text by its key, across redraws and unmounts,
-  empties it on Enter, and draws `value` only when it differs from what it last
-  drew under that key. A field that must open on `value`, as a question's field
-  opens on its kept note, needs a key never drawn before: `fieldKey` takes a
-  generation per target. A note's moves on each time the field is pointed at it;
-  a thread's or subthread's only when its field sends, so pointing at a question
-  and back returns to the thread's key, with what was typed there.
-- How the engine treats a plugin's `$.prompt.submit` after an interrupt, checked
-  on Claude Code 2.1.323; its declarations do not say it.
-  - Interrupting a turn (Esc or Ctrl+C) sets a Stop for the session and discards
-    every plugin prompt queued behind the turn. A queued `$.prompt.submit` then
-    settles with a drop, and nothing shows it to the person. A typed prompt
-    queued the same way goes back into the prompt box.
-  - While the Stop stands, every plugin submit is dropped at once. A typed
-    prompt lifts it, and so does a plugin submit made while the person's press
-    or Enter is still dispatched.
-  - That dispatch ends at the handler's first wait. So the pane calls
-    `$.prompt.submit` before it awaits anything (`submit`, the field's `send`,
-    `sendAnswers`), building the message from what it last drew. Words that do
-    not enter go back into their field, or the prompt box, with a toast. The
-    register tests' fake engine models the Stop and the queue.
-- An optional live check, `python3 -I threads/tests/live/pane_focus.py`, runs a
-  real Claude Code session on a small model in tmux and checks that the pane's
-  field keeps the keyboard while questions are filed above it. It spends usage
-  and takes about two minutes; `threads/tests/live/README.md` describes it.
-  - `--fast` checks fields with keys sent as fast as tmux can, and with a text
-    past twice the field's width.
-  - `--notes` keeps a note through a card's ✎ by mouse and checks that each
-    reopening shows it, which the unit tests cannot see.
-  - `--links` clicks a thread's and a question's reference in a reply's prose in
-    the transcript and checks that each opens the pane there, then ← and →.
-  - `--split` drags the divider between the list and the thread by mouse, and
-    presses its round auto-size button.
-- The README's GIF in `threads/docs/media/` comes from
-  `python3 -I threads/docs/media/record.py`. It runs a real Claude Code session
-  in kitty on a virtual X display (Xvfb) on a copy of
-  `threads/docs/media/project/`, types the request, and works the pane with the
-  mouse while ffmpeg records it. It spends usage, and Claude's replies differ
-  from run to run, so look at each frame before keeping a take. Record again
-  after a change to how the pane draws.
+- Facts about filtering the transcript, checked live on 2.1.330.
+  - A transcript row whose `ui.render` hook returns an empty tree draws nothing:
+    hidden rows leave no blank line or gap between the rows around them.
+  - `$.ui.scroll` moves the transcript only while the person's press is still
+    dispatched: `filterTo` calls it before it awaits anything. Called after a
+    wait, it answers `{ deny: "not person-initiated" }`. A `{ key }` target in a
+    transcript row is denied as well, so the plugin scrolls to rows by
+    `requestId` and estimates their heights (`scrollFor`, `aboveMiddle`).
+  - The scroll is applied after the redraw that the filter's change causes, and
+    a row taller than the window shows its top.
+  - `e.viewport.isFullscreen` is false on the terminal's main screen, where the
+    plugin does not filter (`filters`).
+  - In fullscreen, a process keeps drawing the rows from before a compaction it
+    made; a new process (`--continue`, `--resume`) draws only what the
+    compaction kept and the rows after it, so the Earlier block stands in for
+    the rest.
+  - The band gets `ui.scroll` from the wheel only while its tree is taller than
+    `maxRows`; the engine then draws its own `↓ n more` row and scrolls the
+    whole tree. So the band's list draws whole and leaves the scrolling to the
+    engine, with no titles pinned.
+- A prompt a plugin sends with `$.prompt.submit` draws in the transcript with a
+  `Prompt from the <name> plugin` label beside the `UserMessage` site, read from
+  the engine of Claude Code 2.1.332. A hook's tree replaces only the site, so a
+  row the filter hides with an empty tree still shows its label, and no render
+  component covers the label. So threads sends no prompt of its own: Send
+  answers fills the prompt box (`sendAnswers`), and the person's Enter sends it
+  as typed. A message from the browser is the exception: it has no prompt box to
+  go through.
+- Facts about what drawing costs, read from the engine of Claude Code 2.1.332;
+  its declarations do not say them.
+  - A state read copies the whole value into the plugin: a structured clone to
+    the hooks worker, then a copy into the plugin's context, with no cache by
+    version. A `derive` copies each of its sources on every read. A long
+    session's book takes milliseconds to read.
+  - A state write redraws every drawing that read the key, even when the value
+    did not change.
+  - The transcript mounts every row whose hook drew an empty tree between the
+    rows it shows, since it counts them as no height, so a filtered view of a
+    long session mounts thousands of hidden rows.
+  - So no transcript row reads the book. Each reads `rowIndex` and its own
+    member of `rows` (an ask's row, its question's member of `questions`), which
+    `writeRows` writes from the book after each change of it, only where they
+    changed; only the first row drawn after a compaction reads the book, for the
+    Earlier block. A change that leaves the book as it was writes nothing
+    (`writeBook`). The register test "a row's drawing reads none of the book"
+    counts the reads and writes.
+- Only the band (`AbovePrompt`) and a pane are told which transcript the main
+  view shows (`e.props.view.agentId`, set while a subagent's is in view, checked
+  on Claude Code 2.1.332); transcript rows and `prompt.submit` are not. The band
+  writes it to `viewing` a moment later (`noteViewing`), and the rows and the
+  prompt hook read that. At every drawing the band compares what it is told with
+  what `viewing` holds, and writes again until they agree.
+- A write made from a timer that a drawing set, with that drawing's `$`, is
+  refused (`denied: it was made while ui.render is being dispatched`) while a
+  drawing is under way, checked on Claude Code 2.1.332. In a long session the
+  main view is drawing most of the time, so these writes often fail: the view
+  note, the read marks (`noteSeen`), `cardsShown`, the store's copy of the book
+  and the rows' state. Each is tried again `RETRY_MS` later until it lands
+  (`writeFailed` notes the refusal in the debug log). The register tests' engine
+  cannot refuse a write, so no test covers the retries.
+- A hook that throws or outruns its budget (10 seconds of its own time, and 30
+  seconds of `$` calls on `ui.render`, on Claude Code 2.1.332) is skipped: the
+  engine draws the row itself, and `prompt.submit` passes the prompt on without
+  the threads' context. Every drawing hook and the prompt hook carry a `.catch`
+  that says so once in the transcript (`hookFailed`), as do a failed write of
+  the rows' state and a card drawn from the book because its member was missing
+  (`logOnce`). A key of the rows' state counts as written only once its write
+  lands.
+- A row's drawing reports whether it is on screen, but the plugin writes what it
+  learns from that (read marks, `cardsShown`) a moment later from a timer
+  (`noteSeen`, `noteCard`), not from inside the drawing: in the register tests'
+  engine, a state write made while a row draws does not reach the band.
+- A typed prompt that a `prompt.submit` hook drops, checked on Claude Code
+  2.1.331: the transcript gains a `Prompt dropped by a hook: <reason>` row, and
+  the text goes back into the prompt box once the hook has answered, so a
+  `$.prompt.fill` made inside the hook is undone. The plugin empties the box a
+  moment later (`emptyBox`) when it keeps notes on their cards.
+- An optional live check, `python3 -I threads/tests/live/filter_view.py`, runs a
+  real Claude Code session on a small model in tmux. It presses threads' rows in
+  the band and checks that the main view shows only that thread, that the band
+  names the filter, and that the Unread line lands near the middle of the
+  screen. It spends usage and takes a few minutes;
+  `threads/tests/live/README.md` describes it.
+- The browser tour's GIFs come from `threads/docs/media/web/`: `run.mjs` plays
+  `script.mjs`, an invented session in which both the person's steps and
+  Claude's are scripted, against the real web UI and a scratch `threads-server`,
+  and `assemble.py` makes a desktop and a phone GIF of each video. It calls no
+  model, and every run makes the same frames; its README says what it needs. The
+  threads README shows copies in the top-level `media/threads-tour/`, kept
+  outside the plugin so that installs do not carry them. Make them again after a
+  change to how the web UI draws.

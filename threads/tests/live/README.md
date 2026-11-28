@@ -1,94 +1,185 @@
-# Live pane check
+# Live checks and the threads server
 
-An optional check, run by hand, that the threads pane's message field keeps the
-keyboard in a live Claude Code session while questions are filed above it. Its
-extra checks cover notes, references, the divider and fast typing, by mouse and
-keys, against the real engine rather than the unit tests' stand-in.
+A live check that loads the threads plugin, `filter_view.py`,
+`midturn_command.py` and `reload_button.py`, starts its Claude Code session with
+`THREADS_PORT` set to a scratch port (`live_server.py`), so the session's
+threads server runs there and the run never reaches the server on 7402 that your
+own sessions use. When it ends, it stops the scratch server and checks that the
+server on 7402 has the version and process it had before the run; if not, the
+run fails. It only reads 7402, with `GET /api/version`. Another session that
+starts a newer threads during the run also changes that server, and fails the
+check too.
+
+# Live filter check
+
+An optional check, run by hand, that a press on a thread's row in the band
+filters the main view to that thread in a live Claude Code session, against the
+real engine rather than the unit tests' stand-in. It checks what the unit tests
+cannot see: which rows the screen draws, the band, and where the scroll leaves
+the Unread line.
 
 It needs `tmux` and a working `claude` on the `PATH`. It runs a real Claude Code
 session on a small model, so each run spends some of your usage. It writes to
-`/tmp/pane-focus-scratch` and to `projects/-tmp-pane-focus-scratch` under the
+`/tmp/filter-view-scratch` and to `projects/-tmp-filter-view-scratch` under the
 Claude Code config folder (`$CLAUDE_CONFIG_DIR`, or `~/.claude`), and removes
-both when it ends, unless you pass `--keep`. The pane keeps its list size and
-the probe session's threads in the plugin's store. A plugin loaded from a folder
-has a store of its own, `plugins/store/threads_inline-*.json` under the config
-folder, and the run puts those files back as it found them when it ends, unless
-you pass `--keep`. An installed threads plugin's store is not touched.
+both when it ends, unless you pass `--keep`. A plugin loaded from a folder keeps
+its threads in a store of its own, `plugins/store/threads_inline-*.json` under
+the config folder, each session's apart. The run's session stays there as a book
+of its own: the run never writes the store back, so a session running the plugin
+from a folder at the same time keeps what it wrote. A store the run made is
+removed when it ends, unless you pass `--keep`.
 
 From the repository root:
 
 ```
-python3 -I threads/tests/live/pane_focus.py [--plugin DIR] [--model MODEL] [--keep] [--notes] [--links] [--split] [--fast]
+python3 -I threads/tests/live/filter_view.py [--plugin DIR] [--model MODEL] [--keep]
 ```
 
 - `--plugin DIR`: the threads plugin folder to load. It defaults to the folder
   that holds this script's `tests/`.
 - `--model MODEL`: the model Claude Code runs on, `haiku` by default.
 - `--keep`: leave the session running to look at by eye, with
-  `tmux -L pane-focus attach`. End it with `tmux -L pane-focus kill-server`, and
-  remove the two folders above yourself.
+  `tmux -L filter-view attach`. End it with `tmux -L filter-view kill-server`,
+  and remove the two folders above yourself.
 
 ## What it does
 
-- It starts Claude Code in a tmux server of its own (`tmux -L pane-focus`), in
-  `/tmp/pane-focus-scratch`.
+- It starts Claude Code in fullscreen in a tmux server of its own
+  (`tmux -L filter-view`), in `/tmp/filter-view-scratch`, 200 columns by 50
+  rows.
 - It uses project settings only, so no installed plugin loads, an installed
   threads included: only the folder given by `--plugin`.
-- It opens thread `probe` in the docked pane and Tabs to the field.
-- From the field it sends a message asking Claude to ask five questions under
-  `probe`, one every few seconds.
-- Meanwhile it types one letter a second into the field, and checks the screen
-  after each letter.
+- It has Claude open threads `alpha` and `beta` and reply under each, and waits
+  for the band's list.
+- It presses `beta`'s row and checks that beta's reply shows, alpha's is hidden,
+  the band's filter line names `beta`, and the Unread line shows.
+- It presses `alpha`'s row, which reads alpha's reply, then the band's
+  `✕ show all`, and checks that the band's filter line goes.
+- It has Claude reply twice more under `alpha`, a short reply and a long one,
+  presses `alpha`'s row again, and checks that the Unread line lands in the
+  middle half of the screen and that beta's reply is hidden.
 
-A run takes about two minutes.
+Presses are mouse clicks, sent as SGR escapes through tmux. A run takes a few
+minutes.
 
 ## Results
 
-- Exit 0, a pass, ends
-  `PASS: all N letters reached the field while 5 questions were filed above it`.
-  After every letter the field showed `⏎ send` and every letter typed so far,
-  and the main prompt was empty.
-- Exit 1, a failure, prints `FAIL` on each letter that landed elsewhere.
-- Exit 2, inconclusive: too few questions arrived while it typed to tell, or
-  `--fast` found no empty field.
+- Exit 0, a pass, prints `ok` for each check and ends `PASS`.
+- Exit 1, a failure, prints `FAIL` on each check that failed, and the row the
+  Unread line was found on.
+- A wait that times out exits with the last screen.
 
-## Extra checks
+# Live prompt check
 
-Each of these runs after a pass, in this order. A failure exits 1, and the
-checks after it do not run.
+`prompt_sections.py` checks the facts about the system prompt that the threads
+plugin relies on and that the unit tests cannot see, since the test kit has no
+core composer: a section a plugin's `prompt.compose` hook adds reaches the
+model; `prompt.section` does not fire for a plugin's own section id; context a
+`prompt.submit` hook attaches reaches the model; a user row a plugin appends
+from its `session.append` hook, at the row of a prompt it submitted itself,
+reaches the model with that prompt; and a `prompt.compose` call made after the
+tool list changed is not the system prompt sent. The plugin brings changed
+instructions to a running session as `prompt.submit` context, records which it
+sent only where a render is known to be sent, and gives the messages it delivers
+from the browser their context as an appended row because of these. Run it
+before a change that relies on how Claude Code builds the prompt, and after a
+Claude Code update that touches it.
 
-- `--notes` works by mouse clicks (SGR escapes through tmux).
-  - It presses the last card's ✎, types `hello` and presses Enter, then picks
-    the card's `( ) Yes`.
-  - It then reopens the note twice, pressing Enter on it unchanged each time.
-    Each reopening must show `hello` in the field.
-  - The engine keeps a field's text by key and empties it on Enter, so a field
-    reopened under a key it already drew opens empty. Only a live run catches
-    this.
-- `--links` checks references in the transcript.
-  - From the field it asks Claude for a reply that names the thread and its
-    first question in its prose (`REFLINK see [[probe]] and q1 here.`).
-  - From the pane's list it clicks `[[probe]]` in the reply, which must open the
-    thread. From the list again it clicks the question's id, which must open its
-    subthread.
-  - A reference drawn with its escapes showing, or not as a link, fails to be
-    found or to open.
-  - It then clicks the pane's ← twice, which must show the list and then the
-    thread, and → once, which must show the list again. The list counts as shown
-    alone while no thread's view is under it.
-- `--split` checks the divider, with the thread open under the list.
-  - It first presses the divider's round ● button, which sizes the list
-    automatically: the list's rows are kept in the plugin's store from run to
-    run, so a run can start with another size.
-  - It drags the divider up a row by mouse: an SGR press, a motion with the left
-    button held, and a release, through tmux. The divider must move up a row.
-  - It then presses ● again, which must move the divider back down.
-- `--fast` checks fast typing.
-  - It Tabs to up to three empty fields. In each it types
-    `the quick brown fox jumps` with no delay between keys, then sends as many
-    backspaces.
-  - It then types a text past twice the field's width.
-  - A field passes when it shows the whole short text, then nothing, and then
-    the long text's end, wrapped rather than cut with an ellipsis.
-  - This catches races that need keys under about 40 ms apart, such as a field
-    whose drawn value lags its typing.
+It needs a working `claude` on the `PATH`. It writes scratch plugins whose hooks
+add marker lines in those ways and runs two headless `claude -p` sessions on a
+small model, each with one plugin loaded. In the first it asks the model to
+repeat the marker lines it can see. In the second the plugin registers a tool at
+the end of the first turn and submits a prompt of its own that asks the same.
+Each run spends three small requests of your usage. It works in
+`/tmp/prompt-sections-scratch` and removes it, and any
+`projects/-tmp-prompt-sections-scratch` under the Claude Code config folder,
+when it ends, unless you pass `--keep`.
+
+```
+python3 -I threads/tests/live/prompt_sections.py [--model MODEL] [--keep]
+```
+
+It prints what the model saw and `ok` or `FAIL` for each fact, and whether the
+engine ran the plugin's own `prompt.submit` hook on its own prompt, which the
+plugin does not rely on. Exit 0 is a pass; 1 means a fact changed, so
+DEVELOPMENT.md and the plugin's route need updating; 2 means the run itself
+failed.
+
+# Live mid-turn command check
+
+`midturn_command.py` checks what Claude Code does with a slash command typed in
+the terminal while a turn runs, which the threads plugin's toast for a command
+that did not run relies on. It runs `/reload-plugins` once while idle, to see
+how a run looks in the transcript, then asks for a turn that runs `sleep 20`
+with the Bash tool and types `/reload-plugins` again while it sleeps. Once the
+turn has ended it reads the session's transcript.
+
+Checked against Claude Code 2.1.332: a slash command typed in the terminal
+during a turn waits in the queue and runs once the turn ends, and the plugin
+shows no toast for it. A slash command sent from elsewhere, such as Remote
+Control, can instead reach the running turn as text and never run, which is the
+case the toast is for. The check cannot send a command that way.
+
+It needs `tmux` and a working `claude` on the `PATH`, and spends one small turn
+of your usage. It loads no plugin unless given `--plugin DIR`, and then watches
+the screen for the threads toast as well. It writes to
+`/tmp/midturn-command-scratch` and `projects/-tmp-midturn-command-scratch` under
+the Claude Code config folder, and removes both, and any plugin store the run
+made, when it ends, unless you pass `--keep`.
+
+```
+python3 -I threads/tests/live/midturn_command.py [--plugin DIR] [--model MODEL] [--keep]
+```
+
+It prints how many times the command ran after the turn, the transcript rows
+that show it joining the turn as text, and, with `--plugin`, whether the toast
+showed. Exit 0 means the command waited and ran once, with no toast; 1 means the
+engine or the plugin did something else, so the plugin's route and
+`docs/reference.md` need updating; 2 means the run itself failed.
+
+# Web page fixture
+
+`web-fixture/serve.py` runs `threads-server` on port 7499 (not the real
+server's 7402) against invented sessions, so the page can be looked at without a
+Claude Code session: `python3 -I threads/tests/live/web-fixture/serve.py`. It
+prints the entry page's URL and the first session's, which holds every kind of
+thread and question card.
+
+With `--large`, the first session is long and busy: a book of about 2 MB and a
+transcript of about 20 MB, which grows by a row every 0.3 seconds while it
+serves. `web-fixture/send_check.mjs` checks the page against it with Playwright:
+it holds each send's POST back for three seconds and checks that the Send button
+says Sending and does nothing more, that the box empties and the message shows
+as Sending within 300 ms, that the message then waits to be delivered, and that
+a failed send gives its text back, in a thread, in the whole conversation and on
+a phone. It also counts what the page fetches in ten seconds while the session
+grows. It prints JSON and exits 1 when a check fails:
+
+```
+python3 -I threads/tests/live/web-fixture/serve.py --port 7493 --large &
+NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/send_check.mjs http://127.0.0.1:7493
+```
+
+`SEND_CHECK_BROWSER` names a Playwright channel such as `chrome`, or a Chromium
+executable, and `SEND_CHECK_SHOTS` a folder for a screenshot of each state.
+
+# Live reload button check
+
+An optional check, run by hand, that the web page's **Reload plugins** button
+runs `/reload-plugins` in a live Claude Code session that loads the threads
+plugin: once, at once while the session is idle, and only after the turn ends
+while Claude works. It posts what the button posts to the session's own scratch
+threads server and reads the session's transcript for runs of the command.
+Checked against Claude Code 2.1.332.
+
+It needs `tmux` and a working `claude` on the `PATH`, and spends a few turns of
+a small model. From the repository root:
+
+```
+python3 -I threads/tests/live/reload_button.py [--plugin DIR] [--model MODEL] [--keep]
+```
+
+`--plugin DIR` defaults to the threads folder that holds this script. It exits 0
+when each reload ran once and when it should, 1 when something else happened,
+and 2 when the run itself failed. Its scratch folder, transcript and store go as
+`midturn_command.py`'s do, under the names `reload-button`.

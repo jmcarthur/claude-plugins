@@ -1,0 +1,959 @@
+// The browser tour: one invented session, played in order, cut into short videos. Both sides are
+// scripted here. A step with `claude` applies Claude's work to the book, as the hooks apply its replies
+// and tool calls; any other step is the person's, done in the page. `hold` is how long, in
+// milliseconds, the state a step reaches shows in the GIF; a step with none shows no frame of its own.
+// A step of `desktop` or `phone` steps runs only in that layout.
+//
+// The person's steps: goto (a path), click or hover (a Playwright selector), type (text, into a
+// selector or the focused field), key (a key name), back (the browser's Back), select (a <select>
+// and its value), scroll (a selector, brought to the view's start, center or end), caption (a line
+// of text over the state as it is, with `at`, a selector to point an arrow at). "{session}" in a path or selector stands for
+// the session's id. README.md beside this file says more.
+// Claude's: says (the person's message, typed elsewhere), reply (text with tag lines), thread, ask,
+// settle (the arguments of the model's tools), working (whether a turn runs), wait (story time that
+// passes, such as "3m"), read: "all" (the person has read everything so far), share (files put in
+// the session's shared folder: path to text).
+
+const REQUEST =
+  "Three things: importing my bank's CSV double-counts transfers between my own accounts; I'd like the monthly report as an HTML page; and test_rollover fails on CI about once a week.";
+
+const session = {
+  id: "3f2a9c1e-7b4d-4c8e-9a61-2f4b8d0e7c15",
+  name: "pocket-ledger",
+  cwd: "/work/pocket-ledger",
+  // What happened before the tour: a release, done and read; then a request that Claude split into
+  // three threads, read; then a question about budgets and news on two threads, not yet read.
+  before: [
+    { says: "Tag the 0.4 release and add its changelog entry." },
+    { wait: "20s" },
+    {
+      thread: {
+        id: "release",
+        title: "Release 0.4",
+        summary: "Tag v0.4.0 and write its changelog entry.",
+        status: "Tagging v0.4.0.",
+      },
+    },
+    {
+      reply:
+        "[[release]]\nTagged v0.4.0 and added its changelog entry: CSV import for three banks, and the new `ledger budget` command.",
+    },
+    { wait: "5s" },
+    { thread: { id: "release", close: "Tagged v0.4.0." } },
+    { read: "all" },
+    { wait: "5m" },
+    { says: REQUEST },
+    { wait: "40s" },
+    {
+      thread: {
+        id: "import-dupes",
+        title: "Transfers imported twice",
+        summary:
+          "A transfer between the user's own accounts shows up in both banks' exports, and the importer books it twice. Done when each transfer is booked once.",
+        status: "Reproducing the double count.",
+      },
+    },
+    {
+      thread: {
+        id: "html-report",
+        title: "Monthly report as HTML",
+        summary:
+          "Render `ledger report` as one HTML page per month. Done when the user is happy with a real month's page.",
+        status: "Choosing how to render.",
+      },
+    },
+    {
+      thread: {
+        id: "flaky-ci",
+        title: "test_rollover fails on CI",
+        summary:
+          "test_rollover fails about once a week on CI and never locally. Done when the cause is fixed, not retried.",
+        status: "Rerunning it under other timezones.",
+      },
+    },
+    {
+      ask: {
+        thread: "html-report",
+        question: "How should the report be rendered?",
+        context:
+          "The report is a table of categories per month, a chart of spending by week, and the budget's remaining balance. It's one page, made by `ledger report --html`, and nothing serves it.",
+        options: [
+          {
+            label: "Jinja2",
+            description:
+              "A template file, with loops and filters. One new dependency, the one most Python projects already know.",
+            preview:
+              "```html\n<table>\n{% for c in categories %}\n  <tr><td>{{ c.name }}</td><td>{{ c.spent | money }}</td></tr>\n{% endfor %}\n</table>\n```",
+            recommended: true,
+          },
+          {
+            label: "string.Template",
+            description:
+              "The standard library's templates: no dependency, but no loops, so the rows are built in Python.",
+            preview:
+              '```python\nrows = "".join(ROW.substitute(name=c.name, spent=money(c.spent)) for c in categories)\npage = PAGE.substitute(rows=rows)\n```',
+          },
+          {
+            label: "f-strings",
+            description:
+              "HTML built in Python code. Quickest to start, hardest to change the look of later.",
+            preview:
+              '```python\nrows = "".join(f"<tr><td>{c.name}</td><td>{money(c.spent)}</td></tr>" for c in categories)\n```',
+          },
+        ],
+      },
+    },
+    {
+      reply:
+        "[[import-dupes]]\nA transfer between two of your accounts appears in both banks' exports, once going out and once coming in, and the importer books both. I'm reproducing it with two of the sample exports.\n\n[[html-report]]\nOne HTML page per month works well for this. Before I build it, one choice for you: q1.\n\n[[flaky-ci]]\n`test_rollover` works out which month a budget rolls over in from today's date. I'm rerunning it under timezones ahead of and behind UTC to catch the failure.",
+    },
+    { read: "all" },
+    { wait: "12m" },
+    {
+      says: "Also, set monthly budgets for my main categories from the last three months.",
+    },
+    { wait: "1m" },
+    {
+      thread: {
+        id: "budgets",
+        title: "Monthly budgets",
+        summary:
+          "Set a monthly budget for each main category from the last three months' spending. Done when every budget is set.",
+        status: "Working out the averages.",
+      },
+    },
+    {
+      ask: {
+        thread: "budgets",
+        question: "What should groceries get each month?",
+        context:
+          "Groceries came to 380, 455 and 410 over the last three months. The other five categories barely moved, so I've used their averages.",
+      },
+    },
+    {
+      reply:
+        "[[budgets]]\nFive of the six are easy: their averages. Groceries jumps around, so that one's your call: q2.",
+    },
+    { wait: "9m" },
+    { thread: { id: "import-dupes", status: "Finding where it's booked." } },
+    {
+      reply:
+        "[[import-dupes]]\nReproduced it: with both sample exports, each of the four transfers is booked twice. Looking for where.",
+    },
+    { wait: "6m" },
+    {
+      reply:
+        "[[flaky-ci]]\nStill passing in UTC-12 through UTC+12. Trying the zones further out next.",
+    },
+  ],
+};
+
+// Another project's session, so that the entry page lists more than one.
+const others = [
+  {
+    id: "9e8d7c6b-5a4f-4f0b-8c6e-1d7a2b9e4f30",
+    name: "garden-planner",
+    cwd: "/work/garden-planner",
+    ago: "26h",
+    before: [
+      { says: "Add frost dates to the planting calendar." },
+      {
+        thread: {
+          id: "frost-dates",
+          title: "Frost dates in the calendar",
+          summary: "Show the last spring frost and first autumn frost.",
+          status: "Fetching dates by postcode.",
+        },
+      },
+      {
+        reply:
+          "[[frost-dates]]\nThe calendar now shades the weeks between the last spring frost and the first autumn frost.",
+      },
+      { thread: { id: "frost-dates", close: "Shipped in the calendar." } },
+      { read: "all" },
+    ],
+  },
+];
+
+// The importer before and after the fix, for the diff-files block: as released, and as it stands.
+const IMPORTER_OLD = `"""Reads bank exports into the ledger."""
+
+import csv
+
+from .model import Entry
+
+
+def read_export(path, account):
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            yield Entry(
+                date=row["Date"],
+                amount=parse_amount(row["Amount"]),
+                payee=row["Description"].strip(),
+                account=account,
+            )
+
+
+def import_all(exports, ledger):
+    for path, account in exports:
+        for entry in read_export(path, account):
+            ledger.add(entry)
+
+
+def parse_amount(text):
+    return round(float(text.replace(",", "")), 2)
+`;
+const IMPORTER_NEW = `"""Reads bank exports into the ledger."""
+
+import csv
+
+from .model import Entry, Transfer
+
+
+def read_export(path, account):
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            yield Entry(
+                date=row["Date"],
+                amount=parse_amount(row["Amount"]),
+                payee=row["Description"].strip(),
+                account=account,
+            )
+
+
+def import_all(exports, ledger):
+    entries = [e for path, account in exports for e in read_export(path, account)]
+    for entry in pair_transfers(entries):
+        ledger.add(entry)
+
+
+def pair_transfers(entries):
+    """Books each transfer between the user's own accounts once: an amount leaving one account
+    and the same amount arriving in another within three days is one Transfer."""
+    pending = {}
+    for e in sorted(entries, key=lambda e: e.date):
+        key = (abs(e.amount), e.account)
+        match = next((p for p in pending.get(abs(e.amount), []) if p.account != e.account and days_between(p, e) <= 3 and p.amount == -e.amount), None)
+        if match is None:
+            pending.setdefault(abs(e.amount), []).append(e)
+            continue
+        pending[abs(e.amount)].remove(match)
+        yield Transfer(source=match if match.amount < 0 else e, target=e if match.amount < 0 else match)
+    for left in pending.values():
+        yield from left
+
+
+def parse_amount(text):
+    return round(float(text.replace(",", "")), 2)
+`;
+
+const FIX = `diff --git a/ledger/importer.py b/ledger/importer.py
+index 4b1e9a0..c27d5f3 100644
+--- a/ledger/importer.py
++++ b/ledger/importer.py
+@@ -1,6 +1,6 @@
+ """Reads bank exports into the ledger."""
+ 
+ import csv
+ 
+-from .model import Entry
++from .model import Entry, Transfer
+ 
+ 
+@@ -18,6 +18,7 @@ def read_export(path, account):
+ 
+ 
+ def import_all(exports, ledger):
+-    for path, account in exports:
+-        for entry in read_export(path, account):
+-            ledger.add(entry)
++    entries = [e for path, account in exports for e in read_export(path, account)]
++    for entry in pair_transfers(entries):
++        ledger.add(entry)
++        # A transfer between two of the user's own accounts arrives once from each bank's export, so pair_transfers books the pair once, as a Transfer, before it reaches the ledger.
+`;
+
+const T = (id) => `.list a[href="#/t/${id}"]`;
+
+// What Claude shares in the last videos: the yearly summary so far, as Markdown, a chart, its data,
+// and a first draft of the page. The chart follows the page's light or dark theme.
+const SUMMARY = {
+  "2026-summary/summary.md": `# 2026 so far
+
+Spending by month, from the imported statements. Transfers between your own accounts are left out. What a month leaves of its budget carries into the next.
+
+| Month | Spent | Budget | Left |
+| --- | ---: | ---: | ---: |
+| January | 2,140 | 2,400 | 260 |
+| February | 1,980 | 2,400 | 680 |
+| March, to the 12th | 870 | 2,400 | 2,210 |
+
+Groceries went up 9% from January to February; everything else held steady.
+
+- [The chart](spending.svg)
+- [The monthly totals](months.csv)
+- [Spending by category](categories.csv)
+- [A first draft of the page](yearly.html)
+`,
+  "2026-summary/months.csv": `month,spent,budget
+2026-01,2140,2400
+2026-02,1980,2400
+2026-03,870,2400
+`,
+  "2026-summary/categories.csv": `month,groceries,rent,transport,eating out,other
+2026-01,410,1100,180,240,210
+2026-02,447,1100,160,95,178
+2026-03,151,0,72,88,559
+`,
+  "2026-summary/spending.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="450" viewBox="0 0 480 300" font-family="sans-serif">
+  <style>
+    .bg { fill: #fbfaf6 } .ink { fill: #22201c } .soft { fill: #55514a } .axis { stroke: #b9b4a8 }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #24221e } .ink { fill: #ece8df } .soft { fill: #b3ada1 } .axis { stroke: #5c574e }
+    }
+  </style>
+  <rect class="bg" width="480" height="300"/>
+  <text class="ink" x="24" y="34" font-size="18" font-weight="700">Spent each month</text>
+  <line class="axis" x1="60" y1="250" x2="456" y2="250"/>
+  <line x1="60" y1="70" x2="456" y2="70" stroke="#d0533f" stroke-dasharray="6 4"/>
+  <text x="456" y="62" font-size="12" text-anchor="end" fill="#d0533f">budget 2,400</text>
+  <rect x="90" y="89" width="80" height="161" fill="#4a7fb8"/>
+  <rect x="210" y="101" width="80" height="149" fill="#4a7fb8"/>
+  <rect x="330" y="185" width="80" height="65" fill="#9db7d4"/>
+  <text class="ink" x="130" y="80" font-size="13" text-anchor="middle">2,140</text>
+  <text class="ink" x="250" y="92" font-size="13" text-anchor="middle">1,980</text>
+  <text class="ink" x="370" y="176" font-size="13" text-anchor="middle">870</text>
+  <text class="soft" x="130" y="272" font-size="13" text-anchor="middle">Jan</text>
+  <text class="soft" x="250" y="272" font-size="13" text-anchor="middle">Feb</text>
+  <text class="soft" x="370" y="272" font-size="13" text-anchor="middle">Mar so far</text>
+</svg>
+`,
+  "2026-summary/yearly.html": `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>2026 so far</title>
+  <link rel="stylesheet" href="report.css">
+</head>
+<body>
+  <h1>2026 so far</h1>
+  <img src="spending.svg" alt="Spent each month">
+  <table>
+    <thead>
+      <tr><th>Month</th><th>Spent</th><th>Budget</th><th>Left</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>January</td><td>2,140</td><td>2,400</td><td>260</td></tr>
+      <tr><td>February</td><td>1,980</td><td>2,400</td><td>680</td></tr>
+      <tr><td>March, to the 12th</td><td>870</td><td>2,400</td><td>2,210</td></tr>
+    </tbody>
+  </table>
+  <script src="sort-table.js"></script>
+</body>
+</html>
+`,
+};
+
+const steps = [
+  // ---------------------------------------------------------------- 1. Coming back to a session
+  { video: "1-coming-back", title: "Coming back to a session" },
+  { goto: "/", hold: 800 },
+  {
+    caption: "Here's every Claude Code session on your computer",
+    at: 'a[href="/s/{session}"]',
+  },
+  { click: 'a[href="/s/{session}"]', hold: 1200 },
+  {
+    desktop: [
+      {
+        caption:
+          "Threads sorts the session's work by whether it's waiting on you or on Claude",
+        at: ".list",
+      },
+    ],
+    phone: [
+      {
+        caption:
+          "Threads sorts the session's work by whether it's waiting on you or on Claude",
+        at: 'a[href="#/t/budgets"]',
+      },
+    ],
+  },
+  {
+    caption: "It marks what you haven't read yet",
+    at: ".row.unread .dot >> nth=0",
+  },
+  {
+    desktop: [{ click: T("budgets"), hold: 600 }],
+    phone: [{ click: 'a[href="#/t/budgets"]', hold: 1200 }],
+  },
+  { scroll: "#card-q2", block: "center", hold: 500 },
+  {
+    desktop: [
+      {
+        caption: "Claude needs a decision. Type your answer right on the card",
+        at: "#note-q2",
+      },
+      { type: "Make it 450 a month.", into: "#note-q2", hold: 600 },
+      { click: '[data-act="send"]', hold: 1400 },
+    ],
+    phone: [
+      {
+        caption: "Claude needs a decision. You can answer right in the thread",
+        at: "#compose",
+      },
+      { type: "Make groceries 450 a month.", into: "#compose", hold: 600 },
+      { click: '[data-act="send"]', hold: 1400 },
+    ],
+  },
+  {
+    claude: [
+      { wait: "20s" },
+      { settle: { question: "q2", answer: "Groceries: 450 a month." } },
+      { thread: { id: "budgets", status: "Setting the six budgets." } },
+      {
+        reply:
+          "[[budgets]]\nGroceries gets 450 a month. Setting all six budgets with `ledger budget set` now.",
+      },
+    ],
+    hold: 1600,
+  },
+  {
+    desktop: [
+      {
+        caption:
+          "Claude takes it from there, and Threads moves it out of your way",
+        at: T("budgets"),
+      },
+      { click: T("import-dupes"), hold: 1200 },
+      {
+        caption: "Then you catch up on what you missed",
+        at: ".unreadline >> nth=0",
+      },
+    ],
+    phone: [
+      { click: "a.back", hold: 1200 },
+      {
+        caption:
+          "Claude takes it from there, and Threads moves it out of your way",
+        at: 'a[href="#/t/budgets"]',
+      },
+      { click: 'a[href="#/t/import-dupes"]', hold: 1200 },
+      { caption: "Then you catch up on what you missed" },
+      { click: "a.back", hold: 1200 },
+    ],
+  },
+
+  // ---------------------------------------------------------------- 2. Answering a question
+  { video: "2-answer", title: "Answering a question" },
+  {
+    desktop: [
+      // The inbox keeps showing the thread it showed before, main: open the one that waits.
+      { click: T("html-report"), hold: 1200 },
+      {
+        scroll: '[data-act="pick"][data-q="q1"][data-i="0"]',
+        block: "center",
+        hold: 600,
+      },
+      {
+        caption:
+          "Claude has a question for you, with a few answers to pick from",
+        at: "#card-q1",
+      },
+      { click: '[data-act="pick"][data-q="q1"][data-i="1"]', hold: 1600 },
+      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1800 },
+      {
+        type: "Keep it to one template file, please.",
+        into: "#note-q1",
+        hold: 600,
+      },
+      {
+        caption: "Pick one. Claude won't see it until you hit Send",
+        at: '[data-act="send"]',
+      },
+      { click: '[data-act="send"]', hold: 1600 },
+    ],
+    phone: [
+      { hold: 1200 },
+      { click: 'a[href="#/t/html-report"]', hold: 1500 },
+      { click: "#card-q1", hold: 900 },
+      {
+        caption:
+          "Claude has a question for you, with a few answers to pick from",
+        at: '[data-act="pick"][data-q="q1"][data-i="0"]',
+      },
+      { click: '[data-act="pick"][data-q="q1"][data-i="1"]', hold: 1600 },
+      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1800 },
+      {
+        type: "Keep it to one template file, please.",
+        into: "#note-q1-p",
+        hold: 600,
+      },
+      {
+        caption: "Pick one. Claude won't see it until you hit Send",
+        at: '[data-act="sendq"][data-q="q1"]',
+      },
+      { click: '[data-act="sendq"][data-q="q1"]', hold: 1600 },
+    ],
+  },
+  {
+    claude: [
+      { wait: "30s" },
+      { settle: { question: "q1", answer: "Jinja2, in one template file." } },
+      {
+        thread: { id: "html-report", status: "Building the report template." },
+      },
+      {
+        reply:
+          "[[html-report]]\nJinja2 it is, in one file: `ledger/templates/report.html.j2`. Building it now.",
+      },
+    ],
+    hold: 1200,
+  },
+  { caption: "Claude takes your answer and gets back to work" },
+
+  // ---------------------------------------------------------------- 3. Reading a fix
+  { video: "3-diffs", title: "Reading a fix" },
+  {
+    claude: [
+      { wait: "2m" },
+      { thread: { id: "import-dupes", status: "Testing the fix." } },
+      {
+        reply: `[[import-dupes]]\nFound it: \`import_all\` adds each export's rows as they come, so a transfer arrives once from each side. The fix pairs a payment out of one of your accounts with the same amount coming into another within three days, and books the pair once:\n\n\`\`\`diff\n${FIX}\`\`\`\n\nThe importer as it stands, against the 0.4 release:\n\n\`\`\`diff-files\nold: ../pocket-ledger-0.4/ledger/importer.py\nnew: ledger/importer.py\n\`\`\``,
+      },
+    ],
+    hold: 1800,
+  },
+  {
+    desktop: [{ click: T("import-dupes"), hold: 1500 }],
+    phone: [
+      { click: "a.back", hold: 900 },
+      { click: "a.back", hold: 1200 },
+      { click: 'a[href="#/t/import-dupes"]', hold: 1500 },
+    ],
+  },
+  { scroll: ".diff", block: "start", hold: 900 },
+  { caption: "Claude shows you its code changes as diffs", at: ".diff" },
+  { caption: "Pop it out if you want more room", at: '[data-act="diffpop"]' },
+  { click: '[data-act="diffpop"]', hold: 1800 },
+  {
+    caption: "Turn on wrapping to read long lines",
+    at: '.dpop [data-act="diffwrap"]',
+  },
+  { click: '.dpop [data-act="diffwrap"]', hold: 2000 },
+  { click: '.dpop [data-act="diffpopclose"]', hold: 900 },
+  { scroll: '.diff:has([data-act="diffview"])', block: "start", hold: 700 },
+  {
+    caption: "Here Claude compares two files on disk",
+    at: '.diff:has([data-act="diffview"])',
+  },
+  {
+    click: '.diff:has([data-act="diffview"]) [data-act="diffpop"]',
+    hold: 1500,
+  },
+  {
+    caption: "So you can put them side by side",
+    at: '.dpop [data-act="diffview"][data-v="side"]',
+  },
+  { click: '.dpop [data-act="diffview"][data-v="side"]', hold: 1600 },
+  {
+    caption: "Or open up the whole file",
+    at: '.dpop [data-act="diffview"][data-v="expand"]',
+  },
+  { click: '.dpop [data-act="diffview"][data-v="expand"]', hold: 2400 },
+  { click: '.dpop [data-act="diffpopclose"]', hold: 900 },
+
+  // ---------------------------------------------------------------- 4. Keeping up
+  { video: "4-keeping-up", title: "Keeping up" },
+  {
+    claude: [
+      { wait: "3m" },
+      {
+        reply:
+          '[[flaky-ci]]\nCaught it: in a timezone ahead of UTC, the test\'s "today" is already tomorrow on the last day of a month, so the budget rolls over a month early. CI runs in UTC+13 on some of its machines.',
+      },
+      { thread: { id: "flaky-ci", status: "Pinning the test's clock." } },
+      {
+        reply:
+          "[[import-dupes]]\nThe importer's tests pass on CI too. The one red run today was [[flaky-ci]]'s, not this change's.",
+      },
+    ],
+    hold: 2000,
+  },
+  {
+    desktop: [
+      {
+        scroll: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"]',
+        block: "center",
+        hold: 900,
+      },
+      {
+        caption: "When Claude mentions another thread, you can follow the link",
+        at: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"] >> nth=-1',
+      },
+      {
+        hover: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"] >> nth=-1',
+        hold: 1200,
+      },
+      { caption: "Hover over it for a quick look", at: ".peek .box" },
+    ],
+    phone: [
+      {
+        scroll: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"]',
+        block: "center",
+        hold: 900,
+      },
+      {
+        caption: "When Claude mentions another thread, you can follow the link",
+        at: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"] >> nth=-1',
+      },
+      {
+        click: '[data-act="chip"][data-kind="t"][data-id="flaky-ci"] >> nth=-1',
+        hold: 1200,
+      },
+      { caption: "Tap it for a quick look", at: ".sheet .panel" },
+    ],
+  },
+  { click: '[data-act="peekopen"]', hold: 2600 },
+  {
+    desktop: [{ click: T("html-report"), hold: 1200 }],
+    phone: [{ click: "a.back", hold: 1200 }],
+  },
+  {
+    claude: [
+      { wait: "4m" },
+      {
+        reply:
+          "[[flaky-ci]]\nThe test now pins its clock to the last day of a month in UTC+13 and in UTC-11, so it fails the same way everywhere, and the rollover code takes the budget's own timezone.",
+      },
+      {
+        thread: {
+          id: "flaky-ci",
+          close: "Fixed: the test relied on the local timezone.",
+        },
+      },
+      { wait: "1m" },
+      {
+        reply:
+          "[[import-dupes]]\nMerged: a transfer between your accounts is booked once, as a Transfer, and the March import no longer counts 14 of them twice.",
+      },
+      {
+        thread: {
+          id: "import-dupes",
+          close: "Fixed: each transfer is booked once.",
+        },
+      },
+    ],
+    hold: 2200,
+  },
+  {
+    caption:
+      "Claude closes finished threads with how they turned out. You can mark them all read in one go",
+    at: '[data-act="markread"][data-g="closed"]',
+  },
+  { click: '[data-act="markread"][data-g="closed"]', hold: 1500 },
+  {
+    desktop: [
+      { type: "report", into: "#find", hold: 600 },
+      { caption: "Type to find a thread", at: "#find" },
+    ],
+    phone: [
+      { type: "report", into: "#find-p", hold: 600 },
+      { caption: "Type to find a thread", at: "#find-p" },
+    ],
+  },
+  { key: "Control+A" },
+  { key: "Backspace", hold: 1200 },
+
+  // ---------------------------------------------------------------- 5. Talking it through
+  { video: "5-talking", title: "Talking it through" },
+  {
+    phone: [
+      {
+        caption: "Light mode, dark mode, or whatever your phone uses",
+        at: '[data-act="theme"]',
+      },
+      { click: '[data-act="theme"][data-v="light"]' },
+      { click: '[data-act="theme"][data-v="dark"]', hold: 1500 },
+      { click: 'a[href="#/t/html-report"]', hold: 1000 },
+    ],
+  },
+  {
+    claude: [
+      { wait: "6m" },
+      {
+        reply:
+          "[[html-report]]\nThe March report is ready at `out/2026-03.html`: the category table, the weekly chart and the remaining balance, from one template. A few things only you can check: q3.",
+      },
+      {
+        ask: {
+          thread: "html-report",
+          question: "Could you look over the sample report?",
+          context:
+            "Open `out/2026-03.html` in your browser. Check off what you've done.",
+          kind: "checklist",
+          options: [
+            {
+              label: "Open it",
+              description: "Check the table and the chart read right.",
+            },
+            {
+              label: "Dark mode",
+              description:
+                "Switch your system to dark mode and look at the chart again.",
+            },
+            {
+              label: "Print preview",
+              description: "Check that it fits on two pages when printed.",
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    desktop: [
+      { scroll: "#card-q3", block: "start", hold: 1200 },
+      {
+        caption: "Not sure what to pick? Ask Claude about it right on the card",
+        at: '[data-bind="chat:q3"]',
+      },
+      {
+        type: "Whose numbers are in the sample?",
+        into: '[data-bind="chat:q3"]',
+        hold: 500,
+      },
+      { click: '[data-act="chat"][data-q="q3"]', hold: 1400 },
+    ],
+    phone: [
+      { click: "#card-q3", hold: 1500 },
+      { click: '[data-act="tab"][data-v="d"]', hold: 800 },
+      {
+        caption: "Not sure what to pick? Ask Claude about it right on the card",
+        at: "#chat-q3-p",
+      },
+      {
+        type: "Whose numbers are in the sample?",
+        into: "#chat-q3-p",
+        hold: 500,
+      },
+      { click: '[data-act="chat"][data-q="q3"]', hold: 1400 },
+    ],
+  },
+  {
+    claude: [
+      { wait: "20s" },
+      {
+        reply:
+          "[[html-report]] [[q3]]\nNone of yours: it's built from `tests/fixtures/march.csv`, a made-up month. I've said so in the question.",
+      },
+      {
+        ask: {
+          thread: "html-report",
+          revise: "q3",
+          changed: "Says where the sample's numbers come from.",
+          question: "Could you look over the sample report?",
+          context:
+            "Open `out/2026-03.html` in your browser. Its numbers are made up, from `tests/fixtures/march.csv`. Check off what you've done.",
+          kind: "checklist",
+          options: [
+            {
+              label: "Open it",
+              description: "Check the table and the chart read right.",
+            },
+            {
+              label: "Dark mode",
+              description:
+                "Switch your system to dark mode and look at the chart again.",
+            },
+            {
+              label: "Print preview",
+              description: "Check that it fits on two pages when printed.",
+            },
+          ],
+        },
+      },
+    ],
+    hold: 2200,
+  },
+  {
+    phone: [{ click: '[data-act="tab"][data-v="q"]', hold: 1200 }],
+  },
+  {
+    caption:
+      "Claude reworded the question. You can still flip back to the old version",
+    at: '[data-act="ver"][data-q="q3"]',
+  },
+  { select: '[data-act="ver"][data-q="q3"]', value: "1", hold: 1800 },
+  { click: '[data-act="backv"][data-q="q3"]', hold: 1000 },
+  { click: '[data-act="pick"][data-q="q3"][data-i="0"]', hold: 600 },
+  { click: '[data-act="pick"][data-q="q3"][data-i="1"]', hold: 600 },
+  { caption: "Claude can also ask for a checklist. Tick off what you've done" },
+  {
+    desktop: [{ click: '[data-act="send"]', hold: 1500 }],
+    phone: [{ click: '[data-act="sendq"][data-q="q3"]', hold: 1500 }],
+  },
+  {
+    claude: [
+      { wait: "30s" },
+      {
+        settle: { question: "q3", answer: "Opened it and checked dark mode." },
+      },
+      {
+        ask: {
+          thread: "html-report",
+          question: "One check left: does it print on two pages?",
+          kind: "checklist",
+          options: [
+            {
+              label: "Print preview",
+              description: "Check that it fits on two pages when printed.",
+            },
+          ],
+        },
+      },
+      { reply: "[[html-report]]\nThanks. One check left: q4." },
+    ],
+  },
+  {
+    desktop: [{ scroll: "#card-q4", block: "center", hold: 1800 }],
+    phone: [
+      { click: "a.back", hold: 900 },
+      { scroll: "#card-q4", block: "center", hold: 1800 },
+    ],
+  },
+  { caption: "Or just reply in the thread", at: "#compose" },
+  { type: "I'll try printing it next week.", into: "#compose", hold: 500 },
+  { click: '[data-act="send"]', hold: 1400 },
+  {
+    claude: [
+      { wait: "20s" },
+      {
+        settle: {
+          question: "q4",
+          hold: "Until the user tries printing next week.",
+        },
+      },
+      {
+        thread: { id: "html-report", status: "Adding a yearly summary page." },
+      },
+      {
+        reply:
+          "[[html-report]]\nq3 is on hold until then. Meanwhile I'm adding a yearly summary page.",
+      },
+      { working: false },
+    ],
+    hold: 1200,
+  },
+  {
+    caption: "Claude put this one on hold, so it stops waiting on you",
+    at: "#card-q4",
+  },
+
+  // ---------------------------------------------------------------- 6. Sharing files
+  { video: "6-sharing", title: "Sharing files" },
+  {
+    claude: [
+      { wait: "9m" },
+      { working: true },
+      { share: SUMMARY },
+      {
+        reply:
+          "[[html-report]]\nThe yearly page has a first cut. Its chart so far:\n\n![Spent each month](shared:2026-summary/spending.svg)\n\nThe numbers behind it and a draft of the page are in [the shared folder](shared:2026-summary/).",
+      },
+      {
+        thread: {
+          id: "html-report",
+          status: "Laying out the yearly page.",
+        },
+      },
+      { working: false },
+      // Read as it arrives, so the unread count does not float over the reply.
+      { read: "all" },
+    ],
+  },
+  { scroll: "[data-mid]:has(img.inimg)", block: "start", hold: 1400 },
+  { caption: "Claude can put pictures right in its replies", at: "img.inimg" },
+  { click: "img.inimg", hold: 1800 },
+  {
+    caption: "They're files Claude saved for you",
+    at: '.shpop .crumbs [data-path="2026-summary"]',
+  },
+  { click: '.shpop .crumbs [data-path="2026-summary"]', hold: 1200 },
+  {
+    caption: "You can look through the rest of them here",
+    at: '.shpop .shlist [data-path="2026-summary/summary.md"]',
+  },
+  {
+    click: '.shpop .shlist [data-path="2026-summary/summary.md"]',
+    hold: 2600,
+  },
+  { click: '.shpop .crumbs [data-path="2026-summary"]', hold: 700 },
+  {
+    click: '.shpop .shlist [data-path="2026-summary/yearly.html"]',
+    hold: 1200,
+  },
+  {
+    caption:
+      "Threads shows web pages as source code and never runs anything in here",
+  },
+  { click: '.shpop button[data-act="sharedclose"]', hold: 1000 },
+
+  // ---------------------------------------------------------------- 7. Diagrams and math
+  { video: "7-diagrams", title: "Diagrams and math" },
+  { scroll: "#compose", block: "end", hold: 600 },
+  {
+    type: "How does what's left carry over?",
+    into: "#compose",
+    hold: 500,
+  },
+  { click: '[data-act="send"]', hold: 1200 },
+  {
+    claude: [
+      { wait: "40s" },
+      {
+        reply:
+          "[[html-report]]\nEach month starts from its budget plus whatever the month before left:\n\n```mermaid\nflowchart LR\n  A[Budget + leftover] --> B{Spent less?}\n  B -- yes --> C[Rest carries over]\n  B -- no --> D[Next month gets less]\n```\n\nSo what's left after month $m$ is\n\n$$L_m = B + L_{m-1} - S_m$$\n\nwhere $B$ is the budget and $S_m$ what you spent. For February that's $2400 + 260 - 1980 = 680$.",
+      },
+      { working: false },
+      { read: "all" },
+    ],
+    hold: 1400,
+  },
+  { scroll: ".mmd >> nth=-1", block: "center", hold: 600 },
+  { caption: "Claude can draw diagrams too", at: ".mmdsvg >> nth=-1" },
+  {
+    caption: "Hit Source to see what it wrote",
+    at: '[data-act="mmdsrc"] >> nth=-1',
+  },
+  { click: '[data-act="mmdsrc"] >> nth=-1', hold: 2200 },
+  { click: '[data-act="mmdsrc"] >> nth=-1', hold: 900 },
+  { caption: "Open it up to see it bigger", at: ".mmdsvg >> nth=-1" },
+  { click: ".mmdsvg >> nth=-1", hold: 2400 },
+  {
+    desktop: [{ click: '.mmdpop button[data-act="diffpopclose"]', hold: 800 }],
+    phone: [
+      { caption: "If it's wide, scroll sideways" },
+      { scroll: ".mmdpop .node >> nth=-1", inline: "end", hold: 1600 },
+      { caption: "Press Back when you're done" },
+      { back: true, hold: 800 },
+    ],
+  },
+  { scroll: ".math-block >> nth=-1", block: "center", hold: 600 },
+  { caption: "And it can write out math", at: ".math-block >> nth=-1" },
+];
+
+export const script = {
+  // Each layout's server listens on its own port, from this one up.
+  port: 7480,
+  start: "2026-03-12T14:05:00-04:00",
+  timezone: "America/New_York",
+  session,
+  others,
+  // The project's files, relative to its folder, for the diff-files block.
+  files: {
+    "ledger/importer.py": IMPORTER_NEW,
+    "../pocket-ledger-0.4/ledger/importer.py": IMPORTER_OLD,
+  },
+  steps,
+};

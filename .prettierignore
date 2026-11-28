@@ -1,2 +1,4 @@
 # Claude Code's plugin types, regenerated whenever a plugin loads from its folder.
 **/.claude-plugin/types/
+# Libraries the web page loads, kept as their authors publish them.
+threads/web/vendor/
