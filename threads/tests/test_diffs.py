@@ -17,22 +17,20 @@ NODE = shutil.which('node')
 
 # Reads the section and the cases from stdin, marks each case, and prints the marks with [ ] around
 # removed words and { } around added ones, or null where the run gets no marks. A case with a third
-# item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number]. A
-# fourth item names the algorithm, histogram by default.
+# item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number].
 HARNESS = r'''
 let input = "";
 process.stdin.on("data", (d) => (input += d));
 process.stdin.on("end", () => {
   const { code, cases } = JSON.parse(input);
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const { streamMarks, lineDiff, setAlgo } = new Function(
-    "esc", code + "\nreturn { streamMarks, lineDiff, setAlgo: (a) => (DIFF_ALGO = a) };")(esc);
+  const { streamMarks, lineDiff } = new Function(
+    "esc", code + "\nreturn { streamMarks, lineDiff };")(esc);
   const show = (h) =>
     h.replace(/<del>/g, "[").replace(/<\/del>/g, "]").replace(/<ins>/g, "{").replace(/<\/ins>/g, "}")
       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   const sign = { ctx: " ", del: "-", add: "+" };
-  const out = cases.map(([dels, adds, whole, algo]) => {
-    setAlgo(algo ?? "histogram");
+  const out = cases.map(([dels, adds, whole]) => {
     if (whole) return lineDiff(dels, adds).map((o) => [sign[o.k] + o.text, o.o ?? null, o.n ?? null]);
     const m = streamMarks(dels, adds);
     return m && [m[0].map(show), m[1].map(show)];
@@ -140,8 +138,8 @@ class StreamMarks(unittest.TestCase):
 
 
 
-def line_diff(a, b, algo='histogram'):
-    [ops] = marks((a, b, True, algo))
+def line_diff(a, b):
+    [ops] = marks((a, b, True))
     return [tuple(op) for op in ops]
 
 
@@ -154,12 +152,8 @@ class LineDiff(unittest.TestCase):
                'int mul(int a, int b)', '{', '    return a * b;', '}', '',
                'int add(int a, int b)', '{', '    return a + b;', '}']
         # The rarest lines anchor the match, so sub stays whole rather than pairing its braces and
-        # blank line with add's; patience anchors on the lines found once, alike here, and Myers,
-        # which finds the fewest edits, pairs them.
-        signs = {algo: [line for line, _, _ in line_diff(old, new, algo)] for algo in ('histogram', 'patience', 'myers')}
-        self.assertEqual(signs['patience'], signs['histogram'])
-        self.assertEqual(signs['myers'][:2], ['-int add(int a, int b)', '+int sub(int a, int b)'])
-        self.assertEqual(signs['histogram'], [
+        # blank line with add's.
+        self.assertEqual([line for line, _, _ in line_diff(old, new)], [
             '-int add(int a, int b)', '-{', '-    return a + b;', '-}', '-',
             ' int sub(int a, int b)', ' {', '     return a - b;',
             '+}', '+', '+int mul(int a, int b)', '+{', '+    return a * b;',
@@ -176,8 +170,8 @@ class LineDiff(unittest.TestCase):
             new = [line for line in old if rng.random() > 0.3]
             for _ in range(rng.randrange(4)):
                 new.insert(rng.randrange(len(new) + 1), rng.choice(pool))
-            cases.extend((old, new, True, algo) for algo in ('histogram', 'patience', 'myers'))
-        for (old, new, _, _), ops in zip(cases, marks(*cases)):
+            cases.append((old, new, True))
+        for (old, new, _), ops in zip(cases, marks(*cases)):
             self.assertEqual([l[1:] for l, o, _ in ops if o is not None], old)
             self.assertEqual([l[1:] for l, _, n in ops if n is not None], new)
             self.assertEqual([o for _, o, _ in ops if o is not None], list(range(1, len(old) + 1)))

@@ -460,11 +460,7 @@ Routes:
   scrolling them sideways, in every diff at once; the page remembers the choice
   in the browser. **Side by side** puts the removed lines on the left and the
   added lines on the right, each run facing the run that replaced it; side by
-  side, the two columns always wrap. A menu on every diff picks the algorithm
-  the page diffs by: **Histogram** (the default), **Patience** or **Myers**. It
-  sets the word marks of every diff and the lines of each ` ```diff-files `
-  block (a pasted diff keeps the lines its tool chose), and the page remembers
-  it in the browser.
+  side, the two columns always wrap.
 
   A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
   theme, with **Source** for its text; one Mermaid cannot read shows its text

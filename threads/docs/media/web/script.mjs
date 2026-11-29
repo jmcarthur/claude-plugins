@@ -184,6 +184,8 @@ from .model import Entry
 
 
 def read_export(path, account):
+    """Yields an Entry for each row of a bank's CSV export, with the amount as a
+    number and the payee trimmed."""
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
             yield Entry(
@@ -195,6 +197,7 @@ def read_export(path, account):
 
 
 def import_all(exports, ledger):
+    """Adds every row of every export to the ledger."""
     for path, account in exports:
         for entry in read_export(path, account):
             ledger.add(entry)
@@ -211,6 +214,8 @@ from .model import Entry, Transfer
 
 
 def read_export(path, account):
+    """Yields an Entry for each row of a bank's CSV export, with the amount as a number
+    in the account's currency and the payee trimmed."""
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
             yield Entry(
@@ -221,18 +226,11 @@ def read_export(path, account):
             )
 
 
-def import_all(exports, ledger):
-    entries = [e for path, account in exports for e in read_export(path, account)]
-    for entry in pair_transfers(entries):
-        ledger.add(entry)
-
-
 def pair_transfers(entries):
-    """Books each transfer between the user's own accounts once: an amount leaving one account
-    and the same amount arriving in another within three days is one Transfer."""
+    """An amount leaving one of the user's accounts and the same amount arriving in another
+    within three days is one Transfer; every other entry passes through as it is."""
     pending = {}
     for e in sorted(entries, key=lambda e: e.date):
-        key = (abs(e.amount), e.account)
         match = next((p for p in pending.get(abs(e.amount), []) if p.account != e.account and days_between(p, e) <= 3 and p.amount == -e.amount), None)
         if match is None:
             pending.setdefault(abs(e.amount), []).append(e)
@@ -243,16 +241,25 @@ def pair_transfers(entries):
         yield from left
 
 
+def import_all(exports, ledger):
+    """Adds every row of every export to the ledger, booking a transfer between two
+    of your own accounts once rather than once from each side."""
+    entries = []
+    for path, account in exports:
+        entries.extend(read_export(path, account))
+    for entry in pair_transfers(entries):
+        ledger.add(entry)
+
+
 def parse_amount(text):
-    return round(float(text.replace(",", "")), 2)
+    return round(float(text.replace(",", "").replace("$", "")), 2)
 `;
 
 const FIX = `diff --git a/ledger/importer.py b/ledger/importer.py
-index 4b1e9a0..c27d5f3 100644
+index 9e14ad5..fb172f2 100644
 --- a/ledger/importer.py
 +++ b/ledger/importer.py
-@@ -1,6 +1,6 @@
- """Reads bank exports into the ledger."""
+@@ -2,7 +2,7 @@
  
  import csv
  
@@ -260,17 +267,40 @@ index 4b1e9a0..c27d5f3 100644
 +from .model import Entry, Transfer
  
  
-@@ -18,6 +18,7 @@ def read_export(path, account):
+ def read_export(path, account):
+@@ -18,11 +18,29 @@ def read_export(path, account):
+             )
  
  
++def pair_transfers(entries):
++    """An amount leaving one of the user's accounts and the same amount arriving in another
++    within three days is one Transfer; every other entry passes through as it is."""
++    pending = {}
++    for e in sorted(entries, key=lambda e: e.date):
++        match = next((p for p in pending.get(abs(e.amount), []) if p.account != e.account and days_between(p, e) <= 3 and p.amount == -e.amount), None)
++        if match is None:
++            pending.setdefault(abs(e.amount), []).append(e)
++            continue
++        pending[abs(e.amount)].remove(match)
++        yield Transfer(source=match if match.amount < 0 else e, target=e if match.amount < 0 else match)
++    for left in pending.values():
++        yield from left
++
++
  def import_all(exports, ledger):
--    for path, account in exports:
+-    """Adds every row of every export to the ledger."""
++    """Adds every row of every export to the ledger, booking a transfer between two
++    of your own accounts once rather than once from each side."""
++    entries = []
+     for path, account in exports:
 -        for entry in read_export(path, account):
 -            ledger.add(entry)
-+    entries = [e for path, account in exports for e in read_export(path, account)]
++        entries.extend(read_export(path, account))
 +    for entry in pair_transfers(entries):
 +        ledger.add(entry)
-+        # A transfer between two of the user's own accounts arrives once from each bank's export, so pair_transfers books the pair once, as a Transfer, before it reaches the ledger.
+ 
+ 
+ def parse_amount(text):
 `;
 
 const T = (id) => `.list a[href="#/t/${id}"]`;
@@ -542,13 +572,13 @@ const steps = [
   },
   { click: '.dpop [data-act="diffwrap"]', hold: 2000 },
   { click: '.dpop [data-act="diffpopclose"]', hold: 900 },
-  { scroll: '.diff:has([data-act="diffview"])', block: "start", hold: 700 },
+  { scroll: '.diff:has([data-v="expand"])', block: "start", hold: 700 },
   {
     caption: "Here Claude compares two files on disk",
-    at: '.diff:has([data-act="diffview"])',
+    at: '.diff:has([data-v="expand"])',
   },
   {
-    click: '.diff:has([data-act="diffview"]) [data-act="diffpop"]',
+    click: '.diff:has([data-v="expand"]) [data-act="diffpop"]',
     hold: 1500,
   },
   {
