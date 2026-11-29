@@ -571,6 +571,11 @@ const steps = [
     at: '.dpop [data-act="diffwrap"]',
   },
   { click: '.dpop [data-act="diffwrap"]', hold: 2000 },
+  {
+    caption: "Or put the two sides next to each other",
+    at: '.dpop [data-act="diffview"][data-v="side"]',
+  },
+  { click: '.dpop [data-act="diffview"][data-v="side"]', hold: 2400 },
   { click: '.dpop [data-act="diffpopclose"]', hold: 900 },
   { scroll: '.diff:has([data-v="expand"])', block: "start", hold: 700 },
   {
@@ -582,12 +587,7 @@ const steps = [
     hold: 1500,
   },
   {
-    caption: "So you can put them side by side",
-    at: '.dpop [data-act="diffview"][data-v="side"]',
-  },
-  { click: '.dpop [data-act="diffview"][data-v="side"]', hold: 1600 },
-  {
-    caption: "Or open up the whole file",
+    caption: "So you can open up the whole file",
     at: '.dpop [data-act="diffview"][data-v="expand"]',
   },
   { click: '.dpop [data-act="diffview"][data-v="expand"]', hold: 2400 },
