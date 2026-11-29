@@ -56,6 +56,7 @@ import {
   promptContext,
   promptRefs,
   recordReply,
+  dropReplyRow,
   attachFiles,
   diffFilesPaths,
   settle,
@@ -117,9 +118,10 @@ const drafts = atom(
   { shape: "drafts-1" },
 );
 // The outbox's messages this session's followers submitted and have not acked yet. A submission
-// resolves only once its prompt enters, and the engine keeps a queued prompt across a reload of the
-// module, whose new follower is printed the entry again: the record outlives the module, so the new
-// follower acks it rather than submitting it a second time.
+// resolves once its prompt enters or is queued behind the running turn, or with a drop when it does not
+// enter (see followOutbox). The engine keeps a queued prompt across a reload of the module, whose new
+// follower is printed the entry again: the record outlives the module, so the new follower acks it
+// rather than submitting it a second time.
 const submitted = atom(
   { plugin: "threads", key: "submitted" } as const,
   { session: "", ids: [] } as { session: string; ids: number[] },
@@ -275,7 +277,7 @@ const inAgentView = async ($: EngineInterface) =>
   (await read($, viewing)).agentId !== undefined;
 
 // What this module last read or wrote of the book, the drafts and the view. A press that sends the
-// person's words must call $.prompt.submit before it awaits anything (see submit), so it builds the
+// person's words must call $.prompt.submit before it awaits anything, so it builds the
 // message from these: what the band and cards drew, and any change already on its way.
 type Tracked = typeof book | typeof drafts | typeof view;
 const seen = new Map<unknown, unknown>();
@@ -321,7 +323,11 @@ function publishDrafts($: EngineInterface) {
 }
 function look<T>($: EngineInterface, a: Atom<T> & Tracked): Promise<T> {
   const reading = (
-    a === book ? read($, book) : a === drafts ? read($, drafts) : read($, view)
+    a === book
+      ? readLive($).then((l) => l.value)
+      : a === drafts
+        ? read($, drafts)
+        : read($, view)
   ) as Promise<T>;
   return reading.then((value) => {
     seen.set(a, value);
@@ -443,6 +449,47 @@ const keeping: { isStale: boolean; timer?: Timer; sessionId?: string } = {
 let following: { stop?: () => void } | undefined;
 // A follower that ended, or could not start, starts again this much later.
 const FOLLOW_RETRY_MS = 5000;
+// A follower holding a message that Claude Code refused tries again when a turn of the session ends, or
+// after this long without one.
+const HELD_RETRY_MS = 60_000;
+// Ends the wait of a follower holding a message, from turn.complete.
+let wakeHeld: (() => void) | undefined;
+const retryHeld = () => {
+  const wake = wakeHeld;
+  wakeHeld = undefined;
+  wake?.();
+};
+// Why this module's follower holds the session's messages, for the page as `held:<session id>`, or
+// undefined while none is held.
+let heldFor: string | undefined;
+async function noteHeld(
+  $: EngineInterface,
+  session: string,
+  reason: string | undefined,
+) {
+  if (reason === heldFor) return;
+  const was = heldFor;
+  heldFor = reason;
+  try {
+    if (reason === undefined) await $.store.delete(`held:${session}`);
+    else
+      await $.store.set(`held:${session}`, {
+        reason,
+        at: await $.clock.now(),
+      });
+  } catch (error) {
+    writeFailed($, "note a held message", error);
+  }
+  if (reason !== undefined && was === undefined) {
+    $.ui.log(
+      `threads: Claude Code refused a message from the web page (${reason}). It stays queued and goes in after the next turn you start.`,
+    );
+    void $.ui.toast(
+      `threads: a message from the web page is held: ${reason}. Type in the terminal, and it goes in after that turn.`,
+      { timeoutMs: 10_000 },
+    );
+  }
+}
 
 // Notes a message as submitted, or as acked or failed, in this session's record. A write that fails
 // costs only the guard against a second submission after a reload, so it never holds a message back.
@@ -459,9 +506,14 @@ const noteSubmitted = (
 
 // Submits each message the browser queued for this session as the person's own prompt, applies each
 // read mark and draft made there, and runs a reload of the plugins asked for there, then acks it so it is
-// not delivered again. A message whose submission
-// failed stays queued, and the next follower prints it again; one an earlier module submitted is the
-// engine's already, and is only acked.
+// not delivered again. A message whose submission failed stays queued, and the next follower prints it
+// again; one an earlier module submitted is the engine's already, and is only acked.
+//
+// $.prompt.submit resolves, not rejects, with `{ drop }` when the prompt does not enter: a hook's
+// refusal, or the engine's own, as after the person interrupts a turn, when Claude Code refuses every
+// plugin's prompt until the person types one of their own. A dropped message is not acked: it stays
+// queued, held, with the reason in the store for the page, and every message after it waits behind it
+// (read marks and drafts still apply). The follower tries again when a turn ends.
 async function followOutbox($: EngineInterface, session: string) {
   const me: NonNullable<typeof following> = {};
   following = me;
@@ -470,6 +522,8 @@ async function followOutbox($: EngineInterface, session: string) {
   while (following === me) {
     try {
       let printed = "";
+      // Set once a message is dropped: the messages and commands after it wait for the next try.
+      let holding = false;
       const stream = $.process.spawn({
         argv: ["python3", "-I", bin, "follow", session],
       });
@@ -482,6 +536,7 @@ async function followOutbox($: EngineInterface, session: string) {
         const applied: number[] = [];
         for (const m of messages) {
           if (done.has(m.id)) continue;
+          if (holding && m.kind !== "read" && m.kind !== "draft") continue;
           done.add(m.id);
           if (m.kind === "read") {
             await change($, (b) => markRead(b, m.ids));
@@ -559,16 +614,27 @@ async function followOutbox($: EngineInterface, session: string) {
             () => undefined,
           );
           await noteSubmitted($, session, m.id, true);
-          try {
-            await $.prompt.submit({ text: m.text, asUser: true });
-          } catch (error) {
+          const giveBack = async () => {
             done.delete(m.id);
             await noteSubmitted($, session, m.id, false);
             await change($, (b) =>
               clearOnItsWay(b, promptRefs(b, m.text).questions),
             ).catch(() => undefined);
+          };
+          let entered;
+          try {
+            entered = await $.prompt.submit({ text: m.text, asUser: true });
+          } catch (error) {
+            await giveBack();
             throw error;
           }
+          if (entered.drop !== undefined) {
+            await giveBack();
+            holding = true;
+            await noteHeld($, session, entered.drop);
+            continue;
+          }
+          await noteHeld($, session, undefined);
           await $.process.run([
             "python3",
             "-I",
@@ -588,6 +654,7 @@ async function followOutbox($: EngineInterface, session: string) {
             session,
             ...applied.map((id) => `${id}`),
           ]);
+        if (holding) break;
       }
     } catch (error) {
       $.ui.log(
@@ -597,7 +664,11 @@ async function followOutbox($: EngineInterface, session: string) {
     }
     if (following !== me) return;
     await new Promise<void>((resolve) => {
-      $.clock.after(FOLLOW_RETRY_MS, resolve);
+      if (heldFor === undefined) $.clock.after(FOLLOW_RETRY_MS, resolve);
+      else {
+        wakeHeld = resolve;
+        $.clock.after(HELD_RETRY_MS, resolve);
+      }
     });
   }
 }
@@ -784,32 +855,82 @@ async function save($: EngineInterface) {
   if (!keeping.isStale) return;
   keeping.isStale = false;
   const id = await sessionIdOf($);
-  const b = await look($, book);
-  // The store is one file of every session's book, held to 4 MiB in all: when this book does not fit,
-  // the books of the sessions started longest ago make room for it, one at a time.
-  for (;;) {
-    try {
-      await $.store.set(`book:${id}`, b);
-      break;
-    } catch (error) {
-      const index = ((await $.store.get(INDEX)) ?? {}) as Record<
-        string,
-        number
-      >;
-      const oldest = Object.entries(index)
-        .filter(([sid]) => sid !== id)
-        .sort((x, y) => x[1] - y[1])[0]?.[0];
-      if (oldest === undefined) throw error;
-      await $.store.delete(`book:${oldest}`);
-      const { [oldest]: _, ...rest } = index;
-      await $.store.set(INDEX, rest);
-    }
-  }
-  // The index lists every session with a book, so that a month's sweep and a full store find it: the
-  // session after /clear has no session.start to list it.
+  await keepBook($, id, await look($, book));
+  // The index lists every session with a record in the store and the time of its last save, so that a
+  // month's sweep finds it (the session after /clear has no session.start to list it), and the server
+  // takes each session's record from the install that saved it last.
   const index = ((await $.store.get(INDEX)) ?? {}) as Record<string, number>;
-  if (!(id in index))
-    await $.store.set(INDEX, { ...index, [id]: await $.clock.now() });
+  await $.store.set(INDEX, { ...index, [id]: await $.clock.now() });
+}
+
+class BookTooLarge extends Error {}
+
+// Each session's book has a file of its own, which `threads-server book` writes in one step, so that no
+// session's book takes room from another's: the store holds 4 MiB for every session of an install. The
+// book only falls back on the store when the file cannot be written at all, and leaves it once the file
+// holds it.
+async function keepBook($: EngineInterface, id: string, b: Book) {
+  let failure: string;
+  try {
+    const ran = await $.process.run(
+      ["python3", "-I", `${$.plugin.root}/bin/threads-server`, "book", id],
+      { stdin: JSON.stringify(b), timeoutMs: 60_000 },
+    );
+    if (ran.exitCode === 0) {
+      if ((await $.store.get(`book:${id}`)) !== undefined)
+        await $.store.delete(`book:${id}`);
+      return;
+    }
+    failure = ran.stderr.trim() || `exit code ${ran.exitCode}`;
+    // Over the most a book may take: the store could not hold it either.
+    if (ran.exitCode === 3) throw new BookTooLarge(failure);
+  } catch (error) {
+    if (error instanceof BookTooLarge) throw error;
+    failure = String(error);
+  }
+  $.ui.log(`threads: writing the book file failed: ${failure}`, {
+    to: "debug",
+  });
+  await $.store.set(`book:${id}`, b);
+}
+
+// The book a session saved: its book file, read in ranges (the file is ASCII, so a range never cuts a
+// character), or else the copy in the store.
+const BOOK_RANGE = 4 * 1024 * 1024;
+async function keptBook(
+  $: EngineInterface,
+  id: string,
+): Promise<Parameters<typeof readBook>[0] | undefined> {
+  try {
+    const ran = await $.process.run([
+      "python3",
+      "-I",
+      `${$.plugin.root}/bin/threads-server`,
+      "book",
+      id,
+      "--path",
+    ]);
+    const path = ran.exitCode === 0 ? ran.stdout.trim() : "";
+    if (path.startsWith("/") && (await $.fs.exists(path))) {
+      let text = "";
+      for (let offset = 0; ; offset += BOOK_RANGE) {
+        const part = (await $.fs.read(path, {
+          offset,
+          length: BOOK_RANGE,
+        })) as string;
+        text += part;
+        if (part.length < BOOK_RANGE) break;
+      }
+      const kept = JSON.parse(text)?.book;
+      if (kept && Array.isArray(kept.threads)) return kept;
+    }
+  } catch (error) {
+    $.ui.log(`threads: reading the book file failed: ${String(error)}`, {
+      to: "debug",
+    });
+  }
+  return (await $.store.get(`book:${id}`)) as
+    Parameters<typeof readBook>[0] | undefined;
 }
 
 function markStale($: EngineInterface) {
@@ -835,40 +956,166 @@ async function change(
   return value;
 }
 
+// A state value holds at most 4 MiB of JSON text, so a book whose JSON is longer than BOOK_WHOLE
+// characters is kept in pieces: its JSON text cut every BOOK_PART characters, each piece a member of
+// bookParts, under a head in the book key that names them. A piece's JSON text is at most twice its
+// length, with each quote and backslash escaped. A smaller book stays whole in the book key, in the
+// shape that code which knows no pieces reads too, as a module copy's last hooks may while a reload
+// brings in the next copy.
+const BOOK_WHOLE = 3.5 * 2 ** 20;
+const BOOK_PART = 2 ** 20;
+const HEAD_SHAPE = "book-parts-1";
+// `write` names the write that set the head, once in all the session's copies of the module.
+type BookHead = { bank: string; parts: number; write: string };
+// Each copy of the module writes its pieces under ids of its own, in two banks that it takes in turn,
+// and one write at a time: a write never overwrites the pieces the head names, nor another copy's.
+const COPY = Math.random().toString(36).slice(2, 10);
+const bankId = (n: number) => `${COPY}.${n}`;
+// How many pieces each of this copy's banks may hold that are not yet blank.
+const bankPieces = [0, 0];
+// The book last read from pieces, by the write that set the head naming them: one read parses it.
+let fromPieces: { write: string; value: Book } | undefined;
+let writes = 0;
+
+type LiveBook = { value: Book; version: number; head?: BookHead };
+
+// The book in the state, whole or in pieces. Pieces that do not join into a book throw, rather than
+// read as an empty book that the next write would keep.
+async function readLive($: EngineInterface): Promise<LiveBook> {
+  const held = (await $.state.get({ plugin: "threads", key: "book" })) as {
+    value?: { shape?: string; value?: unknown };
+    version: number;
+  };
+  const stored = held.value;
+  if (
+    stored !== undefined &&
+    stored.shape === book.shape &&
+    stored.value !== undefined
+  )
+    return { value: stored.value as Book, version: held.version };
+  if (
+    stored === undefined ||
+    stored.shape !== HEAD_SHAPE ||
+    stored.value === undefined
+  )
+    return { value: book.initial, version: held.version };
+  const head = stored.value as BookHead;
+  if (fromPieces?.write === head.write)
+    return { value: fromPieces.value, version: held.version, head };
+  const pieces = await Promise.all(
+    Array.from({ length: head.parts }, (_, i) =>
+      $.state.get({
+        plugin: "threads",
+        key: "bookParts",
+        id: `${head.bank}:${i}`,
+      }),
+    ),
+  );
+  let value: Book;
+  try {
+    value = JSON.parse(pieces.map((p) => p.value ?? "").join("")) as Book;
+  } catch (error) {
+    throw new Error(
+      `the book's ${head.parts} pieces in bank ${head.bank} do not join into a book: ${String(error)}`,
+    );
+  }
+  fromPieces = { write: head.write, value };
+  return { value, version: held.version, head };
+}
+
+// Blanks pieces no head names any longer: a member cannot be removed, only emptied.
+const blankPieces = (
+  $: EngineInterface,
+  bank: string,
+  from: number,
+  to: number,
+) =>
+  Promise.all(
+    Array.from({ length: Math.max(0, to - from) }, (_, k) =>
+      $.state.set(
+        { plugin: "threads", key: "bookParts", id: `${bank}:${from + k}` },
+        "",
+      ),
+    ),
+  );
+
+// One write of the book at a time in this copy of the module.
+let bookWrites: Promise<unknown> = Promise.resolve();
+
 // Writes the book as `update` would, but not when `fn` gives back the book it was given: every write
 // redraws whatever read the book, changed or not. A write brings the rows' state up to date.
-async function writeBook(
+function writeBook(
   $: EngineInterface,
   fn: (b: Book) => Book,
 ): Promise<{ value: Book; isChanged: boolean }> {
   if (seen.has(book)) seen.set(book, fn(seen.get(book) as Book));
+  const writing = bookWrites.then(() => writeBookNow($, fn));
+  bookWrites = writing.catch(() => undefined);
+  return writing;
+}
+
+async function writeBookNow(
+  $: EngineInterface,
+  fn: (b: Book) => Book,
+): Promise<{ value: Book; isChanged: boolean }> {
   for (;;) {
-    const held = (await $.state.get({ plugin: "threads", key: "book" })) as {
-      value?: { shape?: string; value?: Book };
-      version: number;
-    };
-    const stored = held.value;
-    const current =
-      stored !== undefined &&
-      stored.shape === book.shape &&
-      stored.value !== undefined
-        ? stored.value
-        : book.initial;
+    const held = await readLive($);
+    const current = held.value;
     const next = fn(current);
     if (next === current) {
       seen.set(book, current);
       return { value: current, isChanged: false };
     }
+    const text = JSON.stringify(next);
+    const parts =
+      text.length > BOOK_WHOLE ? Math.ceil(text.length / BOOK_PART) : 1;
+    // The bank that the head in place does not name.
+    const n = held.head?.bank === bankId(0) ? 1 : 0;
+    const bank = bankId(n);
+    const write = `${COPY}.${++writes}`;
+    if (parts > 1) {
+      bankPieces[n] = Math.max(bankPieces[n], parts);
+      await Promise.all(
+        Array.from({ length: parts }, (_, i) =>
+          $.state.set(
+            { plugin: "threads", key: "bookParts", id: `${bank}:${i}` },
+            text.slice(i * BOOK_PART, (i + 1) * BOOK_PART),
+          ),
+        ),
+      );
+    }
     const { isSet } = await $.state.set(
       { plugin: "threads", key: "book" },
-      { shape: book.shape, value: next } as never,
+      (parts > 1
+        ? { shape: HEAD_SHAPE, value: { bank, parts, write } }
+        : { shape: book.shape, value: next }) as never,
       { ifVersion: held.version },
     );
-    if (isSet) {
-      seen.set(book, next);
-      await syncRows($);
-      return { value: next, isChanged: true };
-    }
+    if (!isSet) continue;
+    if (parts > 1) fromPieces = { write, value: next };
+    seen.set(book, next);
+    // The pieces that no head names now: this copy's other bank, what this bank held past its new
+    // end, and another copy's that the old head named.
+    const kept = parts > 1 ? parts : 0;
+    const blanks = [
+      blankPieces($, bankId(1 - n), 0, bankPieces[1 - n]),
+      blankPieces($, bank, kept, bankPieces[n]),
+    ];
+    bankPieces[1 - n] = 0;
+    bankPieces[n] = kept;
+    const old = held.head;
+    if (old && old.bank !== bankId(0) && old.bank !== bankId(1))
+      blanks.push(blankPieces($, old.bank, 0, old.parts));
+    await Promise.all(blanks).catch((error) =>
+      $.ui.log(
+        `threads: blanking the book's old pieces failed: ${String(error)}`,
+        {
+          to: "debug",
+        },
+      ),
+    );
+    await syncRows($);
+    return { value: next, isChanged: true };
   }
 }
 
@@ -900,7 +1147,10 @@ function resetRows($: EngineInterface) {
 }
 
 async function writeRows($: EngineInterface) {
-  const [b, o] = await Promise.all([read($, book), readBoot($)]);
+  const [b, o] = await Promise.all([
+    readLive($).then((l) => l.value),
+    readBoot($),
+  ]);
   const writes: Promise<unknown>[] = [];
   // Each write names its key at its own call: the engine lists what a module reads and writes.
   // A key counts as written once its write lands: one that fails is written again at the next sync.
@@ -987,8 +1237,7 @@ async function restore($: EngineInterface) {
   const now = await $.clock.now();
   const current = await look($, book);
   const isFresh = current.turn.n === 0 && current.threads.length === 1;
-  const stored = (await $.store.get(`book:${id}`)) as
-    Parameters<typeof readBook>[0] | undefined;
+  const stored = isFresh ? await keptBook($, id) : undefined;
   // A book in the store or in the state, in any shape either may hold, reads in Book's shapes.
   if (isFresh && stored && Array.isArray(stored.threads)) {
     await track($, book, () => readBook(stored));
@@ -1796,6 +2045,21 @@ const isOwn = (
   origin: { kind: string; name?: string } | undefined,
 ) => origin?.kind === "plugin" && origin.name === $.plugin.name;
 
+// The main conversation's last reply row, and when it came: Claude Code appends the text it shows in
+// place of a reply when a request fails just before StopFailure, as a reply row with no mark of its own.
+let lastReply: { uuid: string; at: number } | undefined;
+const FAILED_ROW_MS = 10_000;
+
+// A failed request of the main conversation: its stand-in reply goes, so that no thread files it and the
+// stop check does not ask to file it.
+async function dropFailedReply($: EngineInterface) {
+  const row = lastReply;
+  lastReply = undefined;
+  if (row === undefined || (await $.clock.now()) - row.at > FAILED_ROW_MS)
+    return;
+  await change($, (b) => dropReplyRow(b, row.uuid));
+}
+
 async function recordRow($: EngineInterface, e: SessionAppendInput) {
   const m = e.message;
   // The prompt row holds the text as typed: the context a hook attaches is a row of its own.
@@ -1809,6 +2073,8 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
     const text = textOf(m.content);
     if (text.trim() === "") return;
     await change($, (b, now) => recordReply(b, text, e.uuid, now));
+    if (e.uuid !== undefined)
+      lastReply = { uuid: e.uuid, at: await $.clock.now() };
     const paths = diffFilesPaths(text);
     if (paths.length > 0 && e.uuid !== undefined) {
       const files = await snapFiles($, paths);
@@ -2590,7 +2856,10 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e));
   on("turn.complete", async ($, e, next) => {
     const done = await next(e);
-    if (e.agentId === undefined) await noteWorking($, false);
+    if (e.agentId === undefined) {
+      await noteWorking($, false);
+      retryHeld();
+    }
     return done;
   }).catch(($, e, next) => next(e));
 
@@ -2598,6 +2867,8 @@ export const register: Register = (on, options) => {
     await noteWorking($, false);
     await noteBackground($, []);
     await save($);
+    if (keeping.sessionId !== undefined)
+      await noteHeld($, keeping.sessionId, undefined);
     keeping.sessionId = undefined;
     stopFollowing();
     return next(e);
@@ -2668,6 +2939,13 @@ export const register: Register = (on, options) => {
         );
     return result;
   }).catch(($, e, next) => next(e));
+
+  // StopFailure fires for a subagent's failed request too, with agent_id; its rows are not the book's.
+  on("classic.StopFailure", async ($, e, next) => {
+    if (e.agent_id === undefined)
+      await dropFailedReply($).catch(() => undefined);
+    return next(e);
+  });
 
   on("classic.Stop", async ($, e, next) => {
     const result = await next(e);

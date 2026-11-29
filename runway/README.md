@@ -16,8 +16,10 @@ Then run `/reload-plugins` in each open session. The
 [top-level README](../README.md#install) covers updating.
 
 Switching uses [claude-swap](https://github.com/realiti4/claude-swap) (`cswap`),
-which `/add-account` installs for you. Without it, runway still resumes a
-session that a limit stopped.
+which `/add-account` installs for you. Runway supports cswap 0.29.0 up to (not
+including) 2.0.0, and was checked against 0.29.0 and 1.2.0; with any other
+version it warns once a session, since switching may misread the accounts.
+Without cswap, runway still resumes a session that a limit stopped.
 
 ## Quick start
 
@@ -28,8 +30,9 @@ session that a limit stopped.
 3. Work as usual. When a usage window would reach 99% within about 35 minutes,
    runway switches every session on the machine to another subscription.
 
-When a subscription's login expires, `/login` to it again: runway stores the new
-login in claude-swap. To leave a subscription out, run `cswap disable N`.
+When a subscription's login expires, runway moves the work to another one; then
+`/login` to the expired one again, and runway stores the new login in
+claude-swap. To leave a subscription out, run `cswap disable N`.
 
 ## How it works
 
@@ -40,8 +43,14 @@ login in claude-swap. To leave a subscription out, run `cswap disable N`.
   weekly window resets soonest, because that unused room is lost first.
 - When a limit stops a turn, runway switches at once, or waits for the first
   account to recover, then prompts the session to continue.
+- When a login ends or an account fails in another way, runway switches to an
+  account with room and prompts the session to continue, and to resume any
+  subagents that stopped. It warns a day before a login's end window opens.
 - Without another account, it resumes the session a little after the reset, if
   auto-continue has not.
+- Claude Code refuses a plugin's prompt while you have interrupted the session
+  and not typed since. If it refuses the prompt to continue, runway says so in a
+  toast and passes the prompt to Claude with its next tool call.
 - A switch moves every session on the machine, so the sessions share one plan,
   and only one of them switches before a limit.
 - Setup problems and failed switches show in the status line and in a desktop

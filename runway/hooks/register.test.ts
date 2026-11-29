@@ -79,6 +79,9 @@ function world(on: On, setup: Setup = {}) {
     statuses: [] as (string | undefined)[],
     notifications: [] as string[],
     prompts: [] as string[],
+    // While set, a Stop stands, as after the person interrupts a turn: a plugin's prompt is dropped
+    // with this reason rather than entering.
+    stopped: undefined as string | undefined,
     runs: [] as string[][],
     spawned: [] as string[][],
     writes: [] as string[],
@@ -129,6 +132,7 @@ function world(on: On, setup: Setup = {}) {
     return { value: { isSent: true } } as never;
   });
   on("prompt.submit", async ($, e) => {
+    if (seen.stopped !== undefined) return { drop: seen.stopped };
     seen.prompts.push(e.text);
     return { text: e.text };
   });
@@ -263,22 +267,34 @@ const nearLimit: SessionRateLimit[] = [
   },
 ];
 
-// Two accounts; `five` gives each one's 5-hour use and reset.
+// Two accounts; `five` gives each one's 5-hour use and reset, and `status`
+// any usageStatus other than ok, as cswap reads it.
 type Five = Record<number, { pct: number; resetsIn: number }>;
-const cswapList = (active: number, five: Five) =>
+const cswapList = (
+  active: number,
+  five: Five,
+  status: Record<number, string> = {},
+) =>
   JSON.stringify({
+    schemaVersion: 1,
     accounts: Object.entries(five).map(([n, f]) => ({
       number: Number(n),
       email: `${n}@example.com`,
       active: Number(n) === active,
-      usageStatus: "ok",
-      usage: {
-        fiveHour: {
-          pct: f.pct,
-          resetsAt: new Date(NOW + f.resetsIn).toISOString(),
-        },
-        sevenDay: { pct: 40, resetsAt: new Date(NOW + 4 * DAY).toISOString() },
-      },
+      usageStatus: status[Number(n)] ?? "ok",
+      usage:
+        (status[Number(n)] ?? "ok") === "ok"
+          ? {
+              fiveHour: {
+                pct: f.pct,
+                resetsAt: new Date(NOW + f.resetsIn).toISOString(),
+              },
+              sevenDay: {
+                pct: 40,
+                resetsAt: new Date(NOW + 4 * DAY).toISOString(),
+              },
+            }
+          : null,
     })),
   });
 
@@ -293,7 +309,7 @@ const loggedIn = (email: string) => ({
 // A switch logs Claude Code in to the account it moves to. `setup.run`
 // answers first; what it leaves undefined, the world answers.
 function cswapWorld(on: On, five: Five, setup: Setup = {}) {
-  const list = { active: 1 };
+  const list = { active: 1, status: {} as Record<number, string> };
   const w = world(on, {
     rateLimits: steady,
     ...setup,
@@ -310,7 +326,12 @@ function cswapWorld(on: On, five: Five, setup: Setup = {}) {
         });
       return {
         exitCode: 0,
-        stdout: argv[1] === "list" ? cswapList(list.active, five) : "",
+        stdout:
+          argv[1] === "list"
+            ? cswapList(list.active, five, list.status)
+            : argv[1] === "--version"
+              ? "cswap 1.2.0\n"
+              : "",
       };
     },
   });
@@ -484,6 +505,7 @@ test("a full model-specific window gets a note that names it, its account and so
         ? {
             exitCode: 0,
             stdout: JSON.stringify({
+              schemaVersion: 1,
               accounts: [account(1, true), account(2, false)],
             }),
           }
@@ -638,6 +660,26 @@ test("a limit with another account short of its limit switches at once, records 
   ).toHaveLength(1);
 });
 
+test("a resume prompt Claude Code drops after an interrupt is not lost: a toast says so and a note carries it", async ($, on) => {
+  const five = {
+    1: { pct: 50, resetsIn: 3 * HOUR },
+    2: { pct: 10, resetsIn: 3 * HOUR },
+  };
+  const { seen, clock } = cswapWorld(on, five);
+  on("tool.call", async () => ({ result: "ok" }));
+  await $.session.start(START);
+  await clock.settle();
+  five[1].pct = 100;
+  await $.classic.StopFailure({ error: "rate_limit" } as never);
+  seen.stopped = "the session was stopped and nobody has sent input since";
+  await clock.advance(2 * MINUTE);
+  expect(seen.prompts).toEqual([]);
+  expect(seen.toasts).toContainEqual(
+    expect.stringContaining("did not go in: the session was stopped"),
+  );
+  expect(await contextOf($)).toContain("switched to account 2");
+});
+
 test("a subagent's limit neither switches nor marks the session stopped", async ($, on) => {
   const five = {
     1: { pct: 50, resetsIn: 3 * HOUR },
@@ -769,6 +811,7 @@ test("a setup problem shows in the status line and sends one notification", asyn
         ? {
             exitCode: 0,
             stdout: JSON.stringify({
+              schemaVersion: 1,
               accounts: [
                 { number: 1, email: "a@x", active: true, usageStatus: "ok" },
                 { number: 2, email: "b@x", usageStatus: "token_expired" },
@@ -863,6 +906,25 @@ test("a `cswap add` that fails holds switching, notifies, and is not tried again
   ]);
 });
 
+test("a cswap outside the supported versions notifies once, after the first listing", async ($, on) => {
+  const { seen, clock } = cswapWorld(
+    on,
+    { 1: { pct: 10, resetsIn: 3 * HOUR }, 2: { pct: 10, resetsIn: 3 * HOUR } },
+    {
+      run: (argv) =>
+        argv[0] === "cswap" && argv[1] === "--version"
+          ? { exitCode: 0, stdout: "cswap 2.1.0\n" }
+          : undefined,
+    },
+  );
+  await $.session.start(START);
+  await clock.advance(30 * MINUTE);
+  expect(seen.runs.filter((a) => a[1] === "--version")).toHaveLength(1);
+  expect(seen.notifications).toEqual([
+    expect.stringContaining("cswap 2.1.0 is installed"),
+  ]);
+});
+
 test("a setup problem leaves the status line once its cause goes, as when the account is disabled", async ($, on) => {
   const second = { disabled: false };
   const { seen, clock } = world(on, {
@@ -871,6 +933,7 @@ test("a setup problem leaves the status line once its cause goes, as when the ac
         ? {
             exitCode: 0,
             stdout: JSON.stringify({
+              schemaVersion: 1,
               accounts: [
                 { number: 1, email: "a@x", active: true, usageStatus: "ok" },
                 { number: 2, email: "b@x", usageStatus: "ok" },
@@ -906,6 +969,7 @@ test("a failed switch shows until a cswap command succeeds, and the notice it co
       return {
         exitCode: 0,
         stdout: JSON.stringify({
+          schemaVersion: 1,
           accounts: [
             {
               number: 1,
@@ -1113,6 +1177,7 @@ type Plan = Record<
 >;
 const richList = (active: number, plan: Plan) =>
   JSON.stringify({
+    schemaVersion: 1,
     accounts: Object.entries(plan).map(([n, a]) => ({
       number: Number(n),
       email: `${n}@example.com`,
@@ -1355,6 +1420,7 @@ test("an idle session's old headers give way to cswap's newer reading", async ($
         ? {
             exitCode: 0,
             stdout: JSON.stringify({
+              schemaVersion: 1,
               accounts: [listed(1, true, 96), listed(2, false, 97)],
             }),
           }
@@ -1494,4 +1560,161 @@ test("another session's switch at a limit holds this session's optional switch f
   expect(switchRuns(seen.runs)).toEqual([]);
   await clock.advance(30 * MINUTE);
   expect(switchRuns(seen.runs)).toEqual([["cswap", "switch", "2", "--json"]]);
+});
+
+// ---- Account failures ----
+
+// Claude Code empties a login that ran out, and cswap then reads the active
+// account as no_credentials.
+const roomOn2 = () => ({
+  1: { pct: 30, resetsIn: 3 * HOUR },
+  2: { pct: 10, resetsIn: 3 * HOUR },
+});
+
+test("a main turn stopped by an ended login switches to an account with room and resumes, without `cswap add`", async ($, on) => {
+  const { seen, clock, files, list } = cswapWorld(on, roomOn2(), {
+    files: loggedIn("1@example.com"),
+  });
+  await $.session.start(START);
+  await clock.settle();
+  list.status[1] = "no_credentials";
+  await $.classic.StopFailure({ error: "authentication_failed" } as never);
+  expect(switchRuns(seen.runs)).toEqual([["cswap", "switch", "2", "--json"]]);
+  expect(seen.runs).not.toContainEqual(["cswap", "add"]);
+  expect(recorded(files).plan).toEqual(
+    expect.objectContaining({
+      reason: "account",
+      from: 1,
+      to: 2,
+      left: [{ account: 1, until: NOW + HOUR }],
+    }),
+  );
+  expect(seen.statuses.at(-1)).toContain("switched to account 2");
+  await clock.advance(2 * MINUTE);
+  expect(seen.prompts).toEqual([
+    expect.stringContaining(
+      "Runway switched to account 2 after account 1's login ended or was refused, which interrupted work",
+    ),
+  ]);
+});
+
+test("a subagent stopped by an ended login switches, and the session is told to resume it with SendMessage", async ($, on) => {
+  const { seen, clock, list } = cswapWorld(on, roomOn2());
+  on("tool.call", async () => ({ result: "ok" }));
+  await $.session.start(START);
+  await clock.settle();
+  await startTurn($);
+  list.status[1] = "no_credentials";
+  await $.classic.StopFailure({
+    error: "authentication_failed",
+    agent_id: "a1",
+  } as never);
+  expect(switchRuns(seen.runs)).toEqual([["cswap", "switch", "2", "--json"]]);
+  const context = await contextOf($);
+  expect(context).toContain("Subagent a1 stopped because account 1's login");
+  expect(context).toContain("SendMessage to a1");
+  // A second agent that failed at the same time finds the work moved.
+  await $.classic.StopFailure({
+    error: "authentication_failed",
+    agent_id: "a2",
+  } as never);
+  expect(switchRuns(seen.runs)).toHaveLength(1);
+  expect(await contextOf($)).toContain("SendMessage to a2");
+});
+
+test("a listing that finds the active login ended switches before any request fails", async ($, on) => {
+  const { seen, clock, list } = cswapWorld(on, roomOn2(), {
+    files: loggedIn("1@example.com"),
+  });
+  await $.session.start(START);
+  await clock.settle();
+  expect(switchRuns(seen.runs)).toEqual([]);
+  list.status[1] = "relogin_required";
+  await clock.advance(6 * MINUTE);
+  expect(switchRuns(seen.runs)).toEqual([["cswap", "switch", "2", "--json"]]);
+  expect(seen.runs).not.toContainEqual(["cswap", "add"]);
+});
+
+test("an ended login with no other account with room notifies and does not resume", async ($, on) => {
+  const { seen, clock, list } = cswapWorld(on, {
+    1: { pct: 30, resetsIn: 3 * HOUR },
+    2: { pct: 100, resetsIn: 3 * HOUR },
+  });
+  await $.session.start(START);
+  await clock.settle();
+  list.status[1] = "no_credentials";
+  await $.classic.StopFailure({ error: "authentication_failed" } as never);
+  expect(switchRuns(seen.runs)).toEqual([]);
+  expect(seen.notifications.at(-1)).toContain(
+    "Account 1's login ended or was refused, and runway has no other account with room",
+  );
+  await clock.advance(HOUR);
+  expect(seen.prompts).toEqual([]);
+});
+
+test("a refused login on an account that still reads as fine resumes once, then not again within ten minutes", async ($, on) => {
+  const { seen, clock } = cswapWorld(on, roomOn2());
+  await $.session.start(START);
+  await clock.settle();
+  await clock.advance(MINUTE);
+  await $.classic.StopFailure({ error: "authentication_failed" } as never);
+  expect(switchRuns(seen.runs)).toEqual([]);
+  await clock.advance(2 * MINUTE);
+  expect(seen.prompts).toHaveLength(1);
+  await startTurn($);
+  await $.classic.StopFailure({ error: "authentication_failed" } as never);
+  await finishTurn($);
+  await clock.advance(5 * MINUTE);
+  expect(seen.prompts).toHaveLength(1);
+  expect(seen.notifications.at(-1)).toContain("does not resume it again");
+});
+
+test("an error that another account would not fix neither switches nor resumes", async ($, on) => {
+  const { seen, clock } = cswapWorld(on, roomOn2());
+  await $.session.start(START);
+  await clock.settle();
+  for (const error of ["overloaded", "server_error", "invalid_request"])
+    await $.classic.StopFailure({ error } as never);
+  await clock.advance(HOUR);
+  expect(switchRuns(seen.runs)).toEqual([]);
+  expect(seen.prompts).toEqual([]);
+});
+
+test("an account's status change is logged once, with its login end", async ($, on) => {
+  const { clock, files, list } = cswapWorld(on, roomOn2());
+  await $.session.start(START);
+  await clock.settle();
+  await clock.advance(6 * MINUTE);
+  expect(eventsOf(files, "accounts")).toHaveLength(1);
+  list.status[2] = "relogin_required";
+  await clock.advance(6 * MINUTE);
+  expect(eventsOf(files, "accounts").at(-1)).toEqual(
+    expect.objectContaining({
+      accounts: [
+        { number: 1, active: true, status: "ok" },
+        { number: 2, active: false, status: "relogin_required" },
+      ],
+    }),
+  );
+});
+
+test("a `cswap add` that leaves the account without a working login says so instead of claiming it stored the login", async ($, on) => {
+  const { seen, clock, list } = cswapWorld(on, roomOn2(), {
+    files: loggedIn("2@example.com"),
+    run: (argv) => {
+      if (argv[0] !== "cswap" || argv[1] !== "add") return undefined;
+      list.active = 2;
+      list.status[2] = "no_credentials";
+      return { exitCode: 0 };
+    },
+  });
+  await $.session.start(START);
+  await clock.settle();
+  expect(seen.runs).toContainEqual(["cswap", "add"]);
+  expect(seen.toasts).not.toContain(
+    "runway stored the new login of cswap account 2.",
+  );
+  expect(seen.notifications).toContainEqual(
+    expect.stringContaining("reads its login as no credentials"),
+  );
 });

@@ -338,11 +338,18 @@ work belongs to the thread of the reply that started it.
 ## State
 
 A session's threads, with their questions and messages, are kept in the
-session's plugin state and in the plugin store under the session id, so
-`--resume` brings them back. `/clear` starts a new session with only `main`.
+session's plugin state and in a file of the session's own,
+`~/.claude/threads/books/<session id>.json`, so `--resume` brings them back.
+`/clear` starts a new session with only `main`.
 
-- The store's copy is written at the end of each turn, at the session's end, and
-  a few seconds after a change in between.
+- The file is written at the end of each turn, at the session's end, and a few
+  seconds after a change in between. It takes up to 64 MiB, and no session's
+  threads take room from another's. Where the file cannot be written at all, the
+  threads go to the plugin store instead, which holds 4 MiB for every session in
+  all; a save that does not fit there fails and deletes nothing.
+- Claude Code's plugin state holds at most 4 MiB a value, so threads over 3.5
+  MiB are kept there in 1 MiB pieces. The file's 64 MiB is the one bound on a
+  session's threads.
 - A session's threads that nobody touched for 30 days are dropped.
 - They stay bounded:
   - Each message is kept once, however many threads hold it.
@@ -350,8 +357,6 @@ session's plugin state and in the plugin store under the session id, so
   - A settled question goes once its history stops showing it.
   - A message typed while a turn ran, and never delivered to that turn, is
     dropped a turn later.
-- The store is one file for every session, held to 4 MiB. When a session's
-  threads do not fit, those of the sessions started longest ago make room.
 
 ## The local server
 
@@ -373,9 +378,9 @@ server already runs).
   computer's MagicDNS name; the UI is then at `https://<that name>:7402/` on
   every device of your tailnet, and nowhere else. Anyone on a listed name can
   read every session's threads and send Claude messages as you.
-- It knows every session whose book in the plugin store holds a thread besides
-  `main` or a question, across the store files of every install of the plugin.
-  Where two files hold a session, the one written last wins.
+- It knows every session whose book holds a thread besides `main` or a question:
+  in its book file, or in the plugin store, across the store files of every
+  install of the plugin. Where two hold a session, the one written last wins.
 - A session's name is the one you or Claude Code gave it, else its title, else
   its first eight characters of id; its working directory comes from its
   transcript and Claude Code's registry of live processes. It runs while a
@@ -439,18 +444,27 @@ Routes:
   block, an unlabeled block that starts like one, or an option's preview that is
   one) draws as a diff: a header per file with its added and removed counts,
   line numbers where hunk headers give them, removed and added lines colored,
-  and the words that changed within a line marked, however long the line, as
-  long as the two lines share most of their text. Each removed line pairs with
-  the added line most like it, so a line added or dropped among edited ones
-  leaves the rest paired right. A diff longer than 60 lines shows its first 40
-  and a button for the rest, and each file's lines scroll within a sixth of the
-  window's height, which the grip below them drags taller or shorter. **Pop
-  out** shows any diff whole in a window over the page, nearly as wide as it,
-  with the same controls, each file's header staying at the top while its lines
-  scroll by; Escape, Close, a press outside it or the browser's Back closes it.
-  **Wrap** breaks long lines at the box's width instead of scrolling them
-  sideways, in every diff at once; the page remembers the choice in the browser.
-  Side by side, the two columns always wrap.
+  and the words that changed marked. The words of each run of removed lines are
+  compared with those of the added lines after it as one stream by histogram
+  diff (below), line breaks read as spaces, so a paragraph that was edited and
+  wrapped again marks only the words that changed, wherever they moved; a run
+  whose two sides share too little gets no marks. In a run that got marks, the
+  text both sides share is dimmed, so the changed words stand out. A wrapped
+  line's continuation hangs under its start. A diff longer than 60 lines shows
+  its first 40 and a button for the rest, and each file's lines scroll within a
+  sixth of the window's height, which the grip below them drags taller or
+  shorter. **Pop out** shows any diff whole in a window over the page, nearly as
+  wide as it, with the same controls, each file's header staying at the top
+  while its lines scroll by; Escape, Close, a press outside it or the browser's
+  Back closes it. **Wrap** breaks long lines at the box's width instead of
+  scrolling them sideways, in every diff at once; the page remembers the choice
+  in the browser. **Side by side** puts the removed lines on the left and the
+  added lines on the right, each run facing the run that replaced it; side by
+  side, the two columns always wrap. A menu on every diff picks the algorithm
+  the page diffs by: **Histogram** (the default), **Patience** or **Myers**. It
+  sets the word marks of every diff and the lines of each ` ```diff-files `
+  block (a pasted diff keeps the lines its tool chose), and the page remembers
+  it in the browser.
 
   A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
   theme, with **Source** for its text; one Mermaid cannot read shows its text
@@ -473,12 +487,13 @@ Routes:
   the message's or the question version's `files`: `{"sha", "size"}`, or
   `{"missing": true}` (drawn as an empty file, for a file added or deleted),
   `{"large": n}`, `{"binary": true}` or `{"error": "..."}`. The page reads the
-  two copies, diffs them by line, and draws the diff with three unchanged lines
-  around each change; **Expand** shows the whole file and **Side by side** puts
-  the old file and the new one in two columns. The copies keep showing what the
-  block showed when Claude wrote it, however the files change later. A session's
-  copies are deleted once it took none for 30 days. In the terminal the block
-  shows as written.
+  two copies, diffs them by line with histogram diff, as `git diff --histogram`
+  does, and draws the diff with three unchanged lines around each change;
+  **Expand** shows the whole file and **Side by side** puts the old file and the
+  new one in two columns. The copies keep showing what the block showed when
+  Claude wrote it, however the files change later. A session's copies are
+  deleted once it took none for 30 days. In the terminal the block shows as
+  written.
 
   A section of Claude's instructions of its own, Showing diffs, says when to use
   each kind: ` ```diff-files ` for two files on disk, a tool's own output pasted
@@ -540,13 +555,14 @@ Routes:
   store holds it, `drafts`, the answers drafted on its cards by question (as the
   hooks keep them, `{"picks": [...], "note": "..."}`, with `revision` for one
   made on a revised question), `outbox`, the messages queued for it that it has
-  not taken yet, and `verbs`. A book kept in another shape (threads that hold
-  their own entries, for one) is served as it is, not converted. `verbs` is the
-  first word of each status and of each closed thread's outcome, lower-cased,
-  once each, in the order each first appeared in the session: the book's
-  `status` and `closed` events by id, then the threads' current statuses and
-  outcomes that no event shows. Every client that colors a verb by its place in
-  this list agrees on the order.
+  not taken yet, `held`, `{"reason", "at"}` while Claude Code refuses those
+  messages (below) and otherwise `null`, and `verbs`. A book kept in another
+  shape (threads that hold their own entries, for one) is served as it is, not
+  converted. `verbs` is the first word of each status and of each closed
+  thread's outcome, lower-cased, once each, in the order each first appeared in
+  the session: the book's `status` and `closed` events by id, then the threads'
+  current statuses and outcomes that no event shows. Every client that colors a
+  verb by its place in this list agrees on the order.
 - `/api/s/<session id>/transcript`: the conversation, from the session's
   transcript, as `{"rows": [...], "more": false}`. Each row has `n` (its place,
   counting from 1) and `kind`, and `at` (an ISO time) when the transcript gives
@@ -678,6 +694,15 @@ Each session delivers its own messages:
   on their way as soon as the follower prints it, even while it waits behind
   another. Once submitted, `threads-server ack <session id> <id>` drops it from
   the queue.
+- A message Claude Code refuses is not acked. Its submission then resolves with
+  a drop rather than failing: after you interrupt a turn, for one, Claude Code
+  takes no plugin's prompt until you type one of your own. The message stays
+  queued, held, and the messages after it wait behind it; read marks and drafts
+  still apply. The hooks keep the reason in the store as `held:<session id>`,
+  say once, in a toast and a dim line in the transcript, that a message is held,
+  and try again when a turn of the session ends, or a minute later. The page
+  shows each held message with the reason and a **Discard** button, which acks
+  it so that it never goes in.
 - A message whose submission failed stays queued, and the follower, started
   again, prints it again.
 - The transcript draws a delivered message with a

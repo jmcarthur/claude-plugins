@@ -37,6 +37,9 @@ function world(on: On) {
     contexts: [] as (readonly string[] | undefined)[],
     // While set, a prompt a plugin sends as the person's waits for it, as one sent over a running turn does.
     hold: undefined as Promise<void> | undefined,
+    // While set, a Stop stands, as after the person interrupts a turn: Claude Code drops every prompt a
+    // plugin submits, resolving with this reason rather than rejecting.
+    stopped: undefined as string | undefined,
   };
   on("prompt.fill", async ($, e) => {
     seen.filled.push(e.text);
@@ -77,6 +80,8 @@ function world(on: On) {
   });
   on("prompt.submit", async ($, e) => {
     if (e.origin?.kind === "plugin") await seen.hold;
+    if (e.origin?.kind === "plugin" && seen.stopped !== undefined)
+      return { drop: seen.stopped };
     seen.prompts.push(e.text);
     seen.origins.push(e.origin);
     seen.contexts.push(e.context);
@@ -87,6 +92,7 @@ function world(on: On) {
     return { value: undefined } as never;
   });
   on("classic.Stop", async () => ({}));
+  on("classic.StopFailure", async () => ({}) as never);
   on("tool.call", async () => ({ result: "ran" }) as never);
   return { store, seen, clock };
 }
@@ -2376,9 +2382,68 @@ test("a book with a copy of a message in each thread, left in the store, comes b
   ]);
 });
 
-test("when the store is full, the books of the sessions started longest ago make room for this one's", async ($, on) => {
+// `threads-server book` as the hooks run it: a save hands the book on stdin, a read asks for the path.
+function bookFiles(on: On) {
+  const files = new Map<string, string>();
+  const path = (id: string) => `/home/u/.claude/threads/books/${id}.json`;
+  on("process.run", async ($, e) => {
+    const at = e.argv.indexOf("book");
+    if (at < 0)
+      return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+    const id = e.argv[at + 1];
+    if (!e.argv.includes("--path"))
+      files.set(
+        path(id),
+        JSON.stringify({
+          session: id,
+          written: NOW,
+          book: JSON.parse(e.init?.stdin ?? "null"),
+        }),
+      );
+    return {
+      value: { exitCode: 0, stdout: `${path(id)}\n`, stderr: "" },
+    } as never;
+  });
+  on("fs.exists", async ($, e) => ({ value: files.has(e.path) }) as never);
+  on("fs.read", async ($, e) => {
+    const text = files.get(e.path);
+    if (text === undefined) throw new Error("no such file");
+    const offset = e.offset ?? 0;
+    return {
+      value: text.slice(offset, offset + (e.length ?? text.length)),
+    } as never;
+  });
+  return { files, path };
+}
+
+test("a save writes the book to the session's own file and takes it out of the store, leaving other sessions' books alone", async ($, on) => {
+  const { store } = world(on);
+  const { files, path } = bookFiles(on);
+  store.set("sessions", { old1: NOW - 2 * 86_400_000 });
+  store.set("book:old1", { threads: [] });
+  await start($);
+  // A copy an earlier save left in the store.
+  store.set(`book:${ID}`, { threads: [] });
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  const kept = JSON.parse(files.get(path(ID))!) as {
+    book: { threads: { id: string }[] };
+  };
+  expect(kept.book.threads.map((t) => t.id)).toEqual(["main", "plan"]);
+  expect(store.has(`book:${ID}`)).toBe(false);
+  expect(store.has("book:old1")).toBe(true);
+  expect(Object.keys(store.get("sessions") as object).sort()).toEqual(
+    ["old1", ID].sort(),
+  );
+});
+
+test("a book that cannot get its own file goes to the store, and a full store deletes no other session's book", async ($, on) => {
   const { store, seen } = world(on);
-  const big = { filler: "x".repeat(3000) };
+  const big = { threads: [], filler: "x".repeat(3000) };
   store.set("sessions", { old1: NOW - 2 * 86_400_000, old2: NOW - 86_400_000 });
   store.set("book:old1", big);
   store.set("book:old2", big);
@@ -2390,17 +2455,145 @@ test("when the store is full, the books of the sessions started longest ago make
     title: "Plan",
   } as never);
   await $.classic.Stop({ stop_hook_active: true } as never);
-  expect(store.has("book:old1")).toBe(false);
+  expect(store.has("book:old1")).toBe(true);
   expect(store.has("book:old2")).toBe(true);
-  expect(Object.keys(store.get("sessions") as object).sort()).toEqual([
-    "old2",
-    ID,
-  ]);
-  expect(
-    (store.get(`book:${ID}`) as { threads: { id: string }[] }).threads.map(
-      (t) => t.id,
-    ),
-  ).toEqual(["main", "plan"]);
+});
+
+test("a resumed session in a new process gets its book back from its file", async ($, on) => {
+  const { store } = world(on);
+  const { files, path } = bookFiles(on);
+  const thread = (id: string, title: string) => ({
+    id,
+    title,
+    summary: "",
+    status: "open",
+    createdAt: 0,
+    updatedAt: 0,
+    touchedTurn: 0,
+    entries: [],
+  });
+  files.set(
+    path(ID),
+    JSON.stringify({
+      session: ID,
+      written: NOW,
+      book: {
+        threads: [
+          thread("main", "The session as a whole"),
+          {
+            ...thread("plan", "Approve the plan"),
+            summary: "Waiting.",
+          },
+        ],
+        questions: [],
+        nextQuestion: 1,
+        turn: { n: 2, active: [], touched: [], untagged: [] },
+      },
+    }),
+  );
+  store.set(`book:${ID}`, { threads: [thread("main", "Stale")] });
+  await start($);
+  const list = await $.ui.mount(LIST);
+  expect((await list.find({ type: "Button", key: "t:plan" }))?.text).toContain(
+    "Approve the plan",
+  );
+  await list.unmount();
+});
+
+// A book whose JSON is over the 4 MiB a state value holds: threads with long summaries.
+const bigBook = (threads: number) => {
+  const thread = (id: string) => ({
+    id,
+    title: id,
+    summary: "s".repeat(200_000),
+    status: "open",
+    createdAt: 0,
+    updatedAt: 0,
+    touchedTurn: 0,
+    entries: [],
+  });
+  return {
+    threads: [
+      thread("main"),
+      ...Array.from({ length: threads }, (_, i) => thread(`t${i}`)),
+    ],
+    questions: [],
+    nextQuestion: 1,
+    turn: { n: 2, active: [], touched: [], untagged: [] },
+  };
+};
+
+// The pieces of the book written to the state, by id, as the last write left each.
+function bookPieces(on: On) {
+  const pieces = new Map<string, string>();
+  on(
+    "state.set",
+    { plugin: "threads", key: "bookParts" } as never,
+    async ($, e, next) => {
+      const { id, value } = e as never as { id: string; value: string };
+      pieces.set(id, value);
+      return next(e);
+    },
+  );
+  return pieces;
+}
+
+test("a book over the 4 MiB of a state value lives in the state in pieces, and a write keeps every thread", async ($, on) => {
+  const { store } = world(on);
+  const { files, path } = bookFiles(on);
+  const pieces = bookPieces(on);
+  files.set(
+    path(ID),
+    JSON.stringify({ session: ID, written: NOW, book: bigBook(30) }),
+  );
+  store.set(`book:${ID}`, { threads: [] });
+  await start($);
+  expect(JSON.stringify(bigBook(30)).length).toBeGreaterThan(4 * 2 ** 20);
+  const live = [...pieces.values()].filter((p) => p !== "");
+  expect(live.length).toBeGreaterThan(4);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  const list = await $.ui.mount(LIST);
+  expect(await list.find({ type: "Button", key: "t:t29" })).toBeDefined();
+  expect(await list.find({ type: "Button", key: "t:plan" })).toBeDefined();
+  await list.unmount();
+  // The write took the other bank and blanked the pieces the old head named: one book's pieces are
+  // left, and they join into it.
+  const left = [...pieces.entries()].filter(([, p]) => p !== "");
+  const banks = new Set(left.map(([id]) => id.split(":")[0]));
+  expect(banks.size).toBe(1);
+  const joined = JSON.parse(
+    left
+      .sort(([a], [b]) => Number(a.split(":")[1]) - Number(b.split(":")[1]))
+      .map(([, p]) => p)
+      .join(""),
+  ) as { threads: { id: string }[] };
+  expect(joined.threads.map((t) => t.id)).toContain("plan");
+  expect(joined.threads).toHaveLength(32);
+});
+
+test("a book that shrinks to fit one state value is whole in the book key again, and its pieces are blank", async ($, on) => {
+  const { store } = world(on);
+  const { files, path } = bookFiles(on);
+  const pieces = bookPieces(on);
+  const book = bigBook(30);
+  files.set(path(ID), JSON.stringify({ session: ID, written: NOW, book }));
+  store.set(`book:${ID}`, { threads: [] });
+  await start($);
+  expect([...pieces.values()].some((p) => p !== "")).toBe(true);
+  for (let i = 0; i < 30; i++)
+    await $.tool.call({
+      tool: "mcp__threads__thread",
+      id: `t${i}`,
+      summary: "Short.",
+    } as never);
+  expect([...pieces.values()].every((p) => p === "")).toBe(true);
+  const list = await $.ui.mount(LIST);
+  expect(await list.find({ type: "Button", key: "t:t29" })).toBeDefined();
+  await list.unmount();
 });
 
 test(
@@ -3290,8 +3483,11 @@ test("a message the browser queued reaches Claude as the person's own prompt, an
   const ran: string[][] = [];
   on("process.run", async ($, e) => {
     // The shared folder the start makes is no part of the outbox's work.
-    if (!e.argv.includes("shared")) ran.push([...e.argv]);
-    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+    if (!e.argv.includes("shared") && !e.argv.includes("book"))
+      ran.push([...e.argv]);
+    // No book file: the book stays in the store, where the test reads it.
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
   });
   await start($);
   // The follower runs on after the start, so the test waits for its ack.
@@ -3355,6 +3551,61 @@ test("a message submitted before a reload, and not yet entered, is acked by the 
   for (let i = 0; i < 200 && acks.length < 2; i++) await wait(10);
   await wait(30);
   expect(seen.prompts).toEqual(["mark a whole thread read"]);
+});
+
+test("a message Claude Code drops after an interrupt stays queued, held for the page, and goes in once a turn ends", async ($, on) => {
+  const { seen, store } = world(on);
+  seen.stopped = "the session was stopped and nobody has sent input since";
+  on("turn.complete", async () => ({ text: "" }));
+  const logged: string[] = [];
+  on("ui.log", async ($, e) => {
+    logged.push(e.text);
+    return { value: undefined } as never;
+  });
+  let spawns = 0;
+  // Each follower is printed what nobody has acked: the message, and a draft queued after it.
+  on("process.spawn", async function* () {
+    spawns++;
+    yield {
+      stream: "stdout",
+      text: '{"id": 3, "text": "[[db]] Which index?"}\n{"id": 4, "text": "[[db]] And the cache?"}\n{"id": 5, "kind": "draft", "question": "q1", "draft": null}\n',
+    } as never;
+    for (;;) await wait(1000);
+  });
+  const acks: string[] = [];
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack"))
+      acks.push(...e.argv.slice(e.argv.indexOf("ack") + 2));
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  for (let i = 0; i < 200 && !store.has(`held:${ID}`); i++) await wait(10);
+  await wait(30);
+  // Neither message is acked or entered, and the second never went ahead of the first; the draft applies.
+  expect(seen.prompts).toEqual([]);
+  expect(acks).toEqual(["5"]);
+  expect(store.get(`held:${ID}`)).toEqual(
+    expect.objectContaining({ reason: seen.stopped }),
+  );
+  expect(seen.toasts.filter((t) => t.includes("held"))).toHaveLength(1);
+  expect(logged.filter((t) => t.includes(seen.stopped!))).toHaveLength(1);
+  // The person types; once that turn ends, the follower tries again, and both go in, in order.
+  seen.stopped = undefined;
+  await $.turn.complete({
+    turnId: "turn-1",
+    reason: "answer",
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+  } as never);
+  for (let i = 0; i < 200 && acks.length < 3; i++) await wait(10);
+  expect(spawns).toBe(2);
+  expect(seen.prompts).toEqual([
+    "[[db]] Which index?",
+    "[[db]] And the cache?",
+  ]);
+  expect(acks).toEqual(["5", "3", "4"]);
+  expect(store.has(`held:${ID}`)).toBe(false);
 });
 
 test("a reload the page asks for is acked before it runs, and runs once though the reload starts a new follower", async ($, on) => {
@@ -3473,8 +3724,11 @@ test("an answer the browser queued counts as on its way until its prompt row arr
   const ran: string[][] = [];
   on("process.run", async ($, e) => {
     // The shared folder the start makes is no part of the outbox's work.
-    if (!e.argv.includes("shared")) ran.push([...e.argv]);
-    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+    if (!e.argv.includes("shared") && !e.argv.includes("book"))
+      ran.push([...e.argv]);
+    // No book file: the book stays in the store, where the test reads it.
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
   });
   await start($);
   await $.tool.call({
@@ -3536,8 +3790,11 @@ test("read marks and drafts the browser queued apply to the book and the cards, 
   const ran: string[][] = [];
   on("process.run", async ($, e) => {
     // The shared folder the start makes is no part of the outbox's work.
-    if (!e.argv.includes("shared")) ran.push([...e.argv]);
-    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+    if (!e.argv.includes("shared") && !e.argv.includes("book"))
+      ran.push([...e.argv]);
+    // No book file: the book stays in the store, where the test reads it.
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
   });
   await start($);
   await $.tool.call({
@@ -3622,3 +3879,61 @@ test(
     expect(spawned).toEqual([]);
   },
 );
+
+test("the text Claude Code shows in place of a reply when a request fails is no reply: no thread files it, and the stop check lets it be", async ($, on) => {
+  const { store } = world(on);
+  await start($);
+  await $.session.append({
+    door: "prompt",
+    origin: { kind: "composer" },
+    uuid: "p1",
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: "Carry on" }],
+    },
+  } as never);
+  await $.session.append({
+    door: "response",
+    uuid: "r1",
+    message: {
+      type: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "Login reached its time limit · Please run /login",
+        },
+      ],
+    },
+  } as never);
+  await $.classic.StopFailure({ error: "authentication_failed" } as never);
+  expect(
+    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
+  ).toBeUndefined();
+  const kept = store.get(`book:${ID}`) as {
+    messages: { uuid?: string }[];
+    turn: { untagged: unknown[] };
+  };
+  expect(kept.messages.map((m) => m.uuid)).not.toContain("r1");
+  expect(kept.turn.untagged).toEqual([]);
+});
+
+test("a subagent's failed request leaves the main conversation's last reply where it is", async ($, on) => {
+  const { store } = world(on);
+  await start($);
+  await $.session.append({
+    door: "response",
+    uuid: "r1",
+    message: {
+      type: "assistant",
+      content: [{ type: "text", text: "[[main]]\nAll set." }],
+    },
+  } as never);
+  await $.classic.StopFailure({
+    error: "authentication_failed",
+    agent_id: "a1",
+  } as never);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  const kept = store.get(`book:${ID}`) as { messages: { uuid?: string }[] };
+  expect(kept.messages.map((m) => m.uuid)).toContain("r1");
+});

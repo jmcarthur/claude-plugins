@@ -6,8 +6,8 @@ import {
   type Window,
 } from "./limits";
 
-// The usageStatus values of `cswap list --json` (cswap 0.29.0). Only an "ok"
-// row carries a usage reading that decisions may rest on; any other value,
+// The usageStatus values of `cswap list --json`, as cswap 1.2.0 gives them.
+// Only an "ok" row carries a usage reading that decisions may rest on; any other value,
 // including one a newer cswap adds, reads as "unknown".
 export const CSWAP_STATUSES = [
   "ok",
@@ -24,6 +24,42 @@ export type CswapStatus = (typeof CSWAP_STATUSES)[number] | "unknown";
 const statusOf = (s: unknown): CswapStatus =>
   CSWAP_STATUSES.find((k) => k === s) ?? "unknown";
 
+// The cswap versions runway was checked against: from the first through any
+// release before the next major one. README.md states the same range.
+export const CSWAP_SUPPORTED = { from: [0, 29, 0], below: [2, 0, 0] } as const;
+export const CSWAP_SCHEMA = 1;
+
+const before = (a: readonly number[], b: readonly number[]) => {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+};
+
+// What to tell the user of the installed cswap: `version` is what
+// `cswap --version` printed, `schema` the schemaVersion of `cswap list --json`.
+// Nothing when both are ones runway supports.
+export function cswapVersionNotice(
+  version: string,
+  schema: unknown,
+): string | undefined {
+  const { from, below } = CSWAP_SUPPORTED;
+  const range = `${from.join(".")} up to (not including) ${below.join(".")}`;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+  const v = m ? [1, 2, 3].map((i) => Number(m[i])) : undefined;
+  const problems: string[] = [];
+  if (v === undefined)
+    problems.push(
+      `runway could not read cswap's version from "${version.trim().slice(0, 80)}"`,
+    );
+  else if (before(v, from) || !before(v, below))
+    problems.push(`cswap ${v.join(".")} is installed`);
+  if (schema !== CSWAP_SCHEMA)
+    problems.push(
+      `\`cswap list --json\` gives schemaVersion ${JSON.stringify(schema)} rather than ${CSWAP_SCHEMA}`,
+    );
+  if (problems.length === 0) return undefined;
+  return `${problems.join(", and ")}. Runway supports cswap ${range}; switching may misread accounts until cswap is in that range (\`cswap upgrade\`, or \`uv tool install claude-swap==VERSION\`).`;
+}
+
 export type Account = {
   number: number;
   email: string;
@@ -36,7 +72,15 @@ export type Account = {
   scoped: ScopedLimit[];
   // When cswap last read this account's usage.
   fetchedAt?: number;
+  // The latest time the login can end (cswap's loginExpiresAt). Claude Code
+  // gives the end as a window of LOGIN_END_WINDOW up to this time.
+  loginEndsBy?: number;
 };
+
+// How long before loginEndsBy a login may end.
+export const LOGIN_END_WINDOW = 3 * 24 * 60 * 60_000;
+// How long before the window opens runway warns.
+export const LOGIN_END_NOTICE = 24 * 60 * 60_000;
 
 // Every figure covers the accounts in rotation only. recovery is the account
 // work waits for when none has room.
@@ -68,6 +112,11 @@ function fetchedAt(at: unknown): { fetchedAt?: number } {
   return Number.isNaN(ms) ? {} : { fetchedAt: ms };
 }
 
+function loginEndsBy(at: unknown): { loginEndsBy?: number } {
+  const ms = typeof at === "string" ? Date.parse(at) : NaN;
+  return Number.isNaN(ms) ? {} : { loginEndsBy: ms };
+}
+
 export function parseCswapList(text: string): Account[] {
   try {
     const accounts = JSON.parse(text).accounts;
@@ -87,6 +136,7 @@ export function parseCswapList(text: string): Account[] {
         ? a.usage.scoped.flatMap(toScoped)
         : [],
       ...fetchedAt(a.usageFetchedAt),
+      ...loginEndsBy(a.loginExpiresAt),
     }));
   } catch {
     return [];
@@ -233,6 +283,38 @@ function needsLogin(a: Account): boolean {
   );
 }
 
+// The accounts in rotation whose login ends within LOGIN_END_NOTICE of now or
+// sooner, as lines for the status line and a notification.
+export function loginEndNotices(
+  accounts: readonly Account[],
+  now: number,
+): string[] {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  return accounts
+    .filter(
+      (a) =>
+        isInRotation(a) &&
+        a.loginEndsBy !== undefined &&
+        a.loginEndsBy > now &&
+        a.loginEndsBy - LOGIN_END_WINDOW - LOGIN_END_NOTICE <= now,
+    )
+    .map(
+      (a) =>
+        `The login of cswap account ${a.number} (${a.email}) ends between ${day(a.loginEndsBy! - LOGIN_END_WINDOW)} and ${day(a.loginEndsBy!)}: /login to it before then to renew it.`,
+    );
+}
+
+// Whether the account's login may end by now.
+export function inLoginEndWindow(a: Account, now: number): boolean {
+  return a.loginEndsBy !== undefined && a.loginEndsBy - LOGIN_END_WINDOW <= now;
+}
+
+// The active account's login can serve no request until a /login: it ran out
+// or was refused, and Claude Code emptied it.
+export function loginEnded(a: Account): boolean {
+  return a.isActive && needsLogin(a) && a.status !== "foreign_credential";
+}
+
 // Only an account with a current reading can take work: an allow-list, so
 // that a status cswap adds later never makes a switch target.
 function isUsable(a: Account): boolean {
@@ -300,13 +382,18 @@ export function parseLogin(text: string): Login | undefined {
 }
 
 // How the login relates to what cswap holds. `held`: cswap's active account
-// is the login, with usable credentials. `stale`: the login is a cswap
-// account whose stored credentials are out of date or not the active one, as
-// after /login to an account that needs a new login; `cswap add` stores the
-// new login over it. `new`: no cswap account is the login. A switch in either
-// of the last two would replace a login that cswap has not stored.
+// is the login, with usable credentials. `ended`: cswap's active account is
+// the login, and its credentials need a new login: the login ran out or was
+// refused, and Claude Code emptied it. cswap reads the active account's
+// status from the live credentials, so a /login to it reads `held` at the
+// next listing; a switch away loses nothing usable. `stale`: the login is a
+// cswap account that is not the active one, whose stored credentials are out
+// of date; `cswap add` stores the new login over them. `new`: no cswap account
+// is the login. A switch in either of the last two would replace a login that
+// cswap has not stored.
 export type LoginState =
   | { kind: "held" }
+  | { kind: "ended"; account: number }
   | { kind: "stale"; account: number }
   | { kind: "new"; email: string };
 
@@ -321,7 +408,10 @@ export function loginState(
       (a.organizationUuid ?? "") === login.organizationUuid,
   );
   if (held === undefined) return { kind: "new", email: login.email };
-  return held.isActive && !needsLogin(held)
-    ? { kind: "held" }
-    : { kind: "stale", account: held.number };
+  // A foreign credential is a login cswap has not stored in the slot.
+  if (!held.isActive || held.status === "foreign_credential")
+    return { kind: "stale", account: held.number };
+  return loginEnded(held)
+    ? { kind: "ended", account: held.number }
+    : { kind: "held" };
 }

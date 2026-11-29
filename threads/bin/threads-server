@@ -6,6 +6,7 @@
   threads-server ack     SESSION ID...
   threads-server snap    SESSION -- PATH...
   threads-server shared  SESSION
+  threads-server book    SESSION [--path]
 
 serve runs a server on http://127.0.0.1:THREADS_PORT (default 7402) that knows
 every session with threads: its name, working directory, whether a Claude Code
@@ -34,6 +35,12 @@ shared, which the hooks run as a session starts, makes the session's shared
 folder, <threads dir>/shared/<session>/, where Claude puts files for the person
 to browse, and prints its path. Shared folders of sessions that no live process
 runs and that started no process in KEEP_DAYS days are deleted.
+
+book, which the hooks run to save a session's book, reads the book as JSON on
+stdin, writes it to <threads dir>/books/<session>.json in one step (as ASCII, so
+that the hooks can read it back in ranges of bytes), and prints its path; with
+--path it only prints the path. A book over BOOK_MAX bytes is refused. Books
+that no save touched in KEEP_DAYS days are deleted.
 
   GET /                     the entry page: every session, with a link to /s/<id>
   GET /s/<session id>       the page of one session
@@ -454,21 +461,26 @@ def unread_threads(book):
 
 
 class Books:
-    """The books in the threads plugin's store files, <claude>/plugins/store/threads_*.json.
+    """The books of the sessions, in <threads dir>/books/<session id>.json (written by `book`), and the rest of
+    each session's record, in the threads plugin's store files, <claude>/plugins/store/threads_*.json.
 
-    One file holds every session of an install: the key `sessions` maps a session id to the time of its last
-    write, `book:<session id>` holds its book, `drafts:<session id>` the answers drafted on its cards, by
+    A book file is {session, written, book}. One store file holds every session of an install: the key
+    `sessions` maps a session id to the time of its last save, `book:<session id>` holds a book that no book
+    file holds yet, `drafts:<session id>` the answers drafted on its cards, by
     question, `working:<session id>` is true while a turn of the session runs, and `background:<session id>`
-    lists the background work in flight when its last turn ended, as {type, description}, and `version:<session id>`
-    names the plugin version the session's hooks loaded. Claude Code writes the files and the format is not documented,
+    lists the background work in flight when its last turn ended, as {type, description}, `version:<session id>`
+    names the plugin version the session's hooks loaded, and `held:<session id>` is {reason, at} while Claude
+    Code refuses the session's messages from the page, which stay queued. Claude Code writes the files and the format is not documented,
     so each file is only read, parsed again when its change time moves, and read defensively. When two installs
-    hold a session, the one that wrote it last wins.
+    hold a session, the one that saved it last wins, and of a book file and a store's book, the one written last.
     """
 
-    def __init__(self, claude):
+    def __init__(self, claude, folder=None):
         self.glob = str(claude / 'plugins' / 'store' / 'threads_*.json')
+        self.book_glob = str((folder or root(claude)) / 'books' / '*.json')
         self.cache = {}
-        self.working, self.drafts, self.background, self.versions, self.reloads = set(), {}, {}, {}, set()
+        self.book_cache = {}
+        self.working, self.drafts, self.background, self.versions, self.reloads, self.held = set(), {}, {}, {}, set(), {}
 
     def files(self):
         found = {}
@@ -488,7 +500,7 @@ class Books:
                 if not isinstance(data, dict):
                     continue  # unreadable, or caught mid-write: keep what was read before
                 index = data.get('sessions') if isinstance(data.get('sessions'), dict) else {}
-                found, working, drafts, background, versions, reloads = {}, set(), {}, {}, {}, set()
+                found, working, drafts, background, versions, reloads, held = {}, set(), {}, {}, {}, set(), {}
                 for key, book in data.items():
                     if key.startswith('version:') and version_of(book):
                         versions[key[8:]] = book
@@ -496,6 +508,9 @@ class Books:
                         reloads.add(key[8:])
                     if key.startswith('working:') and book is True:
                         working.add(key[8:])
+                    if key.startswith('held:') and isinstance(book, dict) and isinstance(book.get('reason'), str):
+                        at = book.get('at')
+                        held[key[5:]] = {'reason': book['reason'][:500], 'at': at if isinstance(at, (int, float)) else 0}
                     if key.startswith('background:') and isinstance(book, list):
                         background[key[11:]] = [{'type': str(t.get('type')), 'description': str(t.get('description') or '')}
                                                 for t in book if isinstance(t, dict) and isinstance(t.get('type'), str)]
@@ -505,20 +520,58 @@ class Books:
                         s = key[5:]
                         at = index.get(s)
                         found[s] = (at if isinstance(at, (int, float)) else 0, book, hashlib.sha1(json.dumps(book, sort_keys=True).encode()).hexdigest())
-                self.cache[path] = (mtime, found, working, drafts, background, versions, reloads)
+                saved = {s: at for s, at in index.items() if isinstance(at, (int, float))}
+                self.cache[path] = (mtime, found, working, drafts, background, versions, reloads, saved, held)
         for gone in set(self.cache) - set(files):
             del self.cache[gone]
         merged, self.drafts, self.background, self.versions = {}, {}, {}, {}
         self.working = set().union(*(c[2] for c in self.cache.values()))
         self.reloads = set().union(*(c[6] for c in self.cache.values()))
-        for _, found, _, drafts, background, versions, _ in self.cache.values():
-            for s, row in found.items():
-                if s not in merged or row[0] > merged[s][0]:
-                    merged[s] = row
+        self.held = {s: h for c in self.cache.values() for s, h in c[8].items()}
+        # Each session's record comes from the store that saved it last.
+        last = {}
+        for _, found, _, drafts, background, versions, _, saved, _ in self.cache.values():
+            for s in set(saved) | set(found) | set(drafts) | set(background) | set(versions):
+                at = saved.get(s, 0)
+                if s not in last or at > last[s]:
+                    last[s] = at
                     self.drafts[s] = drafts.get(s, {})
                     self.background[s] = background.get(s, [])
                     self.versions[s] = versions.get(s)
+            for s, row in found.items():
+                if s not in merged or row[0] > merged[s][0]:
+                    merged[s] = row
+        for s, row in self.book_files().items():
+            if s not in merged or row[0] >= merged[s][0]:
+                merged[s] = row
         return merged
+
+    def book_files(self):
+        """{session id: (written, book, digest)} from the book files, each parsed again when it changes."""
+        paths = glob.glob(self.book_glob)
+        for gone in set(self.book_cache) - set(paths):
+            del self.book_cache[gone]
+        found = {}
+        for path in paths:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            key = (st.st_mtime_ns, st.st_size)
+            cached = self.book_cache.get(path)
+            if cached is None or cached[0] != key:
+                data = read_json(path)
+                data = data if isinstance(data, dict) else {}
+                book, session, written = data.get('book'), data.get('session'), data.get('written')
+                if isinstance(book, dict) and isinstance(book.get('threads'), list) and isinstance(session, str):
+                    written = written if isinstance(written, (int, float)) else st.st_mtime * 1000
+                    digest = hashlib.sha1(json.dumps(book, sort_keys=True).encode()).hexdigest()
+                    cached = (key, session, (written, book, digest))
+                    self.book_cache[path] = cached
+                # Otherwise unreadable, or not a book: what was read before stands.
+            if cached is not None:
+                found[cached[1]] = cached[2]
+        return found
 
 
 def root(claude):
@@ -600,7 +653,7 @@ class Web(http.server.ThreadingHTTPServer):
         self.claude = claude if claude is not None else claude_dir()
         self.folder = folder if folder is not None else root(self.claude)
         self.outbox = Outbox(self.folder)
-        self.books, self.names = Books(self.claude), Names(self.claude)
+        self.books, self.names = Books(self.claude, self.folder), Names(self.claude)
         self.clients, self.lock = 0, threading.Lock()
         self.check_seconds, self.grace_seconds, self.recheck_seconds = CHECK_SECONDS, GRACE_SECONDS, 1.0
         # Each transcript's rows as last read, by path (TRANSCRIPTS_KEPT at most), and each session's
@@ -669,8 +722,10 @@ class Web(http.server.ThreadingHTTPServer):
         queued = [m for m in pending if 'kind' not in m]
         # A reload the page asked for and the session has not yet taken.
         reloading = any(m.get('kind') == 'command' for m in pending)
+        # Why Claude Code refuses the queued messages, while it does.
+        held = self.books.held.get(session) if row['running'] and queued else None
         return {**row, 'book': book, 'verbs': verbs_of(book), 'drafts': self.books.drafts.get(session, {}), 'outbox': queued,
-                'reloading': reloading}
+                'reloading': reloading, 'held': held}
 
     def transcript_path(self, session):
         """The session's transcript, found once and looked for again only when it is gone."""
@@ -751,7 +806,8 @@ class Web(http.server.ThreadingHTTPServer):
             at, signed = self.signed
             if time.monotonic() - at >= SIGN_SECONDS:
                 rows = self.rows()
-                signed = {s: {'book': digest, 'row': [row['running'], row['working'], row['background'], row['name'], row['version']],
+                signed = {s: {'book': digest, 'row': [row['running'], row['working'], row['background'], row['name'], row['version'],
+                                              self.books.held.get(s)],
                               'drafts': self.books.drafts.get(s), 'outbox': self.outbox.pending(s),
                               'transcript': self.transcript_size(s)}
                           for s, (row, _, digest) in rows.items()}
@@ -1303,6 +1359,52 @@ def shared_file(found, full=False):
     return {**about, 'type': 'binary'} if '\0' in text else {**about, 'type': 'text', 'text': text}
 
 
+# The most bytes of JSON a session's book may take.
+BOOK_MAX = 64 * 1024 * 1024
+
+
+def book_path(folder, session):
+    return folder / 'books' / f'{session}.json'
+
+
+def book(args, stdout, claude=None, stdin=None):
+    claude = claude if claude is not None else claude_dir()
+    folder = root(claude)
+    path = book_path(folder, args.session)
+    if args.path:
+        print(path, file=stdout, flush=True)
+        return 0
+    data = (stdin or sys.stdin.buffer).read(BOOK_MAX + 1)
+    if len(data) > BOOK_MAX:
+        print(f'threads-server: the book is over {BOOK_MAX} bytes', file=sys.stderr)
+        return 3
+    try:
+        kept = json.loads(data)
+    except ValueError:
+        kept = None
+    if not isinstance(kept, dict) or not isinstance(kept.get('threads'), list):
+        print('threads-server: the book on stdin is not a book', file=sys.stderr)
+        return 2
+    text = json.dumps({'session': args.session, 'written': int(time.time() * 1000), 'book': kept},
+                      ensure_ascii=True, separators=(',', ':'))
+    if len(text) > BOOK_MAX:
+        print(f'threads-server: the book is over {BOOK_MAX} bytes', file=sys.stderr)
+        return 3
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f'.{path.name}.{os.getpid()}')
+    partial.write_text(text)
+    os.replace(partial, path)
+    print(path, file=stdout, flush=True)
+    cutoff = time.time() - KEEP_DAYS * 86400
+    with contextlib.suppress(OSError):
+        for old in path.parent.iterdir():
+            # A partial write that a killed save left, or a book no save touched in KEEP_DAYS.
+            stale = old.stat().st_mtime < (time.time() - 3600 if old.name.startswith('.') else cutoff)
+            if old.is_file() and not old.is_symlink() and stale:
+                old.unlink(missing_ok=True)
+    return 0
+
+
 def shared(args, stdout, claude=None):
     claude = claude if claude is not None else claude_dir()
     folder = root(claude) / 'shared'
@@ -1336,6 +1438,9 @@ def parser():
     copy.add_argument('paths', nargs='+')
     share = commands.add_parser('shared', help="make the session's shared folder, and print its path")
     share.add_argument('session')
+    keep = commands.add_parser('book', help="save the session's book from stdin, and print its path")
+    keep.add_argument('session')
+    keep.add_argument('--path', action='store_true', help="only print the path of the session's book")
     return p
 
 
@@ -1344,7 +1449,7 @@ def main(argv, stdout):
     if args.command != 'serve' and not SESSION.fullmatch(args.session):
         print(f'threads-server: not a session id: {args.session}', file=sys.stderr)
         return 2
-    return {'serve': serve, 'follow': follow, 'ack': ack, 'snap': snap, 'shared': shared}[args.command](args, stdout)
+    return {'serve': serve, 'follow': follow, 'ack': ack, 'snap': snap, 'shared': shared, 'book': book}[args.command](args, stdout)
 
 
 if __name__ == '__main__':

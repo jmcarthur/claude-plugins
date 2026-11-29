@@ -18,10 +18,13 @@ run `/add-account` again. Without claude-swap, runway still resumes a session
 that a limit stopped.
 
 Setup problems, such as an account whose login expired, show in the status line
-and in a desktop notification. Runway never reports an account you take out of
-rotation with `cswap disable N`. The status line shows one notice at a time, the
-most pressing, and drops each once its cause is gone; a failed cswap command
-shows until one succeeds, for at most an hour.
+and in a desktop notification. So does a login that ends soon: Claude Code gives
+a login's end as a window of three days, and from a day before that window opens
+runway names the account and the dates, so that you can `/login` to it first.
+Runway never reports an account you take out of rotation with `cswap disable N`.
+The status line shows one notice at a time, the most pressing, and drops each
+once its cause is gone; a failed cswap command shows until one succeeds, for at
+most an hour.
 
 ## Account switching
 
@@ -43,9 +46,9 @@ shows until one succeeds, for at most an hour.
     not be near its own limit at the work's burn. This is the same judgment that
     makes the active account near its limit, so no rule moves back to an account
     another rule just left.
-  - Among those, runway prefers one with room in every model-specific window in
-    use, then the one whose weekly window resets soonest, because its room is
-    lost first.
+  - Among those, runway prefers one whose login cannot end yet, then one with
+    room in every model-specific window in use, then the one whose weekly window
+    resets soonest, because its room is lost first.
   - An account without room in its all-models windows serves no model, so that
     room always decides first.
 - **Before a limit.** When a 5-hour or weekly window, or a model-specific window
@@ -62,6 +65,10 @@ shows until one succeeds, for at most an hour.
     left.
   - It waits an hour after any switch, and does not move while the active
     account's weekly reset is unknown.
+- **cswap version.** After a session's first listing, runway reads
+  `cswap --version`. A version outside 0.29.0 up to (not including) 2.0.0, or a
+  `cswap list --json` whose `schemaVersion` is not 1, shows a warning in the
+  status line and a notification.
 - **Repeated switches.** A third switch within an hour shows a warning in the
   status line and a notification. Each `switch-plan` event in the log carries
   the accounts' readings and the burns it was decided on.
@@ -75,6 +82,22 @@ shows until one succeeds, for at most an hour.
   continue, unless `autoContinueAtUsageLimit` is off or the session already
   resumed. For a limit where the current account recovers first, see
   [Resuming after a limit](#resuming-after-a-limit).
+- **When an account fails.** When a request fails because of the account itself
+  (its login ended or was refused, or the account is on hold, needs
+  verification, has a billing problem, or its organization does not allow the
+  login), runway switches every session to the account it would choose at a
+  limit, and keeps the failed account out for an hour.
+  - For the main turn, it then prompts the session to continue, as after a
+    limit, naming the subagents that stopped too. If the same failure comes back
+    within ten minutes without a switch between, it does not prompt again and
+    says so in a notification.
+  - For a subagent, it tells the session to resume the agent with SendMessage, a
+    parent before its children: only Claude can resume an agent.
+  - With no other account with room, a notification asks you to `/login` to the
+    account.
+  - When a listing shows that the active account's login ended, runway switches
+    before the next request fails.
+  - Other failures, such as an overloaded or failing server, cause no switch.
 - **Several sessions.** A switch moves the login of every session on the machine
   and empties their prompt caches.
   - The sessions share records and a plan in `~/.claude/runway/switch/`, and
@@ -93,11 +116,16 @@ shows until one succeeds, for at most an hour.
 - **A new login.** Runway compares the account Claude Code is logged in to (the
   `oauthAccount` of `~/.claude.json`) with cswap's accounts, by email and
   organization. It switches only while that account is cswap's active one, so a
-  switch never replaces a login that cswap has not stored.
-  - After `/login` to an account whose cswap login expired or that is not the
-    active one, runway runs `cswap add`, which stores the new login and makes
-    the account active, and says so in a toast. If `cswap add` fails, a
-    notification says why, and runway does not try again for that login.
+  switch never replaces a login that cswap has not stored. cswap reads the
+  active account's login as it is now, so a `/login` to it needs nothing more,
+  and a login of it that ended is no reason to hold switching: a switch loses
+  nothing that works.
+  - After `/login` to an account that is not cswap's active one, or whose login
+    cswap has not stored, runway runs `cswap add`, which stores the new login
+    and makes the account active, and says so in a toast once cswap reads the
+    login as working. If `cswap add` fails, or cswap does not read the login as
+    working, a notification says why, and runway does not try again for that
+    login.
   - After `/login` to an account that cswap does not manage, the status line
     says so, and Claude offers you `/add-account`.
 
@@ -122,7 +150,9 @@ Code's auto-continue and steps in when that does not come:
 
 The status line says when runway will resume. Runway does nothing while
 `autoContinueAtUsageLimit` is off. The `stop-failure` events in the log keep
-Claude Code's error details, which show when its auto-continue fails.
+Claude Code's error details, which show when its auto-continue fails, and an
+`accounts` event records each change in an account's status, its being active,
+or the end of its login.
 
 ## Compacting before a limit
 

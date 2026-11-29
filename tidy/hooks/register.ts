@@ -105,6 +105,26 @@ async function logEvent(
   await appendLog($, path, line);
 }
 
+// Submits a prompt of the plugin's own. $.prompt.submit resolves with { drop }, rather than rejecting,
+// when the prompt does not enter: a hook's refusal, or Claude Code's own, as while a Stop stands after
+// the person interrupts a turn, until they type a prompt of their own. A prompt that does not enter is
+// not retried, since an interrupt means the person took over, but it is never lost in silence: a toast
+// says so, and a note gives Claude the prompt's text with the next tool call.
+function submitOwn($: EngineInterface, s: State, what: string, text: string) {
+  const dropped = (reason: string) => {
+    note($, s, `[tidy] ${what} did not go in (${reason}). It was: ${text}`);
+    void $.ui.toast(`tidy: ${what} did not go in: ${reason}`, {
+      timeoutMs: 10_000,
+    });
+  };
+  void $.prompt.submit({ text }).then(
+    (entered) => {
+      if (entered.drop !== undefined) dropped(entered.drop);
+    },
+    (error) => dropped(String(error)),
+  );
+}
+
 function note($: EngineInterface, s: State, text: string) {
   s.notes.push(text);
   void save($, s);
@@ -245,7 +265,7 @@ async function runCompaction(
         );
         return true;
       }
-      void $.prompt.submit({ text: followUp });
+      submitOwn($, s, "the prompt after the compaction", followUp);
       return true;
     } catch (error) {
       lastError = String(error);
@@ -263,7 +283,12 @@ async function runCompaction(
     `[tidy] Compaction failed: ${lastError}. Call the compact tool again at the next boundary.`,
   );
   if (job.continuation !== undefined && !s.isTurnRunning)
-    void $.prompt.submit({ text: continuationPrompt(job.continuation) });
+    submitOwn(
+      $,
+      s,
+      "the prompt after the compaction",
+      continuationPrompt(job.continuation),
+    );
   return true;
 }
 

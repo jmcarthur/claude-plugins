@@ -992,6 +992,18 @@
         border-radius: var(--r);
         padding: 8px 12px;
       }
+      .held {
+        color: var(--ox);
+      }
+      .discard {
+        font: inherit;
+        color: var(--t2);
+        background: none;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        padding: 0 6px;
+        cursor: pointer;
+      }
       .also {
         margin-top: 4px;
         font-size: 12px;
@@ -1485,13 +1497,14 @@
         display: flex;
         flex: none;
       }
-      .chat input {
+      .chat textarea {
         flex: 1;
         min-width: 0;
         font-size: 13px;
         padding: 10px 16px;
         border: none;
         background: var(--card);
+        resize: none;
       }
       .chat button {
         font-size: 13px;
@@ -1666,6 +1679,11 @@
       .diff del {
         text-decoration: none;
         border-radius: 2px;
+        color: var(--ink);
+      }
+      /* In a run of changed lines that got marks, the text both sides share. */
+      .diff td.dc.dim {
+        color: color-mix(in srgb, var(--ink) 45%, transparent);
       }
       .diff ins {
         background: var(--diff-add-w);
@@ -1695,6 +1713,18 @@
           system-ui,
           sans-serif;
       }
+      .diff .dalgo {
+        margin-right: 8px;
+        padding: 0 4px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+        color: var(--blue);
+        font:
+          600 11px/1.5 Inter,
+          system-ui,
+          sans-serif;
+      }
       .diff .dbtn[aria-pressed="true"] {
         border-color: var(--blue);
       }
@@ -1713,6 +1743,13 @@
         width: 50%;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+      }
+      /* A wrapped line's continuation hangs under its start, so that it does not read as a line of
+         its own, nor the space beside it on the other side as an empty line. */
+      .diff.wrap table td.dc,
+      .diff table.side td.dc {
+        padding-left: 2ch;
+        text-indent: -2ch;
       }
       .diff table.side td.dnum + td.dc {
         border-right: 1px solid var(--line2);
@@ -2889,8 +2926,11 @@
       const TAG_ID = "[a-z0-9][a-z0-9-]{0,47}";
       const safeUrl = (u) => /^(https?:\/\/|mailto:|\/|#|\.\/|\.\.\/)/i.test(u);
 
-      // Text with its inline markup. flat: no buttons or links, for text drawn inside a button.
-      function inline(text, flat) {
+      // Text with its inline markup, and inlineFlat the same with no buttons or links, for text drawn
+      // inside a button. Each takes only the text, so a map over lines can pass them as they are.
+      const inline = (text) => inlineWith(text, false);
+      const inlineFlat = (text) => inlineWith(text, true);
+      function inlineWith(text, flat) {
         const keep = [];
         const hold = (html) => {
           keep.push(html);
@@ -2947,15 +2987,15 @@
         s = s.replace(new RegExp(`\\[\\[(${TAG_ID})\\]\\]`, "g"), (m, id) =>
           /^q\d+$/.test(id)
             ? questionOf(id)
-              ? hold(qchip(id, flat))
+              ? hold(flat ? qchipFlat(id) : qchip(id))
               : m
             : threadOf(id)
-              ? hold(tchip(id, undefined, flat))
+              ? hold(flat ? tchipFlat(id) : tchip(id))
               : m,
         );
         s = emph(s);
         s = s.replace(/(^|[^\w`/.#\-:])(q\d+)\b(?![-\w])/g, (m, pre, id) =>
-          questionOf(id) ? pre + hold(qchip(id, flat)) : m,
+          questionOf(id) ? pre + hold(flat ? qchipFlat(id) : qchip(id)) : m,
         );
         for (let i = 0; i < 4 && /\u0000/.test(s); i++)
           s = s.replace(/\u0000(\d+)\u0001/g, (_, n) => keep[n]);
@@ -3084,193 +3124,433 @@
         return files;
       }
 
+      // ---- diffs begin (threads/tests/test_diffs.py loads this section)
       // A line split into words, runs of space, and single other characters, the units that marks
       // cover.
       const diffTokens = (s) =>
         s.match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
 
-      // The edit script from the token list x to y, as [token, changed] runs for each side, or null
-      // when they differ in more than DIFF_EDITS tokens. Myers' algorithm takes time in the lengths
-      // times the edits, so a long line with a few changes costs little.
-      const DIFF_EDITS = 1500;
-      function tokenEdits(x, y) {
-        const ids = new Map();
-        const id = (t) => ids.get(t) ?? (ids.set(t, ids.size), ids.size - 1);
-        const X = Int32Array.from(x, id);
-        const Y = Int32Array.from(y, id);
-        const n = X.length;
-        const m = Y.length;
-        const max = Math.min(n + m, DIFF_EDITS);
-        const off = max + 1;
-        const v = new Int32Array(2 * max + 3);
-        const trace = [];
-        let found = -1;
-        for (let d = 0; d <= max && found < 0; d++) {
-          trace.push(v.slice(off - d - 1, off + d + 2));
-          for (let k = -d; k <= d; k += 2) {
-            let i =
-              k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])
-                ? v[off + k + 1]
-                : v[off + k - 1] + 1;
-            let j = i - k;
-            while (i < n && j < m && X[i] === Y[j]) (i++, j++);
-            v[off + k] = i;
-            if (i >= n && j >= m) {
-              found = d;
-              break;
-            }
+      // The algorithm the page diffs lines and words by, as the person picks it on any diff:
+      // histogram (the default), patience or Myers.
+      const DIFF_ALGOS = {
+        histogram: "Histogram",
+        patience: "Patience",
+        myers: "Myers",
+      };
+      let DIFF_ALGO = "histogram";
+      function diffOps(a, b) {
+        if (DIFF_ALGO === "patience") return patience(a, b);
+        if (DIFF_ALGO === "myers") return myersWhole(a, b);
+        return histogram(a, b);
+      }
+
+      // The edit script from a to b as ["=", i, j], ["-", i] and ["+", j] in order, by histogram
+      // diff, as git's --histogram: the longest stretch both sides share around the rarest item
+      // in a, as counted there, anchors the match, and the stretches before and after it are diffed
+      // the same way. A stretch where every shared item is in a more than HISTOGRAM_CHAIN times, or
+      // no item is shared, goes to Myers. Items are compared with ===.
+      const HISTOGRAM_CHAIN = 64;
+      function histogram(a, b) {
+        const ops = [];
+        // Stretches still to diff, and anchors to emit, the next one last.
+        const todo = [[0, a.length, 0, b.length]];
+        while (todo.length) {
+          const t = todo.pop();
+          if (t.length === 2) {
+            for (let k = 0; k < t[1].length; k++) ops.push(t[1][k]);
+            continue;
           }
-        }
-        if (found < 0) return null;
-        // Walks back from the end through the furthest points saved before each step.
-        const sx = [];
-        const sy = [];
-        let i = n;
-        let j = m;
-        for (let d = found; d > 0; d--) {
-          const t = trace[d];
-          const at = (k) => t[k + d + 1];
-          const k = i - j;
-          const prev =
-            k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
-          const pi = at(prev);
-          const pj = pi - prev;
-          // The equal tokens after the step, then the step itself.
+          let [alo, ahi, blo, bhi] = t;
+          while (alo < ahi && blo < bhi && a[alo] === b[blo])
+            ops.push(["=", alo++, blo++]);
+          let e = 0;
           while (
-            i > pi + (prev === k - 1 ? 1 : 0) &&
-            j > pj + (prev === k + 1 ? 1 : 0)
-          ) {
-            sx.push([x[--i], false]);
-            sy.push([y[--j], false]);
-          }
-          if (prev === k + 1) sy.push([y[--j], true]);
-          else sx.push([x[--i], true]);
-        }
-        while (i > 0 && j > 0) {
-          sx.push([x[--i], false]);
-          sy.push([y[--j], false]);
-        }
-        return [sx.reverse(), sy.reverse()];
-      }
-
-      // Counts an unchanged run of only spaces or one short token between two changes as changed, so
-      // that a rewritten phrase reads as one mark rather than a mark per word.
-      function joinMarks(parts) {
-        for (let i = 1; i < parts.length - 1; i++) {
-          if (parts[i][1] || !parts[i - 1][1]) continue;
-          let e = i;
-          while (e < parts.length && !parts[e][1]) e++;
-          const gap = parts.slice(i, e).map((p) => p[0]);
-          const words = gap.filter((t) => !/^\s+$/.test(t));
-          if (
-            e < parts.length &&
-            words.length <= 1 &&
-            (words[0]?.length ?? 0) <= 3
+            alo < ahi - e &&
+            blo < bhi - e &&
+            a[ahi - 1 - e] === b[bhi - 1 - e]
           )
-            for (let k = i; k < e; k++) parts[k] = [parts[k][0], true];
-          i = e;
+            e++;
+          if (e)
+            todo.push([
+              null,
+              Array.from({ length: e }, (_, k) => [
+                "=",
+                ahi - e + k,
+                bhi - e + k,
+              ]),
+            ]);
+          ahi -= e;
+          bhi -= e;
+          if (alo === ahi || blo === bhi) {
+            for (let i = alo; i < ahi; i++) ops.push(["-", i]);
+            for (let j = blo; j < bhi; j++) ops.push(["+", j]);
+            continue;
+          }
+          const where = new Map();
+          for (let i = alo; i < ahi; i++) {
+            const at = where.get(a[i]);
+            if (at) at.push(i);
+            else where.set(a[i], [i]);
+          }
+          let best = null;
+          let low = HISTOGRAM_CHAIN + 1;
+          for (let j = blo; j < bhi;) {
+            const at = where.get(b[j]);
+            let next = j + 1;
+            if (at && at.length <= low)
+              for (const i of at) {
+                let as = i;
+                let bs = j;
+                while (as > alo && bs > blo && a[as - 1] === b[bs - 1])
+                  (as--, bs--);
+                let ae = i + 1;
+                let be = j + 1;
+                while (ae < ahi && be < bhi && a[ae] === b[be]) (ae++, be++);
+                next = Math.max(next, be);
+                let rare = Infinity;
+                for (let k = as; k < ae; k++)
+                  rare = Math.min(rare, where.get(a[k]).length);
+                if (
+                  rare < low ||
+                  (rare === low && best && ae - as > best[1] - best[0])
+                ) {
+                  best = [as, ae, bs];
+                  low = rare;
+                }
+              }
+            j = next;
+          }
+          if (!best) {
+            myersInto(ops, a, b, alo, ahi, blo, bhi);
+            continue;
+          }
+          const [as, ae, bs] = best;
+          const be = bs + (ae - as);
+          todo.push(
+            [ae, ahi, be, bhi],
+            [
+              null,
+              Array.from({ length: ae - as }, (_, k) => ["=", as + k, bs + k]),
+            ],
+            [alo, as, blo, bs],
+          );
         }
-        return parts;
+        return ops;
       }
 
-      // Marks the words that changed between a removed line and the added line that replaced it,
-      // or returns null when the two share too little for marks to help.
-      function wordMarks(a, b) {
-        const x = diffTokens(a);
-        const y = diffTokens(b);
-        if (!x.length || !y.length) return null;
-        // The shared start and end need no search, which keeps a long line's search short.
-        let p = 0;
-        while (p < x.length && p < y.length && x[p] === y[p]) p++;
-        let q = 0;
+      // The edit script from a to b as ["=", i, j], ["-", i] and ["+", j] in order, by patience
+      // diff: the items found exactly once on each side anchor the match, as many of them as keep
+      // their order, and each stretch between two anchors is diffed the same way. A stretch with no
+      // such item goes to Myers. Items are compared with ===.
+      function patience(a, b) {
+        const ops = [];
+        // Stretches still to diff, and anchors to emit, the next one last.
+        const todo = [[0, a.length, 0, b.length]];
+        while (todo.length) {
+          const t = todo.pop();
+          if (t.length === 2) {
+            ops.push(["=", t[0], t[1]]);
+            continue;
+          }
+          let [alo, ahi, blo, bhi] = t;
+          while (alo < ahi && blo < bhi && a[alo] === b[blo])
+            ops.push(["=", alo++, blo++]);
+          let e = 0;
+          while (
+            alo < ahi - e &&
+            blo < bhi - e &&
+            a[ahi - 1 - e] === b[bhi - 1 - e]
+          )
+            e++;
+          for (let k = 1; k <= e; k++) todo.push([ahi - k, bhi - k]);
+          ahi -= e;
+          bhi -= e;
+          if (alo === ahi || blo === bhi) {
+            for (let i = alo; i < ahi; i++) ops.push(["-", i]);
+            for (let j = blo; j < bhi; j++) ops.push(["+", j]);
+            continue;
+          }
+          const count = new Map();
+          for (let i = alo; i < ahi; i++) {
+            const c = count.get(a[i]);
+            if (c) c.a++;
+            else count.set(a[i], { a: 1, b: 0, j: -1 });
+          }
+          for (let j = blo; j < bhi; j++) {
+            const c = count.get(b[j]);
+            if (c) (c.b++, (c.j = j));
+          }
+          const once = [];
+          for (let i = alo; i < ahi; i++) {
+            const c = count.get(a[i]);
+            if (c.a === 1 && c.b === 1) once.push([i, c.j]);
+          }
+          if (!once.length) {
+            myersInto(ops, a, b, alo, ahi, blo, bhi);
+            continue;
+          }
+          // The longest run of them in order on both sides, by patience sorting.
+          const tops = [];
+          const below = new Int32Array(once.length);
+          once.forEach(([, j], n) => {
+            let lo = 0;
+            let hi = tops.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >> 1;
+              if (once[tops[mid]][1] < j) lo = mid + 1;
+              else hi = mid;
+            }
+            below[n] = lo ? tops[lo - 1] : -1;
+            tops[lo] = n;
+          });
+          let ai = ahi;
+          let bj = bhi;
+          for (let n = tops[tops.length - 1]; n >= 0; n = below[n]) {
+            const [i, j] = once[n];
+            todo.push([i + 1, ai, j + 1, bj], [i, j]);
+            ai = i;
+            bj = j;
+          }
+          todo.push([alo, ai, blo, bj]);
+        }
+        return ops;
+      }
+
+      // The edit script by Myers alone, after the start and end both sides share.
+      function myersWhole(a, b) {
+        const ops = [];
+        let s = 0;
+        while (s < a.length && s < b.length && a[s] === b[s]) {
+          ops.push(["=", s, s]);
+          s++;
+        }
+        let e = 0;
         while (
-          q < x.length - p &&
-          q < y.length - p &&
-          x[x.length - 1 - q] === y[y.length - 1 - q]
+          e < a.length - s &&
+          e < b.length - s &&
+          a[a.length - 1 - e] === b[b.length - 1 - e]
         )
-          q++;
-        const mid = tokenEdits(
-          x.slice(p, x.length - q),
-          y.slice(p, y.length - q),
-        );
-        if (!mid) return null;
-        const plain = (t) => [t, false];
-        const sx = [
-          ...x.slice(0, p).map(plain),
-          ...mid[0],
-          ...x.slice(x.length - q).map(plain),
-        ];
-        const sy = [
-          ...y.slice(0, p).map(plain),
-          ...mid[1],
-          ...y.slice(y.length - q).map(plain),
-        ];
-        let same = 0;
-        for (const [t, changed] of sx) if (!changed) same += t.length;
-        if (same < 0.35 * Math.max(a.length, b.length)) return null;
-        const html = (parts, tag) => {
-          let s = "";
-          let open = false;
-          for (const [t, changed] of joinMarks(parts)) {
-            if (changed && !open) s += `<${tag}>`;
-            if (!changed && open) s += `</${tag}>`;
-            open = changed;
-            s += esc(t);
-          }
-          return open ? s + `</${tag}>` : s;
-        };
-        return [html(sx, "del"), html(sy, "ins")];
+          e++;
+        myersInto(ops, a, b, s, a.length - e, s, b.length - e);
+        for (let k = e; k > 0; k--) ops.push(["=", a.length - k, b.length - k]);
+        return ops;
       }
 
-      // How alike two lines are, from 0 to 1, by the words they share, for pairing removed lines
-      // with added ones.
-      function lineLikeness(a, b) {
-        const words = (s) => s.match(/[\p{L}\p{N}_]+/gu) || [];
-        const wa = words(a);
-        const wb = words(b);
-        if (!wa.length || !wb.length) return a.trim() === b.trim() ? 1 : 0;
-        const count = new Map();
-        for (const w of wa) count.set(w, (count.get(w) ?? 0) + 1);
-        let shared = 0;
-        for (const w of wb) {
-          const c = count.get(w);
-          if (c) (shared++, count.set(w, c - 1));
-        }
-        return (2 * shared) / (wa.length + wb.length);
-      }
-
-      // Pairs removed lines with added ones in order, each with the most alike it can, so that a
-      // line inserted or dropped among edited ones does not pair every line after it with the
-      // wrong one. Gives [removed index, added index] pairs.
-      function pairLines(dels, adds) {
-        const n = dels.length;
-        const m = adds.length;
-        if (n * m > 2500)
-          return Array.from({ length: Math.min(n, m) }, (_, k) => [k, k]);
-        const like = dels.map((d) => adds.map((a) => lineLikeness(d, a)));
-        const best = Array.from(
-          { length: n + 1 },
-          () => new Float64Array(m + 1),
-        );
-        for (let i = n - 1; i >= 0; i--)
-          for (let j = m - 1; j >= 0; j--)
-            best[i][j] = Math.max(
-              best[i + 1][j],
-              best[i][j + 1],
-              like[i][j] >= 0.3 ? like[i][j] + best[i + 1][j + 1] : 0,
+      // Appends the edit script of a[alo, ahi) to b[blo, bhi) by Myers, or, past DIFF_EDITS edits, all
+      // of it removed and then added.
+      function myersInto(ops, a, b, alo, ahi, blo, bhi) {
+        const m = myers(a.slice(alo, ahi), b.slice(blo, bhi));
+        if (m)
+          for (const [op, i, j] of m)
+            ops.push(
+              op === "="
+                ? ["=", alo + i, blo + j]
+                : op === "-"
+                  ? ["-", alo + i]
+                  : ["+", blo + i],
             );
-        const pairs = [];
-        for (let i = 0, j = 0; i < n && j < m;) {
-          if (
-            like[i][j] >= 0.3 &&
-            best[i][j] === like[i][j] + best[i + 1][j + 1]
-          )
-            pairs.push([i++, j++]);
-          else if (best[i][j] === best[i + 1][j]) i++;
-          else j++;
+        else {
+          for (let i = alo; i < ahi; i++) ops.push(["-", i]);
+          for (let j = blo; j < bhi; j++) ops.push(["+", j]);
         }
-        return pairs;
       }
+
+      // The edit script from a to b in the same form by Myers's algorithm, or null when it takes more
+      // than DIFF_EDITS edits. Each step's frontier is kept only over the diagonals it reached, so
+      // memory grows with the square of the edits, not with the lengths.
+      const DIFF_EDITS = 2000;
+      function myers(a, b) {
+        const N = a.length;
+        const M = b.length;
+        const trace = [];
+        let v = new Int32Array(3);
+        v[2] = 0; // diagonal 1, as frontier -1..1 at d = 0
+        for (let d = 0; d <= Math.min(N + M, DIFF_EDITS); d++) {
+          trace.push(v);
+          const next = new Int32Array(2 * d + 3);
+          const at = (k) => v[k + d + 1];
+          for (let k = -d; k <= d; k += 2) {
+            let x =
+              k === -d || (k !== d && at(k - 1) < at(k + 1))
+                ? at(k + 1)
+                : at(k - 1) + 1;
+            let y = x - k;
+            while (x < N && y < M && a[x] === b[y]) (x++, y++);
+            next[k + d + 1] = x;
+            if (x >= N && y >= M) return backtrack(trace, N, M);
+          }
+          // Widen to the next step's frontier, -d-2..d+2.
+          v = new Int32Array(2 * d + 5);
+          v.set(next, 1);
+        }
+        return null;
+      }
+      function backtrack(trace, N, M) {
+        const ops = [];
+        let x = N;
+        let y = M;
+        for (let d = trace.length - 1; d >= 0; d--) {
+          const v = trace[d];
+          const at = (k) => v[k + d + 1];
+          const k = x - y;
+          const pk =
+            k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+          const px = d === 0 ? 0 : at(pk);
+          const py = d === 0 ? 0 : px - pk;
+          while (x > px && y > py) ops.push(["=", --x, --y]);
+          if (d > 0) {
+            if (x === px) ops.push(["+", --y]);
+            else ops.push(["-", --x]);
+          }
+        }
+        return ops.reverse();
+      }
+
+      // The lines of a and b as one list of kept, removed and added lines.
+      function lineDiff(a, b) {
+        return diffOps(a, b).map(([op, i, j]) =>
+          op === "="
+            ? { k: "ctx", text: a[i], o: i + 1, n: j + 1 }
+            : op === "-"
+              ? { k: "del", text: a[i], o: i + 1 }
+              : { k: "add", text: b[i], n: i + 1 },
+        );
+      }
+
+      // The token lists x and y as [token, changed] runs for each side.
+      function tokenEdits(x, y) {
+        const sx = x.map((t) => [t, true]);
+        const sy = y.map((t) => [t, true]);
+        for (const [op, i, j] of diffOps(x, y))
+          if (op === "=") ((sx[i][1] = false), (sy[j][1] = false));
+        return [sx, sy];
+      }
+
+      // Marks the words that changed between a run of removed lines and the added lines after it,
+      // the run diffed as one stream of words, so that text moved across a line break, as when a
+      // paragraph is rewrapped, still matches. Gives each side's lines as html, or null when the two
+      // share too little for marks to help.
+      function streamMarks(dels, adds) {
+        const space = (t) => /^\s+$/.test(t);
+        const solid = (ts) =>
+          ts.reduce((n, t) => n + (space(t) ? 0 : t.length), 0);
+        // The words and other characters are diffed without the white space between them, line
+        // breaks included: space never anchors a match, so a match of words wins over one of the
+        // spaces around them, and text that moved to another line still matches.
+        const stream = (lines) =>
+          lines.flatMap((l, i) =>
+            i ? ["\n", ...diffTokens(l)] : diffTokens(l),
+          );
+        const xs = stream(dels);
+        const ys = stream(adds);
+        const x = xs.filter((t) => !space(t));
+        const y = ys.filter((t) => !space(t));
+        const e = tokenEdits(x, y);
+        // The edit script as segments, each equal or changed, with its tokens on each side.
+        const segs = [];
+        const push = (eq, a, b) => {
+          const last = segs[segs.length - 1];
+          if (last && last.eq === eq) (last.a.push(...a), last.b.push(...b));
+          else segs.push({ eq, a: [...a], b: [...b] });
+        };
+        for (let i = 0, j = 0; i < x.length || j < y.length;) {
+          if (i < x.length && e[0][i][1]) push(false, [x[i++]], []);
+          else if (j < y.length && e[1][j][1]) push(false, [], [y[j++]]);
+          else push(true, [x[i++]], [y[j++]]);
+        }
+        // The diff may match a common word inside an insertion, which splits one change in two around
+        // it: where a one-sided change ends with the equal run before it, the run slides past it.
+        const same = (a, b) =>
+          a.length === b.length && a.every((t, n) => t === b[n]);
+        for (let k = 0; k + 2 < segs.length; k++) {
+          const s = segs[k];
+          const c = segs[k + 1];
+          const after = segs[k + 2];
+          if (!s.eq || c.eq || !after.eq || (c.a.length && c.b.length))
+            continue;
+          const side = c.a.length ? "a" : "b";
+          const other = side === "a" ? "b" : "a";
+          const n = s[side].length;
+          if (!n || n > c[side].length || !same(c[side].slice(-n), s[side]))
+            continue;
+          const tail = c[side].slice(-n);
+          c[side] = [...s[side], ...c[side].slice(0, -n)];
+          after[side].unshift(...tail);
+          after[other].unshift(...s[other]);
+          segs.splice(k, 1);
+          if (k > 0 && !segs[k - 1].eq) {
+            segs[k - 1].a.push(...segs[k].a);
+            segs[k - 1].b.push(...segs[k].b);
+            segs.splice(k, 1);
+          }
+          k = Math.max(-1, k - 2);
+        }
+        // An equal run between two changes, at most half as long as the changed text on each side
+        // of it, is common words met by chance: it counts as changed, so that a rewritten phrase
+        // reads as one mark rather than a mark per word.
+        const size = (c) => Math.max(solid(c.a), solid(c.b));
+        for (let k = 1; k < segs.length - 1;) {
+          const s = segs[k];
+          const L = solid(s.a);
+          if (
+            s.eq &&
+            2 * L <= size(segs[k - 1]) &&
+            2 * L <= size(segs[k + 1])
+          ) {
+            const [p, q] = [segs[k - 1], segs[k + 1]];
+            segs.splice(k - 1, 3, {
+              eq: false,
+              a: [...p.a, ...s.a, ...q.a],
+              b: [...p.b, ...s.b, ...q.b],
+            });
+            k = Math.max(1, k - 2);
+          } else k++;
+        }
+        // Too little shared, against the smaller side: the marks would not help.
+        const shared = segs
+          .filter((s) => s.eq)
+          .reduce((n, s) => n + solid(s.a), 0);
+        if (shared < 0.35 * Math.min(solid(x), solid(y))) return null;
+        // Each side cut back into its lines at the line breaks, as runs of [token, changed], its white
+        // space put back unchanged.
+        const lines = (side, tokens) => {
+          const flags = segs.flatMap((s) => s[side].map(() => !s.eq));
+          const out = [[]];
+          let n = 0;
+          for (const t of tokens)
+            if (t === "\n") out.push([]);
+            else out[out.length - 1].push([t, !space(t) && flags[n++]]);
+          return out;
+        };
+        // A changed line with no unchanged word is marked whole, its punctuation too; white space
+        // between two marks is marked.
+        const word = (t) => /[\p{L}\p{N}_]/u.test(t);
+        const html = (parts, tag) => {
+          const whole =
+            parts.some(([, changed]) => changed) &&
+            !parts.some(([t, changed]) => !changed && word(t));
+          let out = "";
+          let open = false;
+          parts.forEach(([t, changed], n) => {
+            const on =
+              whole ||
+              changed ||
+              (space(t) &&
+                open &&
+                parts.slice(n + 1).find(([u]) => !space(u))?.[1] === true);
+            if (on && !open) out += `<${tag}>`;
+            if (!on && open) out += `</${tag}>`;
+            open = on;
+            out += esc(t);
+          });
+          return open ? `${out}</${tag}>` : out;
+        };
+        return [
+          lines("a", xs).map((l) => html(l, "del")),
+          lines("b", ys).map((l) => html(l, "ins")),
+        ];
+      }
+      // ---- diffs end
 
       // How many lines a long diff shows before its "Show more" button.
       const DIFF_FOLD = 60;
@@ -3285,8 +3565,8 @@
         return `d${h.toString(36)}${text.length.toString(36)}`;
       };
 
-      // Pairs each run of removed lines with the added lines that follow it, by likeness, and marks
-      // the words that changed between each pair.
+      // Marks the words that changed in each run of removed lines and the added lines after it, and
+      // dims the rest of a run that got marks: the text both sides share.
       function markWords(r) {
         for (let i = 0; i < r.length;) {
           if (r[i].k !== "del") {
@@ -3297,11 +3577,17 @@
           while (d < r.length && r[d].k === "del") d++;
           let a = d;
           while (a < r.length && r[a].k === "add") a++;
-          const dels = r.slice(i, d).map((x) => x.text);
-          const adds = r.slice(d, a).map((x) => x.text);
-          for (const [p, q] of pairLines(dels, adds)) {
-            const marks = wordMarks(dels[p], adds[q]);
-            if (marks) [r[i + p].html, r[d + q].html] = marks;
+          const marks =
+            a > d
+              ? streamMarks(
+                  r.slice(i, d).map((x) => x.text),
+                  r.slice(d, a).map((x) => x.text),
+                )
+              : null;
+          if (marks) {
+            marks[0].forEach((h, k) => (r[i + k].html = h));
+            marks[1].forEach((h, k) => (r[d + k].html = h));
+            for (let k = i; k < a; k++) r[k].dim = true;
           }
           i = a;
         }
@@ -3319,7 +3605,7 @@
           .map((x) =>
             x.k === "hunk" || x.k === "meta"
               ? `<tr class="d-${x.k}"><td colspan="${span}">${esc(x.text)}</td></tr>`
-              : `<tr class="d-${x.k}">${nums(x)}<td class="ds">${x.k === "add" ? "+" : x.k === "del" ? "−" : ""}</td><td class="dc">${x.html ?? esc(x.text)}</td></tr>`,
+              : `<tr class="d-${x.k}">${nums(x)}<td class="ds">${x.k === "add" ? "+" : x.k === "del" ? "−" : ""}</td><td class="dc${x.dim ? " dim" : ""}">${x.html ?? esc(x.text)}</td></tr>`,
           )
           .join("")}</tbody></table>`;
       }
@@ -3330,7 +3616,7 @@
         const out = [];
         const cell = (x, side) =>
           x
-            ? `<td class="dnum">${side === "o" ? x.o : x.n}</td><td class="dc ${x.k === "ctx" ? "" : `d-${x.k}`}">${x.html ?? esc(x.text)}</td>`
+            ? `<td class="dnum">${(side === "o" ? x.o : x.n) ?? ""}</td><td class="dc ${x.k === "ctx" ? "" : `d-${x.k}`}${x.dim ? " dim" : ""}">${x.html ?? esc(x.text)}</td>`
             : '<td class="dnum"></td><td class="dc d-none"></td>';
         for (let i = 0; i < rows.length;) {
           const x = rows[i];
@@ -3374,14 +3660,26 @@
           side || !key
             ? ""
             : `<button type="button" class="dbtn" data-act="diffwrap" aria-pressed="${isWrapped}" title="${isWrapped ? "Scroll long lines sideways, in every diff" : "Wrap long lines, in every diff"}">Wrap</button>`;
+        // Every diff matches words, and a diff of two files its lines, by the algorithm last picked.
+        const algo = !key
+          ? ""
+          : `<select class="dalgo" data-act="diffalgo" aria-label="Diff algorithm" title="How every diff matches its words, and a diff of two files its lines">${Object.entries(
+              DIFF_ALGOS,
+            )
+              .map(
+                ([v, label]) =>
+                  `<option value="${v}"${v === DIFF_ALGO ? " selected" : ""}>${label}</option>`,
+              )
+              .join("")}</select>`;
         for (const f of files)
-          if (!f.marked) (markWords(f.rows), (f.marked = true));
+          if (f.marked !== DIFF_ALGO)
+            (markWords(f.rows), (f.marked = DIFF_ALGO));
         const total = files.reduce((s, f) => s + f.rows.length, 0);
         let budget = fold && !open && total > DIFF_FOLD ? DIFF_SHOWN : Infinity;
         const out = [];
         for (const [i, f] of files.entries()) {
           if (budget <= 0) break;
-          const btns = (i === 0 ? pop + wrap : "") + head(f);
+          const btns = (i === 0 ? pop + wrap + algo : "") + head(f, i);
           if (f.name !== null || files.length > 1)
             out.push(
               `<div class="dfile"><span class="dname">${esc(f.name ?? "")}</span><span class="dstat">${btns}<span class="a">+${f.add}</span> <span class="r">−${f.del}</span></span></div>`,
@@ -3421,10 +3719,19 @@
         const key = diffKey(text);
         DIFF_SRC.set(key, { body: text, title: "Diff" });
         const open = S.diffOpen.has(key);
-        const cacheKey = `${key}${open}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${diffHeights(key)}`;
+        const view = S.diffView.get(key) ?? {};
+        const cacheKey = `${key}${open}${view.side ? "s" : ""}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${DIFF_ALGO}${diffHeights(key)}`;
         const cached = diffCache.get(cacheKey);
         if (cached !== undefined) return cached;
-        const html = drawDiff(parseDiff(text), key, { popped });
+        const head = (f, i) =>
+          i === 0
+            ? `<button type="button" class="dbtn" data-act="diffview" data-key="${key}" data-v="side" aria-pressed="${!!view.side}">${view.side ? "Unified" : "Side by side"}</button>`
+            : "";
+        const html = drawDiff(parseDiff(text), key, {
+          popped,
+          head,
+          side: !!view.side,
+        });
         if (diffCache.size > 200) diffCache.clear();
         diffCache.set(cacheKey, html);
         return html;
@@ -3699,96 +4006,6 @@
         return undefined;
       }
 
-      // The lines of a and b as one list of kept, removed and added lines, by Myers's algorithm on
-      // what lies between their common start and end; past MYERS_MAX edits, all removed then all added.
-      const MYERS_MAX = 2000;
-      function lineDiff(a, b) {
-        let s = 0;
-        while (s < a.length && s < b.length && a[s] === b[s]) s++;
-        let e = 0;
-        while (
-          e < a.length - s &&
-          e < b.length - s &&
-          a[a.length - 1 - e] === b[b.length - 1 - e]
-        )
-          e++;
-        const A = a.slice(s, a.length - e);
-        const B = b.slice(s, b.length - e);
-        const mid = myers(A, B) ?? [
-          ...A.map((_, i) => ["-", i]),
-          ...B.map((_, j) => ["+", j]),
-        ];
-        const ops = [];
-        for (let i = 0; i < s; i++)
-          ops.push({ k: "ctx", text: a[i], o: i + 1, n: i + 1 });
-        for (const [op, i, j] of mid)
-          ops.push(
-            op === "="
-              ? { k: "ctx", text: A[i], o: s + i + 1, n: s + j + 1 }
-              : op === "-"
-                ? { k: "del", text: A[i], o: s + i + 1 }
-                : { k: "add", text: B[i], n: s + i + 1 },
-          );
-        for (let i = 0; i < e; i++)
-          ops.push({
-            k: "ctx",
-            text: a[a.length - e + i],
-            o: a.length - e + i + 1,
-            n: b.length - e + i + 1,
-          });
-        return ops;
-      }
-
-      // The edit script from a to b as ["=", i, j], ["-", i] and ["+", j] in order, or null when it
-      // takes more than MYERS_MAX edits. Each step's frontier is kept only over the diagonals it
-      // reached, so memory grows with the square of the edits, not with the files.
-      function myers(a, b) {
-        const N = a.length;
-        const M = b.length;
-        const trace = [];
-        let v = new Int32Array(3);
-        v[2] = 0; // diagonal 1, as frontier -1..1 at d = 0
-        for (let d = 0; d <= Math.min(N + M, MYERS_MAX); d++) {
-          trace.push(v);
-          const next = new Int32Array(2 * d + 3);
-          const at = (k) => v[k + d + 1];
-          for (let k = -d; k <= d; k += 2) {
-            let x =
-              k === -d || (k !== d && at(k - 1) < at(k + 1))
-                ? at(k + 1)
-                : at(k - 1) + 1;
-            let y = x - k;
-            while (x < N && y < M && a[x] === b[y]) (x++, y++);
-            next[k + d + 1] = x;
-            if (x >= N && y >= M) return backtrack(trace, N, M, a, b);
-          }
-          // Widen to the next step's frontier, -d-2..d+2.
-          v = new Int32Array(2 * d + 5);
-          v.set(next, 1);
-        }
-        return null;
-      }
-      function backtrack(trace, N, M) {
-        const ops = [];
-        let x = N;
-        let y = M;
-        for (let d = trace.length - 1; d >= 0; d--) {
-          const v = trace[d];
-          const at = (k) => v[k + d + 1];
-          const k = x - y;
-          const pk =
-            k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
-          const px = d === 0 ? 0 : at(pk);
-          const py = d === 0 ? 0 : px - pk;
-          while (x > px && y > py) ops.push(["=", --x, --y]);
-          if (d > 0) {
-            if (x === px) ops.push(["+", --y]);
-            else ops.push(["-", --x]);
-          }
-        }
-        return ops.reverse();
-      }
-
       // The rows of a whole-file diff with only `context` unchanged lines kept around each change,
       // each stretch after a gap headed by its hunk line; Infinity keeps every line.
       function hunked(ops, context) {
@@ -3866,7 +4083,7 @@
         );
         DIFF_SRC.set(key, { body, files: MD_FILES, title: name });
         const view = S.diffView.get(key) ?? {};
-        const cacheKey = `${key}${view.expand ? "e" : ""}${view.side ? "s" : ""}${S.diffOpen.has(key)}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${diffHeights(key)}`;
+        const cacheKey = `${key}${view.expand ? "e" : ""}${view.side ? "s" : ""}${S.diffOpen.has(key)}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${DIFF_ALGO}${diffHeights(key)}`;
         const cached = diffCache.get(cacheKey);
         if (cached !== undefined) return cached;
         const ops = lineDiff(lines(texts[0]), lines(texts[1]));
@@ -4162,7 +4379,7 @@
               buf.length === 1 &&
               /^\s*(?:!\[[^\]\n]*\]\(shared:[^)\s]*\)\s*){2,}$/.test(buf[0]);
             out.push(
-              `<p${row ? ' class="imgrow"' : ""}>${buf.map(inline).join("<br>")}</p>`,
+              `<p${row ? ' class="imgrow"' : ""}>${buf.map((l) => inline(l)).join("<br>")}</p>`,
             );
           }
         }
@@ -4455,6 +4672,8 @@
         tools: false,
         notices: true,
         draftsLocal: {},
+        // Each question's note as typed, for a note of only white space, which is no draft.
+        noteTyped: {},
         draftTimers: {},
         sentLocal: {},
         localRead: new Set(),
@@ -4485,12 +4704,16 @@
         diffH: new Map(),
         // Whether unified diffs wrap their long lines, for every diff, kept with the layout.
         diffWrap: false,
+        // The algorithm every diff matches lines and words by, kept with the layout.
+        diffAlgo: "histogram",
       };
       try {
         const saved = JSON.parse(localStorage.getItem("threads-ui") || "{}");
         if (saved.listW >= 240 && saved.listW <= 560) S.listW = saved.listW;
         if (saved.split >= 30 && saved.split <= 70) S.split = saved.split;
         if (saved.diffWrap === true) S.diffWrap = true;
+        if (Object.hasOwn(DIFF_ALGOS, saved.diffAlgo))
+          S.diffAlgo = DIFF_ALGO = saved.diffAlgo;
       } catch (e) {}
       const saveLayout = () => {
         try {
@@ -4500,6 +4723,7 @@
               listW: S.listW,
               split: S.split,
               diffWrap: S.diffWrap,
+              diffAlgo: S.diffAlgo,
             }),
           );
         } catch (e) {}
@@ -4678,11 +4902,13 @@
       // ---------------------------------------------------------------- chips
       // A flat chip is drawn alike but is no button, for text inside a button such as an option's
       // description: a button inside a button ends the outer one where the inner one starts.
-      function tchip(id, msg, flat) {
-        if (flat) return `<span class="tc">${GLYPH_T}${esc(id)}</span>`;
+      const tchipFlat = (id) => `<span class="tc">${GLYPH_T}${esc(id)}</span>`;
+      function tchip(id, msg) {
         return `<button type="button" class="tc" data-act="chip" data-kind="t" data-id="${esc(id)}"${msg ? ` data-msg="${msg}"` : ""} aria-expanded="false">${GLYPH_T}${esc(id)}</button>`;
       }
-      function qchip(id, flat) {
+      const qchip = (id) => questionChip(id, false);
+      const qchipFlat = (id) => questionChip(id, true);
+      function questionChip(id, flat) {
         const q = questionOf(id);
         if (!q) return esc(id);
         const st = qState(q);
@@ -4710,7 +4936,7 @@
         if (t.status === "open" && derivedStatus(BOOK, t) !== undefined) {
           const ids = rest.match(/q\d+/g) || [];
           const more = /and (\d+) more/.exec(rest);
-          return `${v} on ${ids.map(qchip).join(" ")}${more ? ` and ${more[1]} more` : ""}${after}`;
+          return `${v} on ${ids.map((id) => qchip(id)).join(" ")}${more ? ` and ${more[1]} more` : ""}${after}`;
         }
         return v + inline(rest) + after;
       }
@@ -4925,7 +5151,7 @@
         flush();
         const aboutHtml =
           about.length && o.about !== false
-            ? `<div class="also" style="margin:0 0 4px">About ${about.map(qchip).join(" ")}</div>`
+            ? `<div class="also" style="margin:0 0 4px">About ${about.map((id) => qchip(id)).join(" ")}</div>`
             : "";
         return aboutHtml + out.join("");
       }
@@ -5044,7 +5270,7 @@
           .map((o, i) => {
             const sel = picks.includes(o.label);
             const st = sel && stale;
-            return `<button type="button" class="opt${sel ? " sel" : ""}${st ? " stale" : ""}" role="${view.multi ? "checkbox" : "radio"}" aria-checked="${sel}" data-act="pick" data-q="${q.id}" data-i="${i}"${off ? ' aria-disabled="true"' : ""}><span class="mk"></span><span class="otext"><span class="oname">${esc(o.label)}${o.recommended ? '<span class="rec">Recommended</span>' : ""}</span>${o.description ? `<span class="odesc">${inline(o.description, true)}</span>` : ""}${st ? `<span class="ostale">Your answer, picked on ${versionOf(d.revision)}. Keep it or pick again.</span>` : ""}</span></button>`;
+            return `<button type="button" class="opt${sel ? " sel" : ""}${st ? " stale" : ""}" role="${view.multi ? "checkbox" : "radio"}" aria-checked="${sel}" data-act="pick" data-q="${q.id}" data-i="${i}"${off ? ' aria-disabled="true"' : ""}><span class="mk"></span><span class="otext"><span class="oname">${esc(o.label)}${o.recommended ? '<span class="rec">Recommended</span>' : ""}</span>${o.description ? `<span class="odesc">${inlineFlat(o.description)}</span>` : ""}${st ? `<span class="ostale">Your answer, picked on ${versionOf(d.revision)}. Keep it or pick again.</span>` : ""}</span></button>`;
           })
           .join("");
         const none =
@@ -5070,11 +5296,18 @@
           .join("");
       }
 
+      // Every text box is a textarea drawn here, so that each takes a new line. The HTML parser drops
+      // a line feed right after a textarea's start tag, so one is written there for it to drop: text
+      // that starts with a new line keeps it.
+      const textBox = (attrs, text) =>
+        `<textarea ${attrs}>\n${esc(text)}</textarea>`;
+
       function noteHtml(q, view, phone) {
         const sent = sentOf(q);
         const done = q.status !== "open" || sent !== undefined;
         const ro = done || view.old || OUTIDS.has(q.id);
-        let value = DRAFTS[q.id]?.note || "";
+        // A note of only spaces and new lines is no draft, but stays in the box as typed.
+        let value = DRAFTS[q.id]?.note || S.noteTyped[q.id] || "";
         if (done)
           value = sent
             ? sent.picks !== undefined
@@ -5086,7 +5319,7 @@
             ? "Note, or an answer in your own words"
             : "Note with your answer, or an answer in your own words"
           : "Your answer";
-        return `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label><textarea id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}>${esc(value)}</textarea>${phone ? "" : `<span class="aline">${esc(answerLine(q))}</span>`}`;
+        return `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label>${textBox(`id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}`, value)}${phone ? "" : `<span class="aline">${esc(answerLine(q))}</span>`}`;
       }
 
       function stateNote(q, st) {
@@ -5178,7 +5411,7 @@
       }
 
       function discBox(q, id) {
-        return `<div class="chat"><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label><input id="chat-${q.id}${id || ""}" type="text" data-bind="chat:${q.id}" value="${esc(S.chat[q.id] || "")}" placeholder="Chat about this question…" autocomplete="off">${sendButton(`c:${q.id}`, "", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+        return `<div class="chat"><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
       }
 
       function cardHtml(q) {
@@ -5255,8 +5488,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 
       // Where a message sent from the page is: still being sent to the server, or queued there until the
       // session takes it.
+      // A queued message's state; while Claude Code refuses the session's messages, as after an
+      // interrupt, the reason, and a button that takes the message out of the queue.
       const outState = (m) =>
-        m.sending ? "Sending…" : "Waiting to be delivered";
+        m.sending
+          ? "Sending…"
+          : S.data?.held
+            ? `<span class="held">Held: Claude Code refused it (${esc(S.data.held.reason)}). It goes in once a turn ends; after an interrupt, type in the terminal first.</span><button type="button" class="discard" data-act="discard" data-out="${m.id}">Discard</button>`
+            : "Waiting to be delivered";
 
       // A box's Send button, which says Sending, busy and inert, while its message goes to the server.
       function sendButton(from, cls, attrs, isEmpty, label) {
@@ -5335,7 +5574,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const am = text.trim() ? undefined : answerMessage(BOOK, t.id, DRAFTS);
         const n = am ? am.answered.length : 0;
         const empty = !text.trim() && !n;
-        return `<div class="compose"><div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label><textarea id="compose" rows="1" data-bind="compose:${esc(t.id)}" placeholder="Chat in this thread…">${esc(text)}</textarea></div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty, n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
+        return `<div class="compose"><div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="compose:${esc(t.id)}" placeholder="Chat in this thread…"`, text)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty, n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
       }
 
       function metaLine(t) {
@@ -5658,7 +5897,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!S.tr.loaded && !items.length)
           out.push('<div class="loading">Loading the conversation…</div>');
         const text = S.convText;
-        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose"><div class="in" style="max-width:908px;margin:0 auto"><div class="stack"><textarea id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="Write to Claude…">${esc(text)}</textarea></div>${sendButton("conv", "btn", 'data-act="sendconv"', !text.trim(), "Send")}</div></div></div>`;
+        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose"><div class="in" style="max-width:908px;margin:0 auto"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="Write to Claude…"`, text)}</div>${sendButton("conv", "btn", 'data-act="sendconv"', !text.trim(), "Send")}</div></div></div>`;
       }
 
       // ---------------------------------------------------------------- the pages
@@ -5743,6 +5982,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           return `<span class="sreload pending" role="status" title="The session reloads its plugins once its turn ends">Reloading when idle…</span>`;
         if (!s.behind || !s.reloads) return "";
         return `<button type="button" class="sreload behind" data-act="reload" data-s="${esc(s.session)}" title="Run /reload-plugins in this session once it is idle">Reload plugins</button>`;
+      }
+      // Takes a held message out of the outbox, so that it never goes in.
+      async function discardOut(id) {
+        try {
+          await post(
+            `/s/${encodeURIComponent(S.sessionId)}/outbox/${id}/ack`,
+            {},
+          );
+        } catch {
+          toast("Could not discard the message.");
+        }
       }
       async function askReload(session) {
         const s =
@@ -5843,7 +6093,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const body =
           tab === "q"
             ? `<div class="scroll" id="flow" data-k="qtab">${note ? `<div class="cnote">${esc(note)}</div>` : ""}<div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}" style="overflow:visible">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${noteHtml(q, view, true)}</div></div></div><div class="sendbar"><span class="aline">${esc(answerLine(q))}</span>${send}</div>`
-            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div><div class="chatbar"><label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label><textarea id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…">${esc(S.chat[q.id] || "")}</textarea>${sendButton(`c:${q.id}`, "btn", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div><div class="chatbar"><label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "btn", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
         return `<div class="ph qscreen" data-k="ph-q" style="--sbg:${st.sbg};--sfg:${st.sfg}"><header class="qhead"><a class="back" href="#/t/${esc(t.id)}">${BACK}${GLYPH_T}${esc(t.id)}</a><span class="row2"><span><span class="qn" style="display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-weight:500;color:var(--ox)">${GLYPH_Q}${qnum(q)}</span> · asked ${clock(q.askedAt)}</span><span class="slabel" style="text-align:right">${esc(st.label)}</span></span><div class="tabs" role="group" aria-label="Show"><button type="button" data-act="tab" data-v="q" aria-pressed="${tab === "q"}">Question</button><button type="button" data-act="tab" data-v="d" aria-pressed="${tab === "d"}">Discussion${disc.unread ? ` · <span class="new">${disc.unread} new</span>` : ""}</button></div></header>${body}</div>`;
       }
 
@@ -6095,10 +6345,28 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         afterRender();
       }
       // A text box grows with its words, up to 40% of the window, then scrolls. It is sized again after
-      // every drawing, since a drawing resets its height.
+      // every drawing, since a drawing resets its height. It is measured by collapsing it, which
+      // shortens what scrolls around it, and Firefox then clamps those scrollers' positions: each is
+      // put back where it was. A box being typed in keeps its bottom, where the caret mostly is, in
+      // view of every scroller that holds it.
       function autosize(el) {
+        const scrolled = [];
+        for (let a = el.parentElement; a; a = a.parentElement)
+          if (a.scrollTop) scrolled.push([a, a.scrollTop]);
+        const page = document.scrollingElement;
+        if (page?.scrollTop && !scrolled.some(([a]) => a === page))
+          scrolled.push([page, page.scrollTop]);
         el.style.height = "auto";
         el.style.height = `${Math.min(el.scrollHeight + 2, innerHeight * 0.4)}px`;
+        for (const [a, top] of scrolled) a.scrollTop = top;
+        if (document.activeElement !== el) return;
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          if (a.scrollHeight <= a.clientHeight) continue;
+          const bottom =
+            a === page ? innerHeight : a.getBoundingClientRect().bottom;
+          const below = el.getBoundingClientRect().bottom - bottom;
+          if (below > 0) a.scrollTop += below;
+        }
       }
       function afterRender() {
         for (const el of document.querySelectorAll("textarea")) autosize(el);
@@ -6436,6 +6704,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
       function editNote(q, value) {
         if (isLocked(q) || qView(q).old) return;
+        S.noteTyped[q.id] = value;
         const old = DRAFTS[q.id];
         const picks = old?.picks || [];
         const rev =
@@ -6508,6 +6777,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             ...(a.note ? { note: a.note } : {}),
           };
           S.draftsLocal[a.id] = null;
+          delete S.noteTyped[a.id];
           clearTimeout(S.draftTimers[a.id]);
           delete S.draftTimers[a.id];
         }
@@ -6816,6 +7086,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "sendconv":
             if (el.getAttribute("aria-disabled") !== "true") sendConv();
             break;
+          case "discard":
+            discardOut(Number(el.dataset.out));
+            break;
           case "reload":
             // In the list of sessions the button sits in its row's link, which it must not follow.
             e.preventDefault();
@@ -6849,6 +7122,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const el = e.target;
         if (el.dataset?.act === "ver") {
           S.ver[el.dataset.q] = +el.value;
+          render();
+        }
+        if (
+          el.dataset?.act === "diffalgo" &&
+          Object.hasOwn(DIFF_ALGOS, el.value)
+        ) {
+          S.diffAlgo = DIFF_ALGO = el.value;
+          saveLayout();
           render();
         }
       });

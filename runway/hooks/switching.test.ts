@@ -758,3 +758,34 @@ test("a switch's record carries the accounts left and the last hour's switches o
     switchRecord(undefined, { from: 1, to: 2, reason: "soonest-reset" }, NOW),
   ).toEqual(expect.objectContaining({ left: [], recentSwitches: [] }));
 });
+
+test("an ended login on the active account moves the work to an account with room at once", () => {
+  const ended: Account = {
+    ...account(1, 10, 10, true),
+    status: "no_credentials",
+    five: undefined,
+    seven: undefined,
+  };
+  expect(
+    propose({
+      now: NOW,
+      accounts: [ended, account(2, 95, 50), account(3, 20, 30)],
+      burnPerHour: {},
+      lastSwitchAt: NOW - MINUTE,
+    }),
+  ).toEqual({ from: 1, to: 3, reason: "login-ended" });
+  expect(
+    propose({ now: NOW, accounts: [ended], burnPerHour: {} }),
+  ).toBeUndefined();
+});
+
+test("a target whose login may end by now ranks below one whose login cannot", () => {
+  const ending = { ...account(2, 10, 10), loginEndsBy: NOW + HOUR };
+  const lasting = { ...account(3, 60, 60), loginEndsBy: NOW + 30 * 24 * HOUR };
+  expect(
+    limitTarget([account(1, 100, 50, true), ending, lasting], NOW, {}, NONE),
+  ).toBe(3);
+  expect(limitTarget([account(1, 100, 50, true), ending], NOW, {}, NONE)).toBe(
+    2,
+  );
+});

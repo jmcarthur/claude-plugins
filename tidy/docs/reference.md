@@ -9,7 +9,9 @@ How tidy works, in detail. For what it does and how to start, see the
   own context.
   - The compaction runs when the turn ends, and the turn's final message stays
     verbatim after it. With `resume`, tidy submits that prompt after the
-    compaction.
+    compaction. Claude Code refuses a plugin's prompt while you have interrupted
+    the session and not typed since; if it refuses this one, tidy says so in a
+    toast and passes the prompt to Claude with its next tool call.
   - If you sent a message during the turn (typed, over Remote Control, or from a
     plugin that sends it as yours, such as the threads pane), tidy refuses the
     call once. The model then answers your message before the summary can drop

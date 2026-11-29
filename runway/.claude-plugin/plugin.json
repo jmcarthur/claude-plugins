@@ -1,6 +1,6 @@
 {
   "name": "runway",
-  "version": "0.4.5",
+  "version": "0.6.1",
   "description": "Switches subscriptions with claude-swap before a usage limit stops the work, resumes a session that a limit stopped, and, with tidy, suggests compacting before a long limit.",
   "types": "./types/index.d.ts",
   "userConfig": {

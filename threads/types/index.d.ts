@@ -262,7 +262,10 @@ export type RowIndex = {
 declare module "claude-code" {
   interface PluginState {
     threads: {
+      // The book, whole; or a head that names its pieces in bookParts (`{ bank, parts }`).
       book: Shaped<Book>;
+      // A large book's JSON text in pieces, by `bank:index`; a piece no head names is blank.
+      bookParts: StateFamily<string>;
       view: Shaped<View>;
       boot: Shaped<Boot>;
       drafts: Shaped<Record<string, Draft>>;

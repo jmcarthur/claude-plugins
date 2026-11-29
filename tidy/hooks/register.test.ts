@@ -57,6 +57,9 @@ function world(on: On, setup: Setup = {}) {
   const seen = {
     toasts: [] as string[],
     prompts: [] as string[],
+    // While set, a Stop stands, as after the person interrupts a turn: a plugin's prompt is dropped
+    // with this reason rather than entering.
+    stopped: undefined as string | undefined,
     compactions: [] as (string | undefined)[],
     forks: [] as string[],
   };
@@ -81,6 +84,7 @@ function world(on: On, setup: Setup = {}) {
     return { value: undefined };
   });
   on("prompt.submit", async ($, e) => {
+    if (seen.stopped !== undefined) return { drop: seen.stopped };
     seen.prompts.push(e.text);
     return { text: e.text };
   });
@@ -235,6 +239,27 @@ test("a compact call schedules the compaction for the end of the turn, and the r
   await clock.advance(1000);
   expect(seen.compactions).toEqual(["next steps"]);
   expect(seen.prompts).toEqual(["Continue from NOTES.md"]);
+});
+
+test("a resume prompt Claude Code drops after an interrupt is not lost: a toast says so and a note carries it", async ($, on) => {
+  const { seen, clock } = world(on);
+  on("tool.call", async () => ({ result: "ok" }));
+  await $.session.start(START);
+  await startTurn($);
+  await $.tool.call({
+    tool: "mcp__tidy__compact",
+    focus: "next steps",
+    resume: "Continue from NOTES.md",
+  });
+  seen.stopped = "the session was stopped and nobody has sent input since";
+  await finishTurn($);
+  await clock.advance(1000);
+  expect(seen.compactions).toEqual(["next steps"]);
+  expect(seen.prompts).toEqual([]);
+  expect(seen.toasts).toContainEqual(
+    expect.stringContaining("did not go in: the session was stopped"),
+  );
+  expect(await contextOf($)).toContain("It was: Continue from NOTES.md");
 });
 
 test("a subagent cannot compact the session", async ($, on) => {

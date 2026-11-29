@@ -140,11 +140,17 @@ npx prettier --check .
   folders with invented sessions. It reads files that Claude Code writes and
   documents nowhere, checked against 2.1.330:
   - The plugin store, `~/.claude/plugins/store/threads_<install>.json`: a JSON
-    object whose `sessions` maps a session id to the time of its last write, and
-    whose `book:<session id>` holds the book (the types in
+    object whose `sessions` maps a session id to the time of its last save, and
+    whose other keys hold each session's drafts, version and the like, and
+    `book:<session id>` a book that has no book file (the types in
     `threads/types/index.d.ts`). There is one file per install source, so a
     session can appear in two. A file can be caught mid-write, in which case the
     server keeps what it read before. The server never writes it.
+  - The books themselves are the server's own files,
+    `<threads dir>/books/<session id>.json`, which the hooks write through
+    `threads-server book` (stdin, as `$.fs.write` takes 4 MiB at most) and read
+    back with `$.fs.read` in ranges; the server writes them as ASCII so that a
+    range never cuts a character.
   - The unread count in `unread_threads` repeats `isRead` from `hooks/model.ts`,
     so change them together.
   - The transcript and the live registry (`~/.claude/sessions/<pid>.json`), as
@@ -210,6 +216,12 @@ npx prettier --check .
   - A transcript message's `ui.render` `requestId` is its row's `uuid`, which
     `$.ui.scroll` takes.
   - `classic.Stop` with `block` continues the turn.
+  - After the person interrupts a turn, a Stop stands until they type a prompt
+    of their own: a plugin's `$.prompt.submit` resolves with `{ drop }`, the
+    reason "the session was stopped and nobody has sent input since", without
+    entering, and `$.command.run` rejects. Checked on 2.1.332. threads holds a
+    browser message that is dropped (`followOutbox` in
+    `threads/hooks/register.tsx`).
 - Facts about filtering the transcript, checked live on 2.1.330.
   - A transcript row whose `ui.render` hook returns an empty tree draws nothing:
     hidden rows leave no blank line or gap between the rows around them.

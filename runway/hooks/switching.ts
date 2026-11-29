@@ -1,4 +1,11 @@
-import { current, usedOf, viableAccounts, type Account } from "./accounts";
+import {
+  current,
+  inLoginEndWindow,
+  loginEnded,
+  usedOf,
+  viableAccounts,
+  type Account,
+} from "./accounts";
 import { HOUR, LAST_PERCENT, MINUTE, type Burns, type Window } from "./limits";
 
 export type { Burns };
@@ -198,7 +205,9 @@ function fits(a: Account, r: Ranking): boolean {
   );
 }
 
-// Targets ranked: room in every scope in use first; then the soonest reset,
+// Targets ranked: a login that cannot end yet first, since one that may end
+// soon stops the work without warning; then room in every scope in use; then
+// the soonest reset,
 // because each account's unused allowance is lost at its own reset (an
 // unknown or past one last); then, among equal resets, the least flexible
 // room (the least room in scopes not in use), so that room other work can use
@@ -214,8 +223,10 @@ function rank(
     a.scoped
       .filter((l) => !r.inUse.has(l.label) && current(l, r.now))
       .reduce((sum, l) => sum + Math.max(0, 100 - l.used), 0);
+  const ending = (a: Account) => Number(inLoginEndWindow(a, r.now));
   return [...accounts].sort(
     (a, b) =>
+      ending(a) - ending(b) ||
       Number(fits(b, r)) - Number(fits(a, r)) ||
       reset(a) - reset(b) ||
       flexible(a) - flexible(b) ||
@@ -306,6 +317,13 @@ export function proposeSwitch(i: SwitchInputs): Proposal | undefined {
   const active = i.accounts.find((a) => a.isActive);
   if (!active) return undefined;
   const { maxWait, inUse } = i;
+  // An ended login serves nothing: the work moves where a limit would send it.
+  if (loginEnded(active)) {
+    const to = limitTarget(i.accounts, i.now, i.burnPerHour, inUse);
+    return to === undefined
+      ? undefined
+      : { from: active.number, to, reason: "login-ended" };
+  }
   for (const l of active.scoped) {
     if (!inUse.has(l.label)) continue;
     if (hasScopeRoom(active, l.label, i.now, i.burnPerHour, maxWait)) continue;

@@ -279,6 +279,23 @@ class Web(Folder):
         by = {r['session']: r for r in self.get(f'{base}/api/sessions')[1]}
         self.assertEqual((by[A]['version'], by[A]['behind']), (None, False))
 
+    def book_file(self, session, b, written):
+        path = self.claude / 'threads-dir' / 'books' / f'{session}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'session': session, 'written': written, 'book': b}))
+
+    def test_a_sessions_book_file_lists_it_with_the_record_its_store_keeps_and_beats_an_older_store_book(self):
+        self.store('threads_one-111.json', {B: book(thread('stale'))}, **{f'drafts:{A}': {'q1': {'note': 'hm'}}, f'version:{A}': '1.2.0'})
+        self.book_file(A, book(thread('parser')), 5000)
+        self.book_file(B, book(thread('fresh')), 5000)
+        web, base = self.serve()
+        rows = {r['session']: r for r in self.get(f'{base}/api/sessions')[1]}
+        self.assertEqual((rows[A]['updated'], rows[A]['version']), (5000, '1.2.0'))
+        _, s = self.get(f'{base}/api/s/{A}')
+        self.assertEqual(([t['id'] for t in s['book']['threads']], s['drafts']), (['main', 'parser'], {'q1': {'note': 'hm'}}))
+        _, s = self.get(f'{base}/api/s/{B}')
+        self.assertEqual([t['id'] for t in s['book']['threads']], ['main', 'fresh'])
+
     def test_it_serves_one_sessions_book_and_the_pages(self):
         self.fill()
         web, base = self.serve()
@@ -526,6 +543,23 @@ class Web(Folder):
         self.assertEqual([(m['id'], m['text']) for m in s['outbox']], [(1, 'q1: Yes')], 'only messages, not read marks')
         _, c = self.get(f'{base}/api/s/{C}')
         self.assertEqual((c['drafts'], c['outbox']), ({}, []))
+
+    def test_a_held_message_is_served_with_the_reason_claude_code_refused_it(self):
+        self.fill()
+        reason = 'the session was stopped and nobody has sent input since'
+        held = {f'held:{A}': {'reason': reason, 'at': 5}, f'held:{C}': {'reason': reason, 'at': 5}}
+        self.store('threads_one-111.json', {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()}, **held)
+        web, base = self.serve()
+        # With nothing queued, nothing is held.
+        self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['held'])
+        queued = web.outbox.add(A, '[[parser]] Which lexer?')
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['held'], {'reason': reason, 'at': 5})
+        # A session that is not running holds nothing.
+        web.outbox.add(C, '[[docs]] And the guide?')
+        self.assertIsNone(self.get(f'{base}/api/s/{C}')[1]['held'])
+        # Discard acks the message, and nothing is held once the queue is empty.
+        self.assertEqual(self.post(f'{base}/s/{A}/outbox/{queued["id"]}/ack', {}), (200, {'acked': True}))
+        self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['held'])
 
     def test_a_reload_is_queued_once_and_only_for_a_running_session(self):
         self.fill()
@@ -844,6 +878,35 @@ class Program(unittest.TestCase):
         err = io.StringIO()
         with unittest.mock.patch('sys.stderr', err):
             self.assertEqual(ts.main(['shared', '../x'], io.StringIO()), 2)
+
+    def test_book_writes_the_book_from_stdin_in_one_step_and_drops_books_no_save_touched_in_a_month(self):
+        with tempfile.TemporaryDirectory() as claude:
+            claude = pathlib.Path(claude)
+            folder = ts.root(claude) / 'books'
+            folder.mkdir(parents=True)
+            (folder / f'{B}.json').write_text('{}')
+            os.utime(folder / f'{B}.json', (0, 0))
+            out = io.StringIO()
+            kept = book(thread('plan', events=[event('status', 5, detail='Writing \u00e9')]))
+            stdin = io.BytesIO(json.dumps(kept).encode())
+            self.assertEqual(ts.book(ts.parser().parse_args(['book', A]), out, claude, stdin), 0)
+            path = folder / f'{A}.json'
+            self.assertEqual(out.getvalue(), f'{path}\n')
+            text = path.read_text()
+            self.assertTrue(text.isascii())
+            self.assertEqual((json.loads(text)['session'], json.loads(text)['book']), (A, kept))
+            self.assertFalse((folder / f'{B}.json').exists())
+            out = io.StringIO()
+            self.assertEqual(ts.book(ts.parser().parse_args(['book', C, '--path']), out, claude), 0)
+            self.assertEqual(out.getvalue(), f'{folder / f"{C}.json"}\n')
+            self.assertFalse((folder / f'{C}.json').exists())
+            err = io.StringIO()
+            with unittest.mock.patch('sys.stderr', err):
+                self.assertEqual(ts.book(ts.parser().parse_args(['book', A]), io.StringIO(), claude, io.BytesIO(b'[1]')), 2)
+                with unittest.mock.patch.object(ts, 'BOOK_MAX', 10):
+                    self.assertEqual(ts.book(ts.parser().parse_args(['book', A]), io.StringIO(), claude,
+                                             io.BytesIO(json.dumps(kept).encode())), 3)
+            self.assertEqual(json.loads(path.read_text())['book'], kept)
 
     def test_it_serves_the_shared_folder_and_nothing_outside_it(self):
         with tempfile.TemporaryDirectory() as claude, tempfile.TemporaryDirectory() as elsewhere:

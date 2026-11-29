@@ -210,12 +210,24 @@ def build():
         ' ',
         '-Two double quotes in a row inside a quoted field stand for one double quote, and a lone double quote in the middle of an unquoted field is kept as it is, which is what most spreadsheets write when they export a table that holds measurements in inches.',
         '+Two double quotes in a row inside a quoted field stand for one double quote, and a lone double quote in the middle of an unquoted field is kept as it is, which is what most spreadsheets write when they export a table that holds measurements in inches or seconds of arc.'])
-    message('reply', 20, f'Fix written: the tokenizer now carries quote state across line breaks.\n\n```diff\n{fix}```\n\nAnd the new tests:\n\n```diff\n{long}\n```\n\nAnd the quoting notes, a paragraph to a line:\n\n```diff\n{prose}\n```\n\nA sketch of the follow-up, with no headers:\n\n```diff\n- rows = parse(text)\n+ rows = parse(text, strict=True)\n```', ['parser'], uuid='u-pa-2')
+    # A hard-wrapped paragraph, edited and wrapped again, so that its words move across line breaks;
+    # one old line is long enough to wrap opposite a short one.
+    rewrapped = '\n'.join(['--- a/docs/errors.md', '+++ b/docs/errors.md', '@@ -8,5 +8,6 @@', ' ## Open quotes',
+        '-A quote left open at the end of the input is an error. The tokenizer',
+        '-reports the line where reading stopped, which is the last line of the file.',
+        '-Report it to the author of the file, who can find the quote that was left open by searching backwards from the end of the file for the last quote.',
+        '+A quote left open at the end of the input is an error. The tokenizer reports',
+        '+the line where the field began, since the line where reading stopped is the',
+        '+last line of the file. Report it to the author of the file, who can find the',
+        '+quote that was left open.',
+        ' '])
+    message('reply', 20, f'Fix written: the tokenizer now carries quote state across line breaks.\n\n```diff\n{fix}```\n\nAnd the new tests:\n\n```diff\n{long}\n```\n\nAnd the quoting notes, a paragraph to a line:\n\n```diff\n{prose}\n```\n\nAnd the errors notes, rewrapped:\n\n```diff\n{rewrapped}\n```\n\nA sketch of the follow-up, with no headers:\n\n```diff\n- rows = parse(text)\n+ rows = parse(text, strict=True)\n```', ['parser'], uuid='u-pa-2')
     m = message('reply', 14, 'Here is the follow-up against the upstream checkout, with the whole file behind it:\n\n```diff-files\nold: ../upstream/src/csv/steps.py\nnew: src/csv/steps.py\n```\n\nAnd a file only this checkout has:\n\n```diff-files\nold: ../upstream/src/csv/new.py\nnew: src/csv/steps.py\n```', ['parser'], uuid='u-pa-4')
     m['files'] = {'../upstream/src/csv/steps.py': snap(OLD_FILE), 'src/csv/steps.py': snap(NEW_FILE), '../upstream/src/csv/new.py': {'missing': True}}
     message('reply', 13, 'I put a report of the benchmark runs in [the shared folder](shared:bench/): [the summary](shared:bench/summary.md) has the table, and the raw timings are in [timings.csv](shared:bench/data/timings.csv).', ['parser'], uuid='u-pa-5')
     message('reply', 12, 'The chart from those runs:\n\n![Run times before and after the fix](shared:bench/chart.svg)\n\nHow the tokenizer now treats a line break:\n\n```mermaid\nflowchart LR\n  A[read a character] --> B{inside quotes?}\n  B -- yes --> C[add it to the field]\n  B -- no --> D{line break?}\n  D -- yes --> E[end the row]\n  D -- no --> C\n```\n\nEach number is the median of $n = 3$ runs, so the slowdown on quoted files is\n\n$$\\frac{61 - 58}{58} \\approx 5.2\\%$$\n\nA test machine costs $5 and a day of CI $10, so this changes nothing there.', ['parser'], uuid='u-pa-6')
     message('reply', 11, 'A recording of the benchmark as it ran:\n\n![The benchmark running](shared:bench/run.webm)', ['parser'], uuid='u-pa-7')
+    message('reply', 10, 'The chart once more, for the notes beside it:\n![Run times](shared:bench/chart.svg) is drawn from [the summary](shared:bench/summary.md), and q3 still decides where the jobs go.', ['parser'], uuid='u-pa-8')
     message('reply', 12, 'Tests pass locally. Running the whole suite once more before I call it done.', ['parser'], uuid='u-pa-3')
     event('parser', 'status', 12, 'Testing the fix')
     # ---- flaky-ci: working, an answer that Claude has but has not settled

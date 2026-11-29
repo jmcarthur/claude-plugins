@@ -1,10 +1,12 @@
 import { expect, test } from "claude-code/testing";
 import {
   activeUsage,
+  cswapVersionNotice,
   defaultLoginCswap,
   firstToRecover,
   isDefaultProfile,
   isInRotation,
+  loginEndNotices,
   loginState,
   parseLogin,
   parseCswapList,
@@ -398,4 +400,123 @@ test("in cswap's real listing, only ok rows can take work, and only the statuses
       "cswap account 5 (user5@example.com) needs a new login (no credentials): /login to it",
     ),
   ]);
+});
+
+// The active row of `cswap list --json` (cswap 0.29.0) reads the live
+// credentials, so after /login it reads ok, and after Claude Code empties a
+// login that ran out it reads no_credentials. Invented accounts.
+const live = (status: string, active = true) =>
+  parseCswapList(
+    JSON.stringify({
+      schemaVersion: 1,
+      activeAccountNumber: active ? 2 : 1,
+      accounts: [
+        {
+          number: 1,
+          email: "one@example.com",
+          organizationUuid: "org-1",
+          active: !active,
+          usageStatus: "ok",
+          loginExpiresAt: iso(24 * 20),
+          usage: { sevenDay: { pct: 30, resetsAt: iso(80) } },
+        },
+        {
+          number: 2,
+          email: "two@example.com",
+          organizationUuid: "org-2",
+          active,
+          usageStatus: status,
+          loginExpiresAt: iso(24 * 20),
+          usage:
+            status === "ok"
+              ? { sevenDay: { pct: 30, resetsAt: iso(80) } }
+              : null,
+        },
+        {
+          number: 3,
+          email: "three@example.com",
+          organizationUuid: "org-3",
+          active: false,
+          disabled: true,
+          usageStatus: "relogin_required",
+          loginExpiresAt: iso(-24 * 20),
+          usage: null,
+        },
+      ],
+    }),
+  );
+
+test("the active account's login reads as ended when its live credentials need a login, and as held after /login", () => {
+  const two = { email: "two@example.com", organizationUuid: "org-2" };
+  expect(loginState(live("ok"), two)).toEqual({ kind: "held" });
+  for (const status of ["no_credentials", "relogin_required"])
+    expect(loginState(live(status), two)).toEqual({
+      kind: "ended",
+      account: 2,
+    });
+  // cswap renews an expired token of the active account itself.
+  expect(loginState(live("token_expired"), two)).toEqual({ kind: "held" });
+  // A credential cswap has not stored in the slot is a login to store.
+  expect(loginState(live("foreign_credential"), two)).toEqual({
+    kind: "stale",
+    account: 2,
+  });
+  expect(loginState(live("ok", false), two)).toEqual({
+    kind: "stale",
+    account: 2,
+  });
+});
+
+test("a listing reads each login's latest end", () => {
+  expect(live("ok").map((a) => a.loginEndsBy)).toEqual([
+    NOW + 24 * 20 * HOUR,
+    NOW + 24 * 20 * HOUR,
+    NOW - 24 * 20 * HOUR,
+  ]);
+});
+
+test("a login in rotation gets a notice from a day before its end window opens", () => {
+  const ending = (days: number, disabled = false) =>
+    loginEndNotices(
+      [
+        {
+          number: 4,
+          email: "four@example.com",
+          isActive: false,
+          ...(disabled ? { isDisabled: true } : {}),
+          status: "ok",
+          scoped: [],
+          loginEndsBy: NOW + days * 24 * HOUR,
+        },
+      ],
+      NOW,
+    );
+  expect(ending(4.5)).toEqual([]);
+  expect(ending(3.5)).toEqual([
+    "The login of cswap account 4 (four@example.com) ends between 2026-10-11 and 2026-10-14: /login to it before then to renew it.",
+  ]);
+  expect(ending(1)).toHaveLength(1);
+  expect(ending(-1)).toEqual([]);
+  expect(ending(2, true)).toEqual([]);
+});
+
+test("a supported cswap gives no version notice", () => {
+  expect(cswapVersionNotice("cswap 0.29.0\n", 1)).toBeUndefined();
+  expect(cswapVersionNotice("cswap 1.2.0\n", 1)).toBeUndefined();
+  expect(cswapVersionNotice("cswap 1.99.3\n", 1)).toBeUndefined();
+});
+
+test("a cswap outside the range, or a new list schema, gives a notice", () => {
+  expect(cswapVersionNotice("cswap 0.28.9", 1)).toContain(
+    "cswap 0.28.9 is installed",
+  );
+  expect(cswapVersionNotice("cswap 2.0.0", 1)).toContain(
+    "Runway supports cswap 0.29.0 up to (not including) 2.0.0",
+  );
+  expect(cswapVersionNotice("cswap 1.2.0", 2)).toContain(
+    "schemaVersion 2 rather than 1",
+  );
+  expect(cswapVersionNotice("cswap dev", 1)).toContain(
+    'could not read cswap\'s version from "cswap dev"',
+  );
 });

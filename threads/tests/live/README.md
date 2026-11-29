@@ -163,6 +163,36 @@ NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/send_c
 `SEND_CHECK_BROWSER` names a Playwright channel such as `chrome`, or a Chromium
 executable, and `SEND_CHECK_SHOTS` a folder for a screenshot of each state.
 
+`web-fixture/type_check.mjs` checks the page's text boxes against the same
+fixture, in Chromium and in Firefox, which lay out and scroll differently. In
+every message box, on a desktop and on a phone, it presses Shift-Enter between
+two words and Enter at the start of the text, and checks that both new lines
+stay. With an option picked, it types a note over many lines and checks after
+every key that the caret's line is in view of every scroller around it. It
+prints what failed and exits 1, or prints `ok`:
+
+```
+python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
+NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/type_check.mjs http://127.0.0.1:7493
+```
+
+`TYPE_CHECK_BROWSERS` lists the browsers to run (`chromium,firefox` by default);
+Firefox needs `npx playwright install firefox` once.
+
+`web-fixture/markup_check.mjs` checks that a paragraph draws its markup on every
+line, not only its first: the fixture's last reply in the parser thread holds a
+shared image, a link to a shared file and a question's id on the second line of
+a paragraph, and each must draw as an image that loads, a link and a chip. It
+prints what failed and exits 1, or prints `ok`:
+
+```
+python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
+NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/markup_check.mjs http://127.0.0.1:7493
+```
+
+`MARKUP_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS`
+does.
+
 # Live reload button check
 
 An optional check, run by hand, that the web page's **Reload plugins** button

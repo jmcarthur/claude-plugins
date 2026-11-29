@@ -1586,6 +1586,21 @@ export const recordReply = (
   return b;
 };
 
+// Takes back the reply of a transcript row that was no reply: the text Claude Code writes in place of
+// one when a request fails ("Login reached its time limit"). It leaves every thread it was filed under,
+// and the turn's untagged text.
+export const dropReplyRow = (book: Book, uuid: string): Book => {
+  const isRow = (x: { uuid?: string }) => x.uuid === uuid;
+  const messages = book.messages.filter(
+    (m) => !(m.kind === "reply" && isRow(m)),
+  );
+  const untagged = book.turn.untagged.filter((u) => !isRow(u));
+  return messages.length === book.messages.length &&
+    untagged.length === book.turn.untagged.length
+    ? book
+    : { ...book, messages, turn: { ...book.turn, untagged } };
+};
+
 // The refusal of a call that names no thread, or a thread by a malformed id; undefined when it is fine.
 const idsRefusal = (book: Book, ids: string[]): Outcome | undefined =>
   ids.length === 0 || ids.some((id) => !isId(id))

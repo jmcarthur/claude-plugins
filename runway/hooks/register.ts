@@ -1,5 +1,6 @@
 import type {
   EngineInterface,
+  ModelApiError,
   Register,
   SessionMeasureInput,
   SessionRateLimit,
@@ -11,6 +12,8 @@ import {
   defaultLoginCswap,
   isDefaultProfile,
   isInRotation,
+  loginEndNotices,
+  cswapVersionNotice,
   loginState,
   parseCswapList,
   parseLogin,
@@ -95,6 +98,9 @@ type Interruption = {
   switchTo?: number;
   switchAt?: number;
   switchedAt?: number;
+  // What stopped the turn when it was not a usage limit, as words after
+  // "after": "account 2's login ended".
+  cause?: string;
 };
 
 type State = {
@@ -116,6 +122,17 @@ type State = {
   // The login (email and organization) runway last ran `cswap add` for, or
   // offered to add: each login gets one try.
   loginHandled?: string;
+  // The notice of logins that end soon, as last shown.
+  loginEnding?: string;
+  // The accounts' numbers, statuses and login ends as last logged.
+  accountsLogged?: string;
+  // Whether runway read cswap's version in this process.
+  cswapVersionRead?: boolean;
+  // Subagents that an account failure stopped since the main turn's resume,
+  // which the resume prompt names.
+  stoppedAgents?: string[];
+  // When runway last set the main turn to resume after an account failure.
+  accountResumeAt?: number;
   poolCheckedAt: number;
   lastFailure?: string;
   lastSwitchAt: number;
@@ -185,6 +202,26 @@ async function logEvent(
     ...event,
   });
   await appendLog($, path, line);
+}
+
+// Submits a prompt of the plugin's own. $.prompt.submit resolves with { drop }, rather than rejecting,
+// when the prompt does not enter: a hook's refusal, or Claude Code's own, as while a Stop stands after
+// the person interrupts a turn, until they type a prompt of their own. A prompt that does not enter is
+// not retried, since an interrupt means the person took over, but it is never lost in silence: a toast
+// says so, and a note gives Claude the prompt's text with the next tool call.
+function submitOwn($: EngineInterface, s: State, what: string, text: string) {
+  const dropped = (reason: string) => {
+    note($, s, `[runway] ${what} did not go in (${reason}). It was: ${text}`);
+    void $.ui.toast(`runway: ${what} did not go in: ${reason}`, {
+      timeoutMs: 10_000,
+    });
+  };
+  void $.prompt.submit({ text }).then(
+    (entered) => {
+      if (entered.drop !== undefined) dropped(entered.drop);
+    },
+    (error) => dropped(String(error)),
+  );
 }
 
 function note($: EngineInterface, s: State, text: string) {
@@ -503,6 +540,7 @@ async function listPool($: EngineInterface, s: State, now: number) {
     return;
   }
   let accounts = parseCswapList(listed.stdout);
+  await checkCswapVersion($, s, listed.stdout);
   const read = s.config.switching ? await readLogin($) : undefined;
   let login = loginState(accounts, read?.login);
   // Each login gets one try at `cswap add` or one offer, so that a failing add
@@ -527,11 +565,61 @@ async function listPool($: EngineInterface, s: State, now: number) {
     accounts.length >= 2 && s.config.switching
       ? await checkSetup($, s, accounts)
       : undefined;
+  await logAccounts($, s, accounts);
+  const ending = s.config.switching
+    ? loginEndNotices(accounts, now).join(" ")
+    : "";
+  if (ending !== (s.loginEnding ?? "")) {
+    s.loginEnding = ending || undefined;
+    if (ending) await fail($, s, "warning", ending);
+  }
   s.accounts = accounts;
   s.login = login;
   s.isCswapAutoRunning = isCswapAutoRunning;
   s.pool = poolOf(accounts, now);
   renderStatus($, s, now);
+}
+
+// Once a process, after the first listing: a cswap outside the versions
+// runway was checked against may change what the listing means.
+async function checkCswapVersion($: EngineInterface, s: State, list: string) {
+  if (s.cswapVersionRead) return;
+  const ran = await runCswap($, ["--version"], 30_000);
+  if (ran?.exitCode !== 0) return;
+  s.cswapVersionRead = true;
+  let schema: unknown;
+  try {
+    schema = JSON.parse(list).schemaVersion;
+  } catch {
+    return;
+  }
+  const notice = cswapVersionNotice(ran.stdout || ran.output, schema);
+  await logEvent($, s, {
+    event: "cswap",
+    argv: ["--version"],
+    exitCode: 0,
+    stdout: ran.stdout.slice(0, 200),
+  });
+  if (notice) await fail($, s, "warning", notice);
+}
+
+// An account's status, active flag or login end changed since the last
+// listing: what a failure later needs to be read back against.
+async function logAccounts($: EngineInterface, s: State, accounts: Account[]) {
+  const seen = JSON.stringify(
+    accounts.map((a) => ({
+      number: a.number,
+      active: a.isActive,
+      status: a.status,
+      ...(a.isDisabled ? { disabled: true } : {}),
+      ...(a.loginEndsBy === undefined
+        ? {}
+        : { loginEndsBy: new Date(a.loginEndsBy).toISOString() }),
+    })),
+  );
+  if (seen === s.accountsLogged) return;
+  s.accountsLogged = seen;
+  await logEvent($, s, { event: "accounts", accounts: JSON.parse(seen) });
 }
 
 async function readLogin($: EngineInterface) {
@@ -542,7 +630,8 @@ async function readLogin($: EngineInterface) {
 
 // After /login to an account whose cswap credentials are out of date, `cswap
 // add` stores the new login over them and makes the account active. Resolves
-// the new listing, or undefined when cswap did not store it.
+// the new listing, or undefined when cswap did not store it. A listing that
+// does not show the account usable means the login was not a working one.
 async function storeLogin(
   $: EngineInterface,
   s: State,
@@ -565,10 +654,22 @@ async function storeLogin(
     );
     return undefined;
   }
+  const listed = await runCswap($, ["list", "--json"], 60_000);
+  const accounts =
+    listed?.exitCode === 0 ? parseCswapList(listed.stdout) : undefined;
+  const stored = accounts?.find((a) => a.number === account);
+  if (stored?.status !== "ok") {
+    await fail(
+      $,
+      s,
+      "failure",
+      `\`cswap add\` ran for cswap account ${account}, but cswap reads its login as ${stored?.status.replace(/_/g, " ") ?? "missing"}: /login to it again.`,
+    );
+    return accounts;
+  }
   $.ui.toast(`runway stored the new login of cswap account ${account}.`);
   await setNotice($, s, "failure", undefined);
-  const listed = await runCswap($, ["list", "--json"], 60_000);
-  return listed?.exitCode === 0 ? parseCswapList(listed.stdout) : undefined;
+  return accounts;
 }
 
 async function checkSetup(
@@ -600,7 +701,10 @@ function canSwitch(s: State): boolean {
     s.isDefaultProfile &&
     s.pool !== undefined &&
     !s.isCswapAutoRunning &&
-    (s.login === undefined || s.login.kind === "held")
+    // An ended login has nothing to store: a switch away loses nothing.
+    (s.login === undefined ||
+      s.login.kind === "held" ||
+      s.login.kind === "ended")
   );
 }
 
@@ -1264,6 +1368,156 @@ async function noteLimit($: EngineInterface, s: State) {
   );
 }
 
+// What runway does about each kind of failed request, so that a kind the
+// engine adds fails the type check until it has a decision. `limit`: a usage
+// limit. `account`: the account itself cannot serve, until a /login or a fix
+// on its side, and another account can. `none`: no other account would do
+// better.
+const STOP_FAILURES: Record<ModelApiError, "limit" | "account" | "none"> = {
+  rate_limit: "limit",
+  authentication_failed: "account",
+  oauth_org_not_allowed: "account",
+  account_on_hold: "account",
+  verification_required: "account",
+  billing_error: "account",
+  overloaded: "none",
+  server_error: "none",
+  invalid_request: "none",
+  model_not_found: "none",
+  max_output_tokens: "none",
+  cloud_credential_error: "none",
+  unknown: "none",
+};
+
+// Words for an account failure, after "account N".
+const ACCOUNT_FAILURES: Partial<Record<ModelApiError, string>> = {
+  authentication_failed: "'s login ended or was refused",
+  oauth_org_not_allowed: "'s organization does not allow this login",
+  account_on_hold: " is on hold",
+  verification_required: " needs verification",
+  billing_error: " has a billing problem",
+};
+
+// An account the switch leaves after a failure of its own is out this long,
+// even if cswap reads it as fine.
+const ACCOUNT_FAILURE_OUT = HOUR;
+// A resume this soon after the last one, with no switch between, would retry
+// on an account that failed again.
+const ACCOUNT_RESUME_SPACING = 10 * MINUTE;
+
+type Left =
+  | { kind: "switched" | "moved"; from?: number; to?: number }
+  | { kind: "stuck"; from?: number }
+  | { kind: "off" };
+
+// Moves every session off the active account after a request failed for a
+// reason of the account's own, when another has room. A request that started
+// before the last switch, this session's or another's, failed on the account
+// the work already left; so did a refused login when the login now works.
+async function leaveFailedAccount(
+  $: EngineInterface,
+  s: State,
+  error: ModelApiError,
+  request: Request | undefined,
+  now: number,
+): Promise<Left> {
+  if (!canSwitch(s)) return { kind: "off" };
+  noteSwitch(s, await readPlan($, await switchDir($)));
+  await relistPool($, s, now);
+  if (!canSwitch(s)) return { kind: "off" };
+  const active = s.accounts.find((a) => a.isActive);
+  if (
+    (request && request.at < s.lastSwitchAt) ||
+    (error === "authentication_failed" && active?.status === "ok")
+  )
+    return { kind: "moved", to: active?.number };
+  const from = activeAccount(s);
+  const to = limitTarget(
+    s.accounts,
+    now,
+    burnsOf(s, await storedSamples($, now), now),
+    await inUseNow($, s, now),
+  );
+  if (to === undefined) return { kind: "stuck", from };
+  const leaves = now + ACCOUNT_FAILURE_OUT;
+  const done = await switchAccount($, s, { reason: "account", to, leaves });
+  return done
+    ? { kind: "switched", from, to: activeAccount(s) ?? to }
+    : { kind: "stuck", from };
+}
+
+// A request failed because of the account itself (STOP_FAILURES). Runway
+// switches to an account with room; then it resumes the main turn, or asks the
+// session to resume a stopped subagent, which only the model can do.
+async function noteAccountFailure(
+  $: EngineInterface,
+  s: State,
+  error: ModelApiError,
+  agentId: string | undefined,
+) {
+  const now = await $.clock.now();
+  if (agentId === undefined && s.interruption && s.interruption.at >= s.turnAt)
+    return;
+  const request = lastModels.get(agentId ?? "");
+  const left = await serially(() =>
+    leaveFailedAccount($, s, error, request, now),
+  );
+  const what = ACCOUNT_FAILURES[error] ?? ` failed (${error})`;
+  await logEvent($, s, {
+    event: "account-failure",
+    error,
+    ...(agentId === undefined ? {} : { agentId }),
+    ...left,
+  });
+  if (left.kind === "off") return;
+  const from = left.from ?? "(unknown)";
+  if (left.kind === "stuck") {
+    const message = `Account ${from}${what}, and runway has no other account with room to switch to: /login to it, or fix it.`;
+    if (agentId === undefined) await fail($, s, "failure", message);
+    else
+      note(
+        $,
+        s,
+        `[runway] Subagent ${agentId} stopped: account ${from}${what}, and no other account has room. Tell the user to /login to it; once it works, resume the agent with SendMessage to ${agentId}.`,
+      );
+    return;
+  }
+  const to = left.to ?? "(unknown)";
+  const cause =
+    left.kind === "switched"
+      ? `account ${from}${what}`
+      : `a request failed on an account that runway had already left`;
+  if (agentId !== undefined) {
+    s.stoppedAgents = [...(s.stoppedAgents ?? []), agentId];
+    note(
+      $,
+      s,
+      `[runway] Subagent ${agentId} stopped because ${cause}. Every session now works on account ${to}: resume the agent with SendMessage to ${agentId} (a parent before its children), unless its work is no longer needed.`,
+    );
+    return;
+  }
+  if (
+    left.kind === "moved" &&
+    now - (s.accountResumeAt ?? -Infinity) < ACCOUNT_RESUME_SPACING
+  ) {
+    await fail(
+      $,
+      s,
+      "failure",
+      `A request failed again on account ${to} (${error}) soon after runway resumed the session, so runway does not resume it again. Check the account's login with /login.`,
+    );
+    return;
+  }
+  s.accountResumeAt = now;
+  s.interruption = { at: now, switchedAt: now, cause };
+  await setNotice(
+    $,
+    s,
+    "limit",
+    `A failed request stopped the session (${cause}); switched to account ${to}, resuming shortly`,
+  );
+}
+
 // A main turn that ended in an error while a window shows exhausted, in case no
 // StopFailure came.
 async function noteErrorTurn($: EngineInterface, s: State) {
@@ -1336,15 +1590,19 @@ async function resumeIfDue($: EngineInterface, s: State) {
       $,
       s,
       "resume",
-      `${isSwitch ? "Runway switched accounts after a usage limit" : "The usage limit cleared"}. autoContinueAtUsageLimit is off, so runway does not resume the session.`,
+      `${isSwitch ? `Runway switched accounts after ${i.cause ?? "a usage limit"}` : "The usage limit cleared"}. autoContinueAtUsageLimit is off, so runway does not resume the session.`,
     );
     return;
   }
   let what = `The usage limit that interrupted work at ${hhmm(i.at)} has cleared.`;
   if (isSwitch) {
     await relistPool($, s, now);
-    what = `Runway switched to account ${activeAccount(s) ?? "(unknown)"} after the usage limit that interrupted work at ${hhmm(i.at)}.`;
+    what = `Runway switched to account ${activeAccount(s) ?? "(unknown)"} after ${i.cause ? `${i.cause}, which` : "the usage limit that"} interrupted work at ${hhmm(i.at)}.`;
   }
+  const agents = s.stoppedAgents ?? [];
+  s.stoppedAgents = undefined;
+  if (agents.length > 0)
+    what += ` These subagents stopped too: ${agents.join(", ")}. Resume each that is still needed with SendMessage to its id, a parent before its children.`;
   s.revivals++;
   await logEvent($, s, {
     event: "resume",
@@ -1352,9 +1610,12 @@ async function resumeIfDue($: EngineInterface, s: State) {
     ...(isSwitch ? { switchedTo: activeAccount(s) } : {}),
     revivals: s.revivals,
   });
-  void $.prompt.submit({
-    text: `[runway] ${what} Continue the interrupted work, and do not repeat work that is already done. If nothing was left unfinished, reply only "Nothing to resume."`,
-  });
+  submitOwn(
+    $,
+    s,
+    "the prompt to resume the session",
+    `[runway] ${what} Continue the interrupted work, and do not repeat work that is already done. If nothing was left unfinished, reply only "Nothing to resume."`,
+  );
 }
 
 // The engine shows whether Remote Control is on only in the command's typeahead line.
@@ -1511,7 +1772,7 @@ export const register: Register = (on, options) => {
   });
 
   // StopFailure fires for a subagent's failed request too (with agent_id); only
-  // the main turn's limit stops the session.
+  // the main turn's failure stops the session.
   on("classic.StopFailure", async ($, e, next) => {
     await logEvent($, s, {
       event: "stop-failure",
@@ -1519,10 +1780,12 @@ export const register: Register = (on, options) => {
       details: e.error_details,
       ...(e.agent_id === undefined ? {} : { agentId: e.agent_id }),
     });
-    if (e.error === "rate_limit" && e.agent_id === undefined)
-      await noteLimit($, s);
-    else if (e.error === "rate_limit")
+    const action = STOP_FAILURES[e.error] ?? "none";
+    if (action === "limit" && e.agent_id === undefined) await noteLimit($, s);
+    else if (action === "limit")
       await noteSubagentLimit($, s, lastModels.get(e.agent_id!));
+    else if (action === "account")
+      await noteAccountFailure($, s, e.error, e.agent_id);
     return next(e);
   });
 
