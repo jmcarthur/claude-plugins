@@ -458,31 +458,31 @@ Routes:
   and the words that changed marked. The words of each run of removed lines are
   compared with those of the added lines after it as one stream by histogram
   diff (below), line breaks read as spaces, so a paragraph that was edited and
-  wrapped again marks only the words that changed, wherever they moved; a run
-  whose two sides share too little gets no marks. In a run that got marks, the
-  text both sides share is dimmed on its removed and added rows, so the changed
-  words stand out. In such a run of as many added lines as removed ones, each
-  removed line and the added line in its place draw as one row, marked ±, with
-  the removed words struck out beside the added ones and the rest of the line at
-  full strength, when the two keep the same unchanged words in the same order; a
-  pair that does not, such as one where text moved to another line, draws as two
-  rows. Side by side always draws two. A wrapped line's continuation hangs under
-  its start. A diff longer than 60 lines shows its first 40 and a button for the
-  rest, and each file's lines scroll within a sixth of the window's height,
-  which the grip below them drags taller or shorter. **Pop out** shows any diff
-  whole in a window over the page, nearly as wide as it, with the same controls,
-  each file's header staying at the top while its lines scroll by; Escape,
-  Close, a press outside it or the browser's Back closes it. **Wrap** breaks
-  long lines at the box's width instead of scrolling them sideways, in every
-  diff at once; the page remembers the choice in the browser. **Ignore
-  whitespace** hides changes that only move spaces or line breaks, in every diff
-  at once, and the page remembers it too: a removed line whose words match an
-  added line's, such as one indented anew, draws as that added line, unchanged,
-  and so does a run of changed lines whose words, run together, match on both
-  sides, such as a paragraph wrapped again with no word changed. A blank line
-  added or removed stays a change. **Side by side** puts the removed lines on
-  the left and the added lines on the right, each run facing the run that
-  replaced it; side by side, the two columns always wrap.
+  wrapped again marks only the words that changed, wherever they moved. The text
+  both sides share is dimmed on the removed rows and kept at full strength on
+  the added ones, so the changed words stand out. In a run of as many added
+  lines as removed ones, each removed line and the added line in its place draw
+  as one row, marked ±, with the removed words struck out beside the added ones
+  and the rest of the line at full strength, when the two keep the same
+  unchanged words in the same order; a pair that does not, such as one where
+  text moved to another line, draws as two rows, and so does a run whose two
+  sides share too little to read as one. Side by side always draws two. A
+  wrapped line's continuation hangs under its start. A diff longer than 60 lines
+  shows its first 40 and a button for the rest, and each file's lines scroll
+  within a sixth of the window's height, which the grip below them drags taller
+  or shorter. **Pop out** shows any diff whole in a window over the page, nearly
+  as wide as it, with the same controls, each file's header staying at the top
+  while its lines scroll by; Escape, Close, a press outside it or the browser's
+  Back closes it. **Wrap** breaks long lines at the box's width instead of
+  scrolling them sideways, in every diff at once; the page remembers the choice
+  in the browser. **Ignore whitespace** hides changes that only move spaces or
+  line breaks, in every diff at once, and the page remembers it too: a removed
+  line whose words match an added line's, such as one indented anew, draws as
+  that added line, unchanged, and so does a run of changed lines whose words,
+  run together, match on both sides, such as a paragraph wrapped again with no
+  word changed. A blank line added or removed stays a change. **Side by side**
+  puts the removed lines on the left and the added lines on the right, each run
+  facing the run that replaced it; side by side, the two columns always wrap.
 
   A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
   theme, with **Source** for its text; one Mermaid cannot read shows its text

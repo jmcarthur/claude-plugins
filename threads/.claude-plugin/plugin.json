@@ -1,6 +1,6 @@
 {
   "name": "threads",
-  "version": "0.81.2",
+  "version": "0.81.3",
   "description": "Keeps a session's lines of thought as threads, listed above the prompt with the questions waiting on you; pressing one filters the conversation to it.",
   "author": {
     "name": "jmcarthur"

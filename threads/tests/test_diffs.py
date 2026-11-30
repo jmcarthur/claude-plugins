@@ -16,7 +16,7 @@ PAGE = pathlib.Path(__file__).resolve().parent.parent / 'web' / 'index.html'
 NODE = shutil.which('node')
 
 # Reads the section and the cases from stdin, marks each case, and prints the marks with [ ] around
-# removed words and { } around added ones, or null where the run gets no marks. A case with a third
+# removed words and { } around added ones. A case with a third
 # item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number];
 # one with "both" prints the run's lines drawn as one row each, null for a pair that cannot be; one
 # with "space" is a whole-file line diff with whitespace ignored, printed as a whole-file one is.
@@ -113,11 +113,11 @@ class StreamMarks(unittest.TestCase):
         self.assertIn('{+ 1}', new[2])
         self.assertIn('{, opts}', new[3])
 
-    def test_unrelated_replacement_gets_no_marks(self):
+    def test_unrelated_replacement_is_marked_whole(self):
         self.assertEqual(marks((
             ['Install with pip and run the server.'],
             ['The cache expires after ten minutes unless pinned.'],
-        )), [None])
+        )), [[['[Install with pip and run the server.]'], ['{The cache expires after ten minutes unless pinned.}']]])
 
     def test_a_common_word_inside_an_insertion_does_not_split_it(self):
         [(old, new)] = marks((
@@ -186,6 +186,12 @@ class OneRow(unittest.TestCase):
             both(['alpha beta gamma delta', 'epsilon zeta eta theta'],
                  ['alpha beta gamma', 'delta epsilon zeta eta theta']),
             [None, None])
+
+    def test_a_rewrite_that_shares_little_keeps_two_rows(self):
+        self.assertEqual(
+            both(['The report lists each job by its name and the hour it ran, oldest first.'],
+                 ['The report groups the failed jobs by owner and says why each one stopped.']),
+            [])
 
     def test_a_run_of_unequal_counts_has_no_rows(self):
         self.assertEqual(

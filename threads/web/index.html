@@ -1770,7 +1770,7 @@
         border-radius: 2px;
         color: var(--ink);
       }
-      /* In a run of changed lines that got marks, the text both sides share. */
+      /* In a run of changed lines, the text both sides share, on the removed lines. */
       .diff td.dc.dim {
         color: color-mix(in srgb, var(--ink) 45%, transparent);
       }
@@ -3489,8 +3489,8 @@
 
       // Marks the words that changed between a run of removed lines and the added lines after it,
       // the run diffed as one stream of words, so that text moved across a line break, as when a
-      // paragraph is rewrapped, still matches. Gives each side's lines as html, or null when the two
-      // share too little for marks to help.
+      // paragraph is rewrapped, still matches. Gives each side's lines as html, and the pairs of lines
+      // drawn as one row.
       function streamMarks(dels, adds) {
         const space = (t) => /^\s+$/.test(t);
         const solid = (ts) =>
@@ -3567,11 +3567,11 @@
             k = Math.max(1, k - 2);
           } else k++;
         }
-        // Too little shared, against the smaller side: the marks would not help.
+        // Too little shared, against the smaller side, for a pair of lines to read as one row.
         const shared = segs
           .filter((s) => s.eq)
           .reduce((n, s) => n + solid(s.a), 0);
-        if (shared < 0.35 * Math.min(solid(x), solid(y))) return null;
+        const few = shared < 0.35 * Math.min(solid(x), solid(y));
         // Each side cut back into its lines at the line breaks, as runs of [token, changed], its white
         // space put back unchanged.
         const lines = (side, tokens) => {
@@ -3656,7 +3656,9 @@
         return [
           la.map((l) => html(l, "del")),
           lb.map((l) => html(l, "ins")),
-          la.length === lb.length ? la.map((l, k) => merge(l, lb[k])) : [],
+          la.length === lb.length && !few
+            ? la.map((l, k) => merge(l, lb[k]))
+            : [],
         ];
       }
       // ---- diffs end
@@ -3698,7 +3700,7 @@
           if (marks) {
             marks[0].forEach((h, k) => (r[i + k].html = h));
             marks[1].forEach((h, k) => (r[d + k].html = h));
-            for (let k = i; k < a; k++) r[k].dim = true;
+            for (let k = i; k < d; k++) r[k].dim = true;
             if (marks[2].some((h) => h))
               marks[2].forEach((h, k) => {
                 r[i + k].mate = r[d + k];
