@@ -418,7 +418,17 @@ Routes:
   on, one thread read at a time with its question cards (a question's discussion
   shows in its card, and the thread draws each message of it as one line that
   leads there), and an Inbox | Conversation switch to the whole conversation.
-  Every message box (a thread's, a question's discussion and the whole
+  Grips resize the layout, each by drag or by arrow keys once focused. On a wide
+  screen, one is the divider between the thread list and the open thread, one
+  the divider between a card's question and its discussion, and one the bar
+  under a card, which makes every card taller or shorter. The top edge of a
+  message box sets its height at rest: one for the thread's and the whole
+  conversation's boxes, one for the discussions'. The page remembers each of
+  these in the browser. An image or video has a grip in its corner, shown on
+  hover, that drags it taller or shorter for the visit. A thread's or the whole
+  conversation's message box is centered, up to 900 pixels wide, with its Send
+  button beside it on the right; where both do not fit, the box moves left, then
+  narrows. Every message box (a thread's, a question's discussion and the whole
   conversation's) sends on Enter and starts a new line on Shift-Enter. An entry
   that has been in view for a second is read. An unread thread's blue dot in the
   inbox is a button that marks all of that thread read, and with two or more
@@ -449,9 +459,14 @@ Routes:
   diff (below), line breaks read as spaces, so a paragraph that was edited and
   wrapped again marks only the words that changed, wherever they moved; a run
   whose two sides share too little gets no marks. In a run that got marks, the
-  text both sides share is dimmed, so the changed words stand out. A wrapped
-  line's continuation hangs under its start. A diff longer than 60 lines shows
-  its first 40 and a button for the rest, and each file's lines scroll within a
+  text both sides share is dimmed, so the changed words stand out. In such a run
+  of as many added lines as removed ones, each removed line and the added line
+  in its place draw as one row, marked ±, with the removed words struck out
+  beside the added ones, when the two keep the same unchanged words in the same
+  order; a pair that does not, such as one where text moved to another line,
+  draws as two rows. Side by side always draws two. A wrapped line's
+  continuation hangs under its start. A diff longer than 60 lines shows its
+  first 40 and a button for the rest, and each file's lines scroll within a
   sixth of the window's height, which the grip below them drags taller or
   shorter. **Pop out** shows any diff whole in a window over the page, nearly as
   wide as it, with the same controls, each file's header staying at the top

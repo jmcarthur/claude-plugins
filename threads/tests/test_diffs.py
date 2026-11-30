@@ -17,7 +17,8 @@ NODE = shutil.which('node')
 
 # Reads the section and the cases from stdin, marks each case, and prints the marks with [ ] around
 # removed words and { } around added ones, or null where the run gets no marks. A case with a third
-# item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number].
+# item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number];
+# one with "both" prints the run's lines drawn as one row each, null for a pair that cannot be.
 HARNESS = r'''
 let input = "";
 process.stdin.on("data", (d) => (input += d));
@@ -31,6 +32,10 @@ process.stdin.on("end", () => {
       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   const sign = { ctx: " ", del: "-", add: "+" };
   const out = cases.map(([dels, adds, whole]) => {
+    if (whole === "both") {
+      const m = streamMarks(dels, adds);
+      return m && m[2].map((h) => h && show(h));
+    }
     if (whole) return lineDiff(dels, adds).map((o) => [sign[o.k] + o.text, o.o ?? null, o.n ?? null]);
     const m = streamMarks(dels, adds);
     return m && [m[0].map(show), m[1].map(show)];
@@ -135,6 +140,55 @@ class StreamMarks(unittest.TestCase):
         [(old, new)] = marks((old_lines, new_lines))
         self.assertEqual(old, ['One two three four [five] six seven eight nine ten.'])
         self.assertEqual(new, ['One two three four {FIVE} six seven eight nine ten.'])
+
+
+def both(dels, adds):
+    [rows] = marks((dels, adds, 'both'))
+    return rows
+
+
+@unittest.skipIf(NODE is None, 'node is not installed')
+class OneRow(unittest.TestCase):
+    def test_an_insertion_draws_in_place_in_the_line(self):
+        self.assertEqual(
+            both(['Tell the behavior at what the feeling is about.'],
+                 ['Tell the behavior as one act at what the feeling is about (the cause).']),
+            ['Tell the behavior {as one act} at what the feeling is about {(the cause)}.'])
+
+    def test_a_replaced_word_shows_the_old_struck_beside_the_new(self):
+        self.assertEqual(
+            both(['One two three four five six seven eight nine ten.'],
+                 ['One two three four FIVE six seven eight nine ten.']),
+            ['One two three four [five] {FIVE} six seven eight nine ten.'])
+
+    def test_replaced_text_keeps_the_space_before_it(self):
+        self.assertEqual(
+            both(['Adds up the prices of the items in the cart.'],
+                 ['Adds up the prices of the items, with tax.']),
+            ['Adds up the prices of the items [in the cart]{, with tax}.'])
+
+    def test_a_removed_word_keeps_one_space_on_each_side(self):
+        self.assertEqual(
+            both(['Keep the old and tired words here.'], ['Keep the old words here.']),
+            ['Keep the old [and tired] words here.'])
+
+    def test_each_pair_of_a_run_draws_as_its_own_row(self):
+        self.assertEqual(
+            both(['first line of the text here', 'second line of the text here'],
+                 ['first line of the new text here', 'second line of the text there here']),
+            ['first line of the {new} text here', 'second line of the text {there} here'])
+
+    def test_text_moved_to_another_line_keeps_two_rows(self):
+        self.assertEqual(
+            both(['alpha beta gamma delta', 'epsilon zeta eta theta'],
+                 ['alpha beta gamma', 'delta epsilon zeta eta theta']),
+            [None, None])
+
+    def test_a_run_of_unequal_counts_has_no_rows(self):
+        self.assertEqual(
+            both(['alpha beta gamma delta epsilon'],
+                 ['alpha beta gamma delta epsilon', 'zeta eta']),
+            [])
 
 
 

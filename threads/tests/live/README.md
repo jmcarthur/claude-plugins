@@ -193,6 +193,20 @@ NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/markup
 `MARKUP_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS`
 does.
 
+`web-fixture/align_check.mjs` checks that your messages line up with Claude's.
+In the fixture's db-choice thread, at desktop width, the text of every message
+must start level with its time. At phone width, the text of each of your
+messages must start as far below its header as Claude's does. In the whole
+conversation, each of your bordered boxes must have as much room above its text
+as below. It prints what failed and exits 1, or prints `ok`:
+
+```
+python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
+NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/align_check.mjs http://127.0.0.1:7493
+```
+
+`ALIGN_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS` does.
+
 # Live reload button check
 
 An optional check, run by hand, that the web page's **Reload plugins** button

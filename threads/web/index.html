@@ -504,6 +504,16 @@
         background: var(--ink);
         display: block;
       }
+      .vsep span.grip {
+        position: absolute;
+        top: 50%;
+        width: 8px;
+        height: 28px;
+        margin-top: -14px;
+        border-radius: 2px;
+        background: var(--card);
+        border: var(--rule) solid var(--ink);
+      }
       .pane {
         flex: 1;
         min-width: 0;
@@ -1035,8 +1045,8 @@
         align-items: baseline;
       }
       .ans + .ans,
-      .ans + p,
-      p + .ans {
+      .prose .ans + p,
+      .prose p + .ans {
         margin-top: 4px;
       }
       .ans .stamp {
@@ -1050,11 +1060,24 @@
         background: var(--page);
         flex: none;
       }
+      /* The message box is centered under its grip, up to 900px wide, with Send just right of it: the
+         side columns share what is left equally, so long as the right one still holds the button;
+         where it would not, the left one gives way first, then the box. */
       .compose .in {
-        display: flex;
-        gap: 8px;
-        align-items: flex-end;
-        max-width: 900px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 900px) minmax(
+            max-content,
+            1fr
+          );
+        column-gap: 8px;
+        align-items: end;
+      }
+      .compose .in > .stack {
+        grid-column: 2;
+      }
+      .compose .in > button {
+        grid-column: 3;
+        justify-self: start;
       }
       .compose textarea {
         /* In the column of its label, a flex basis of 0 would hold it at its least height. */
@@ -1065,13 +1088,45 @@
         border: 1px solid var(--input);
         background: var(--card);
         resize: none;
-        min-height: 44px;
+        min-height: var(--boxh, 44px);
         max-height: 40vh;
         display: block;
         width: 100%;
       }
+      /* The grip on a message box's top edge sets the box's resting height (S.boxH), for the thread's
+         and the conversation's boxes together, and for the discussions' boxes together. */
+      .compose,
+      .chat {
+        position: relative;
+      }
+      .tgrip,
+      .chat .tgrip {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: -6px;
+        height: 11px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        cursor: ns-resize;
+        touch-action: none;
+        z-index: 2;
+      }
+      .tgrip::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 5px;
+        width: 32px;
+        margin-left: -16px;
+        border-top: 3px double var(--t3);
+      }
+      .tgrip:hover::after,
+      .tgrip:focus-visible::after {
+        border-top-color: var(--ink);
+      }
       .compose .stack {
-        flex: 1;
         display: flex;
         flex-direction: column;
         gap: 4px;
@@ -1151,12 +1206,39 @@
         background: var(--page);
         border-bottom: 1px solid var(--line2);
       }
+      /* --cdy is how much taller (or shorter) than its default the grip under a card dragged every
+         card (S.cardDy). */
       .cbody {
         display: flex;
-        height: 560px;
+        height: calc(560px + var(--cdy, 0px));
       }
       .cbody.short {
-        height: 380px;
+        height: max(200px, calc(380px + var(--cdy, 0px)));
+      }
+      .cgrip {
+        display: block;
+        position: relative;
+        width: 100%;
+        height: 9px;
+        padding: 0;
+        border: none;
+        border-top: 1px solid var(--line2);
+        background: var(--list);
+        cursor: ns-resize;
+        touch-action: none;
+      }
+      .cgrip::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 3px;
+        width: 32px;
+        margin-left: -16px;
+        border-top: 3px double var(--t3);
+      }
+      .cgrip:hover::after,
+      .cgrip:focus-visible::after {
+        border-top-color: var(--ink);
       }
       .cleft {
         flex: 0 0 calc(var(--split) - 5px);
@@ -1480,9 +1562,6 @@
       .dm .tx {
         min-width: 0;
       }
-      .dm .tx > :first-child {
-        margin-top: 0;
-      }
       .disc .unreadline {
         padding: 2px 16px;
         gap: 10px;
@@ -1500,6 +1579,7 @@
       .chat textarea {
         flex: 1;
         min-width: 0;
+        min-height: var(--chath, auto);
         font-size: 13px;
         padding: 10px 16px;
         border: none;
@@ -1674,6 +1754,12 @@
       }
       .diff tr.d-del td.ds {
         color: var(--ox);
+      }
+      .diff tr.d-both td.ds {
+        color: var(--t2);
+      }
+      .diff tr.d-both del {
+        text-decoration: line-through;
       }
       .diff ins,
       .diff del {
@@ -1936,13 +2022,62 @@
         display: block;
         width: fit-content;
         max-width: 100%;
-        margin: 6px 0;
         cursor: zoom-in;
+      }
+      /* An image or video with the grip in its corner that drags it taller or shorter (S.mediaH). */
+      .inmedia {
+        position: relative;
+        display: block;
+        width: fit-content;
+        max-width: 100%;
+      }
+      .inimgw {
+        margin: 6px 0;
+      }
+      .mgrip {
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: none;
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--card) 85%, transparent);
+        cursor: nwse-resize;
+        touch-action: none;
+        opacity: 0;
+      }
+      .mgrip::after {
+        content: "";
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 7px;
+        height: 7px;
+        border-right: 2px solid var(--t2);
+        border-bottom: 2px solid var(--t2);
+      }
+      /* On a video, the bottom corner holds its controls. */
+      .invidf .mgrip {
+        bottom: auto;
+        top: 3px;
+      }
+      .inmedia:hover .mgrip,
+      .mgrip:focus-visible {
+        opacity: 1;
+      }
+      @media (hover: none) {
+        .mgrip {
+          opacity: 0.85;
+        }
       }
       img.inimg {
         display: block;
         max-width: 100%;
         max-height: 420px;
+        /* Dragged taller than the message is wide, an image keeps its shape. */
+        object-fit: contain;
         border: 1px solid var(--line2);
         border-radius: var(--r);
         background: var(--card);
@@ -1955,7 +2090,7 @@
         gap: 8px;
         align-items: flex-start;
       }
-      p.imgrow > a.inimgl,
+      p.imgrow > .inimgw,
       p.imgrow > .invidf {
         flex: 0 1 auto;
         min-width: 0;
@@ -2386,7 +2521,8 @@
           flex: none;
           overflow: visible;
         }
-        .csep {
+        .csep,
+        .cgrip {
           display: none;
         }
         .cright {
@@ -2596,12 +2732,9 @@
         padding: 10px 12px 14px;
         display: block;
       }
-      .ph .compose .in {
-        max-width: none;
-      }
       .ph .compose textarea {
         resize: none;
-        min-height: 44px;
+        min-height: var(--boxh, 44px);
       }
       .ph .btn {
         font-size: 14px;
@@ -2818,10 +2951,6 @@
       }
       .ph .crow .cb {
         padding: 0 4px;
-      }
-      .crow .cb p:last-child,
-      .dm .tx p:last-child {
-        margin-bottom: 0;
       }
       .ph .cbar .muted {
         display: none;
@@ -3421,9 +3550,57 @@
           });
           return open ? `${out}</${tag}>` : out;
         };
+        // A removed line and the added line in its place drawn as one: the removed words struck out
+        // and the added ones beside them, each where it was. Only when both lines keep the same
+        // unchanged words, in the same order, and each keeps a word; otherwise null.
+        const merge = (a, b) => {
+          const keeps = (parts) =>
+            parts.some(([t, changed]) => !changed && word(t));
+          if (!keeps(a) || !keeps(b)) return null;
+          // The line as the runs between its unchanged words, each run ending at the word after it.
+          const chunks = (parts) => {
+            const out = [{ run: [], at: null }];
+            for (const [t, changed] of parts)
+              if (changed || space(t)) out[out.length - 1].run.push(t);
+              else
+                ((out[out.length - 1].at = t), out.push({ run: [], at: null }));
+            return out;
+          };
+          const ca = chunks(a);
+          const cb = chunks(b);
+          if (ca.length !== cb.length || ca.some((c, n) => c.at !== cb[n].at))
+            return null;
+          // A run's space before its changed text, the changed text, and the space after.
+          const cut = (run) => {
+            let i = 0;
+            let j = run.length;
+            while (i < j && space(run[i])) i++;
+            while (j > i && space(run[j - 1])) j--;
+            return [run.slice(0, i), run.slice(i, j), run.slice(j)];
+          };
+          const text = (ts) => esc(ts.join(""));
+          let out = "";
+          let changed = false;
+          ca.forEach((c, n) => {
+            const [la, ma, ta] = cut(c.run);
+            const [lb, mb, tb] = cut(cb[n].run);
+            // Each side's text keeps the space before it; the space after is the new side's.
+            if (!ma.length && !mb.length) out += text(cb[n].run);
+            if (ma.length) out += `${text(la)}<del>${text(ma)}</del>`;
+            if (mb.length)
+              out += `${text(lb)}<ins>${text(mb)}</ins>${text(tb)}`;
+            else if (ma.length) out += text(ta);
+            if (c.at !== null) out += esc(c.at);
+            changed ||= ma.length > 0 || mb.length > 0;
+          });
+          return changed ? out : null;
+        };
+        const la = lines("a", xs);
+        const lb = lines("b", ys);
         return [
-          lines("a", xs).map((l) => html(l, "del")),
-          lines("b", ys).map((l) => html(l, "ins")),
+          la.map((l) => html(l, "del")),
+          lb.map((l) => html(l, "ins")),
+          la.length === lb.length ? la.map((l, k) => merge(l, lb[k])) : [],
         ];
       }
       // ---- diffs end
@@ -3442,7 +3619,9 @@
       };
 
       // Marks the words that changed in each run of removed lines and the added lines after it, and
-      // dims the rest of a run that got marks: the text both sides share.
+      // dims the rest of a run that got marks: the text both sides share. In a run of as many added
+      // lines as removed ones, each removed line holds the added line in its place as its mate, and
+      // the one row that draws both in a unified table, or null where the two cannot be drawn so.
       function markWords(r) {
         for (let i = 0; i < r.length;) {
           if (r[i].k !== "del") {
@@ -3464,12 +3643,19 @@
             marks[0].forEach((h, k) => (r[i + k].html = h));
             marks[1].forEach((h, k) => (r[d + k].html = h));
             for (let k = i; k < a; k++) r[k].dim = true;
+            if (marks[2].some((h) => h))
+              marks[2].forEach((h, k) => {
+                r[i + k].mate = r[d + k];
+                r[i + k].both = h;
+                r[d + k].paired = true;
+              });
           }
           i = a;
         }
       }
 
-      // A file's rows in one column: line numbers when known, the sign, the line.
+      // A file's rows in one column: line numbers when known, the sign, the line. A removed line with
+      // a mate draws as one row with it where it can, and else just before it.
       function unifiedTable(f, rows) {
         const num = (v) => (f.numbered && v !== undefined ? v : "");
         const nums = (x) =>
@@ -3477,11 +3663,19 @@
             ? `<td class="dnum">${num(x.o)}</td><td class="dnum">${num(x.n)}</td>`
             : "";
         const span = f.numbered ? 4 : 2;
+        const row = (x) =>
+          `<tr class="d-${x.k}">${nums(x)}<td class="ds">${x.k === "add" ? "+" : x.k === "del" ? "−" : ""}</td><td class="dc${x.dim ? " dim" : ""}">${x.html ?? esc(x.text)}</td></tr>`;
         return `<table><tbody>${rows
           .map((x) =>
             x.k === "hunk" || x.k === "meta"
               ? `<tr class="d-${x.k}"><td colspan="${span}">${esc(x.text)}</td></tr>`
-              : `<tr class="d-${x.k}">${nums(x)}<td class="ds">${x.k === "add" ? "+" : x.k === "del" ? "−" : ""}</td><td class="dc${x.dim ? " dim" : ""}">${x.html ?? esc(x.text)}</td></tr>`,
+              : x.paired
+                ? ""
+                : x.both
+                  ? `<tr class="d-both">${nums({ o: x.o, n: x.mate.n })}<td class="ds">±</td><td class="dc dim">${x.both}</td></tr>`
+                  : x.mate
+                    ? row(x) + row(x.mate)
+                    : row(x),
           )
           .join("")}</tbody></table>`;
       }
@@ -3983,9 +4177,10 @@
         const open = `href="#" data-act="shared" data-path="${esc(path)}" title="Open shared:${esc(path)}"`;
         if (IMG_GONE.has(path))
           return `<a class="shlink inimg-gone" ${open}>${words} (not in the shared folder now)</a>`;
+        const grip = `<button type="button" class="mgrip" data-drag="media" aria-label="Resize ${words} (arrow keys)"></button>`;
         if (VIDEO_PATH.test(path))
-          return `<span class="invidf" data-k="vid-${esc(path)}"><video class="invid" src="${esc(sharedUrl("raw", path))}" controls preload="metadata" playsinline aria-label="${words}" data-path="${esc(path)}">${words}</video><a class="shlink invidc" ${open}>${words}</a></span>`;
-        return `<a class="inimgl" ${open}><img class="inimg" src="${esc(sharedUrl("raw", path))}" alt="${words}" loading="lazy" data-path="${esc(path)}"></a>`;
+          return `<span class="invidf" data-k="vid-${esc(path)}"><span class="inmedia"><video class="invid" src="${esc(sharedUrl("raw", path))}" controls preload="metadata" playsinline aria-label="${words}" data-path="${esc(path)}">${words}</video>${grip}</span><a class="shlink invidc" ${open}>${words}</a></span>`;
+        return `<span class="inmedia inimgw"><a class="inimgl" ${open}><img class="inimg" src="${esc(sharedUrl("raw", path))}" alt="${words}" loading="lazy" data-path="${esc(path)}"></a>${grip}</span>`;
       }
       document.addEventListener(
         "error",
@@ -4517,6 +4712,14 @@
       }
 
       // ---------------------------------------------------------------- state
+      // How far a card's grip may move it from its default height, in pixels: down to 200px tall, up
+      // to 1600px taller.
+      const CARD_DY = [-360, 1600];
+      // The least and most height in pixels of what else a grip sizes: a message box at rest, and an
+      // image or video.
+      const BOX_H = [44, 600];
+      const MEDIA_H = [80, 2000];
+      const within = ([lo, hi], v) => Math.round(Math.max(lo, Math.min(hi, v)));
       const S = {
         sessionId: (/^\/s\/([^/]+)/.exec(location.pathname) || [])[1] || null,
         // A reload of the plugins this page asked the session for: {session, version, at}.
@@ -4527,6 +4730,13 @@
         route: { conv: false, thread: null, q: null, m: null },
         phone: matchMedia("(max-width: 700px)").matches,
         listW: 340,
+        // How much taller than its default every question card is, in pixels, as its grip dragged it.
+        cardDy: 0,
+        // The resting heights of the message boxes, as the grips on their top edges dragged them: the
+        // thread's and the conversation's (compose), and a question's discussion's (chat).
+        boxH: { compose: null, chat: null },
+        // The heights images and videos were dragged to, by shared path, for this visit.
+        mediaH: new Map(),
         split: 50,
         collapsed: {},
         closedShown: false,
@@ -4573,6 +4783,10 @@
         const saved = JSON.parse(localStorage.getItem("threads-ui") || "{}");
         if (saved.listW >= 240 && saved.listW <= 560) S.listW = saved.listW;
         if (saved.split >= 30 && saved.split <= 70) S.split = saved.split;
+        const fits = (b, v) => typeof v === "number" && within(b, v) === v;
+        if (fits(CARD_DY, saved.cardDy)) S.cardDy = saved.cardDy;
+        for (const k of ["compose", "chat"])
+          if (fits(BOX_H, saved.boxH?.[k])) S.boxH[k] = saved.boxH[k];
         if (saved.diffWrap === true) S.diffWrap = true;
       } catch (e) {}
       const saveLayout = () => {
@@ -4582,6 +4796,8 @@
             JSON.stringify({
               listW: S.listW,
               split: S.split,
+              cardDy: S.cardDy,
+              boxH: S.boxH,
               diffWrap: S.diffWrap,
             }),
           );
@@ -4984,7 +5200,7 @@
       };
 
       // What the person wrote: their answers in words beside question chips, not the
-      // raw `q3: SQLite` lines.
+      // raw `q3: SQLite` lines, in a div.prose like Claude's text, which sets the spacing.
       function promptBody(text, o = {}) {
         const re = new RegExp(ANSWER);
         const out = [];
@@ -5012,7 +5228,7 @@
           about.length && o.about !== false
             ? `<div class="also" style="margin:0 0 4px">About ${about.map((id) => qchip(id)).join(" ")}</div>`
             : "";
-        return aboutHtml + out.join("");
+        return `<div class="prose">${aboutHtml}${out.join("")}</div>`;
       }
 
       function frozen(key, unread) {
@@ -5160,6 +5376,9 @@
       // that starts with a new line keeps it.
       const textBox = (attrs, text) =>
         `<textarea ${attrs}>\n${esc(text)}</textarea>`;
+      // The grip on the top edge of a thread's or the conversation's message box.
+      const BOX_GRIP =
+        '<button type="button" class="tgrip" data-drag="box" data-box="compose" aria-label="Resize message boxes (arrow keys)"></button>';
 
       function noteHtml(q, view, phone) {
         const sent = sentOf(q);
@@ -5242,7 +5461,7 @@
               );
             const body = mine
               ? promptBody(x.text, { skip: q.id, about: false })
-              : mdWith(stripTagLines(x.text), x.files);
+              : `<div class="prose">${mdWith(stripTagLines(x.text), x.files)}</div>`;
             out.push(
               `<div class="dm${mine ? " mine" : ""}${isAnswer ? " answer" : ""}${!mine && uf.ids.has(x.id) ? " isnew" : ""}" data-mid="${x.id}"${dataUnread(unr ? [x.id] : [])}><span class="wh"><strong>${mine ? "You" : "Claude"}</strong>${phone ? " · " : ""}${shortClock(x.at)}</span><span class="tx">${body}</span></div>`,
             );
@@ -5270,7 +5489,7 @@
       }
 
       function discBox(q, id) {
-        return `<div class="chat"><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+        return `<div class="chat"><button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
       }
 
       function cardHtml(q) {
@@ -5288,7 +5507,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 <div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${noteHtml(q, view, false)}</div></div>
 <button type="button" class="csep" data-drag="split" aria-label="Resize question and discussion (arrow keys)"><span></span><span class="grip"></span></button>
 <div class="cright">${head}<div class="disc" data-disc="${q.id}" data-k="disc-${q.id}">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div>${discBox(q)}</div>
-</div></section>`;
+</div><button type="button" class="cgrip" data-drag="card" aria-label="Resize question cards (arrow keys)"></button></section>`;
       }
 
       // ---------------------------------------------------------------- thread view
@@ -5433,7 +5652,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const am = text.trim() ? undefined : answerMessage(BOOK, t.id, DRAFTS);
         const n = am ? am.answered.length : 0;
         const empty = !text.trim() && !n;
-        return `<div class="compose"><div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="compose:${esc(t.id)}" placeholder="Chat in this thread…"`, text)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty, n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
+        return `<div class="compose">${BOX_GRIP}<div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="compose:${esc(t.id)}" placeholder="Chat in this thread…"`, text)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty, n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
       }
 
       function metaLine(t) {
@@ -5756,7 +5975,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!S.tr.loaded && !items.length)
           out.push('<div class="loading">Loading the conversation…</div>');
         const text = S.convText;
-        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose"><div class="in" style="max-width:908px;margin:0 auto"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="Write to Claude…"`, text)}</div>${sendButton("conv", "btn", 'data-act="sendconv"', !text.trim(), "Send")}</div></div></div>`;
+        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose">${BOX_GRIP}<div class="in"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="Write to Claude…"`, text)}</div>${sendButton("conv", "btn", 'data-act="sendconv"', !text.trim(), "Send")}</div></div></div>`;
       }
 
       // ---------------------------------------------------------------- the pages
@@ -5877,7 +6096,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (S.route.conv)
           return `<div class="shell" data-k="shell">${header}${convHtml()}</div>`;
         const t = selectedThread();
-        return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span></button>${t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet.</div></main>'}</div></div>`;
+        return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span><span class="grip"></span></button>${t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet.</div></main>'}</div></div>`;
       }
 
       function entryPage() {
@@ -6184,6 +6403,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const s = document.documentElement.style;
         s.setProperty("--lw", `${S.listW}px`);
         s.setProperty("--split", `${S.split}%`);
+        s.setProperty("--cdy", `${S.cardDy}px`);
+        const px = (name, v) =>
+          v === null ? s.removeProperty(name) : s.setProperty(name, `${v}px`);
+        px("--boxh", S.boxH.compose);
+        px("--chath", S.boxH.chat);
+        for (const el of document.querySelectorAll(
+          "img.inimg[data-path], video.invid[data-path]",
+        )) {
+          const h = S.mediaH.get(el.dataset.path);
+          if (h) el.style.cssText = `height:${h}px;max-height:none`;
+        }
       }
       let queued = false;
       function rerender() {
@@ -7019,6 +7249,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (e.key === "Escape" && S.shared !== null) return closeShared(false);
         if (e.key === "Escape" && S.peek) return closePeekNow();
         const drag = el.closest?.("[data-drag]");
+        const size = drag && sizeOf(drag);
+        if (size && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          const d = (e.key === "ArrowUp" ? -40 : 40) * (size.up ? -1 : 1);
+          size.set(within(size.bounds, size.now() + d));
+          if (size.save) saveLayout();
+          applyVars();
+          e.preventDefault();
+          return;
+        }
         if (drag && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
           const s = e.key === "ArrowLeft" ? -1 : 1;
           if (drag.dataset.drag === "list")
@@ -7045,6 +7284,62 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
         }
       });
+      // What a grip that moves up and down sizes: its height now, how to set it, its bounds, whether
+      // the grip is on the top edge (so up makes it taller), and whether the layout keeps it. Null
+      // for a grip that moves sideways.
+      function sizeOf(grip) {
+        const kind = grip.dataset.drag;
+        const height = (el) => (el ? el.getBoundingClientRect().height : 0);
+        if (kind === "card")
+          return {
+            now: () => S.cardDy,
+            set: (v) => (S.cardDy = v),
+            bounds: CARD_DY,
+            save: true,
+          };
+        if (kind === "box") {
+          const k = grip.dataset.box;
+          return {
+            now: () =>
+              S.boxH[k] ?? height(grip.parentElement.querySelector("textarea")),
+            set: (v) => (S.boxH[k] = v),
+            bounds: BOX_H,
+            up: true,
+            save: true,
+          };
+        }
+        if (kind === "media") {
+          const el = grip.parentElement.querySelector("img, video");
+          const path = el?.dataset.path;
+          return {
+            now: () => S.mediaH.get(path) ?? height(el),
+            set: (v) => S.mediaH.set(path, v),
+            bounds: MEDIA_H,
+          };
+        }
+        return null;
+      }
+      // Drags what a grip sizes taller or shorter as the grip moves up and down.
+      function dragSize(e, size) {
+        const y0 = e.clientY;
+        const h0 = size.now();
+        const move = (ev) => {
+          const dy = (ev.clientY - y0) * (size.up ? -1 : 1);
+          size.set(within(size.bounds, h0 + dy));
+          applyVars();
+        };
+        const up = () => {
+          document.removeEventListener("pointermove", move);
+          document.removeEventListener("pointerup", up);
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+          if (size.save) saveLayout();
+        };
+        document.addEventListener("pointermove", move);
+        document.addEventListener("pointerup", up);
+        document.body.style.cursor = "ns-resize";
+        document.body.style.userSelect = "none";
+      }
       // Drags a diff file's lines taller or shorter, from 60px to their whole height.
       function dragDiff(e, grip) {
         const box = grip.previousElementSibling;
@@ -7075,6 +7370,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         e.preventDefault();
         const kind = d.dataset.drag;
         if (kind === "diff") return dragDiff(e, d);
+        const size = sizeOf(d);
+        if (size) return dragSize(e, size);
         const x0 = e.clientX;
         const w0 = S.listW;
         const body = d.closest(".cbody");
