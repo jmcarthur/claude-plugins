@@ -30,12 +30,16 @@ DECISION = "Could this decision be the mistake? If it may be, say so. If it is t
 ID = re.compile(r'^Started (rc-\d{8}-[0-9a-f]{6})\. ')
 
 
+# What the behaviour that broke is for, which every analysis starts with.
+AIM = {'purpose': 'The export writes every row of the table, so that the import restores it whole', 'gap': 'The last row is lost on the way back'}
+
+
 def entry(cause, reach='changeable', status='checked', **more):
     return {'cause': cause, 'evidence': f'Seen: {cause.lower()}', 'status': status, 'effects': [], 'reach': reach, **more}
 
 
 def fix(cause, **more):
-    return entry(cause, 'fix', fix='removes', change='Change one line', proportion='One line', **more)
+    return entry(cause, 'fix', fix='removes', change='Change one line', proportion='One line', serves='Every row reaches the file', **more)
 
 
 LOOP = entry('The loop stops one short')
@@ -76,7 +80,7 @@ def reply_of(step, a, input):
 
 
 def walk(*inputs):
-    a, _ = rc.new_analysis('rc1', {'symptom': 'The export drops the last row'})
+    a, _ = rc.new_analysis('rc1', {**AIM, 'symptom': 'The export drops the last row'})
     for input in inputs:
         a, _ = rc.answer(a, input)
     return a
@@ -91,7 +95,7 @@ def concluded(a, left_alone):
 
 class Walk(unittest.TestCase):
     def test_start_asks_why_and_needs_a_symptom(self):
-        self.assertEqual(rc.new_analysis('rc1', {'symptom': 'a'})[1], f'Started rc1. {rc.ASK} {WHY}')
+        self.assertEqual(rc.new_analysis('rc1', {**AIM, 'symptom': 'a'})[1], f'Started rc1. {rc.ASK} {WHY}')
         self.assertEqual(rc.ASK, 'Why does this happen, or, for a fact about the project or its history, why is it like this?')
         self.assertIn('what else it affects (look at callers and other uses)', WHY)
         with self.assertRaisesRegex(rc.Refusal, r'^Give symptom: what behaves wrongly, as it was observed\.$'):
@@ -125,7 +129,7 @@ class Walk(unittest.TestCase):
         self.assertRegex(reply_of(rc.answer, a, {'causes': [{**LOOP, 'status': 'sure'}]}), r'^refused: Step 1: give status: checked, supported, hypothesis or refuted\.')
         no_effects = {k: v for k, v in LOOP.items() if k != 'effects'}
         self.assertRegex(reply_of(rc.answer, a, {'causes': [no_effects]}), r'^refused: Step 1: give effects: what else this cause affects, one effects line each, or effects: none\.')
-        self.assertRegex(reply_of(rc.answer, a, {'causes': [{**LOOP, 'reach': 'maybe'}]}), r'^refused: Step 1: give reach\. Reach: changeable .* decision \(a choice the user made or asked for; a design they did not ask for is design\), needed \(in combine: parts only, a part that is what its purpose needs\), or stop \(.*\)\. A branch ends only at outside, decision, needed, stop or a kept design, never at a fix; .* For design, ask why it works this way')
+        self.assertRegex(reply_of(rc.answer, a, {'causes': [{**LOOP, 'reach': 'maybe'}]}), r'^refused: Step 1: give reach\. Reach: changeable .* decision \(a choice the user made or asked for; a design they did not ask for is design\), needed \(in combine: parts only, a part that is what its purpose needs\), stop \(.*\), or ask \(.*\)\. A branch ends only at outside, decision, needed, stop, ask or a kept design, never at a fix; .* For design, ask why it works this way')
         self.assertRegex(reply_of(rc.answer, a, {'causes': [{**LOOP, 'weight': 3}]}), r'^refused: Step 1: give weight as text')
 
     def test_a_fix_entry_carries_its_fix_and_a_hiding_fix_needs_a_reason(self):
@@ -133,8 +137,9 @@ class Walk(unittest.TestCase):
         self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('A', 'fix', proportion='x')]}), r'^refused: Step 1: with reach fix or verdict change, give fix: removes, removes-and-guards, or hides\.')
         self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('A', 'fix', fix='removes')]}), r'^refused: Step 1: with reach fix or verdict change, give change')
         self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('A', 'fix', fix='removes', change='x')]}), r'^refused: Step 1: with reach fix or verdict change, give proportion')
+        self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('A', 'fix', fix='removes', change='x', proportion='x')]}), r'^refused: Step 1: with reach fix or verdict change, give serves: how the change serves the purpose, not only how it removes the symptom\. A change that removes the symptom but works against the purpose is no fix')
         self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('A', 'fix', fix='hides', change='x', proportion='x')]}), r'^refused: Step 1: A guard, retry, special case or longer timeout that hides a cause you could fix is not a fix\.')
-        hidden = settle(walk({'causes': [entry('A', 'fix', fix='hides', hideReason='the user agreed', change='Retry the call', proportion='x')]}), '1')
+        hidden = settle(walk({'causes': [entry('A', 'fix', fix='hides', hideReason='the user agreed', change='Retry the call', proportion='x', serves='x')]}), '1')
         self.assertIn('Fixed here: Retry the call. The change only hides the cause. Why: the user agreed.', concluded(hidden, left('1.1')))
 
     def test_a_hypothesis_is_checked_before_the_walk_goes_below_it_and_what_was_walked_is_kept(self):
@@ -170,7 +175,7 @@ class Walk(unittest.TestCase):
         self.assertRegex(reply_of(rc.answer, a, {'causes': [entry('Rows are written in pages by design', 'design', purpose='Bounded memory', verdict='change')]}), r'^refused: Step 1\.1: with reach fix or verdict change, give fix')
 
     def test_a_design_to_change_is_a_fix_whose_decision_is_asked_about_and_a_kept_one_ends_its_branch(self):
-        change = entry('Rows are written in pages by design', 'design', purpose='Bounded memory; a stream also bounds it', verdict='change', fix='removes', change='Stream the rows', proportion='Removes the whole class of page-edge drops')
+        change = entry('Rows are written in pages by design', 'design', purpose='Bounded memory; a stream also bounds it', verdict='change', fix='removes', change='Stream the rows', proportion='Removes the whole class of page-edge drops', serves='Every row reaches the file, in bounded memory')
         keep = entry('Rows are written in pages by design', 'design', purpose='Bounded memory, still needed', verdict='keep', keepReason='Memory matters more than this edge')
         changed = walk({'causes': [LOOP]}, {'causes': [change]})
         reply = reply_of(rc.answer, walk({'causes': [LOOP]}), {'causes': [change]})
@@ -180,7 +185,7 @@ class Walk(unittest.TestCase):
         self.assertFalse(rc.check(changed)[0])
         changed = settle(changed, '1.1')
         self.assertEqual(rc.check(changed), (True, 'rc1 is ready to conclude with leftAlone for 1.1.1, and avoidable.'))
-        self.assertIn('  1.1 Rows are written in pages by design. Designed so. Purpose: Bounded memory; a stream also bounds it. Fixed here: Stream the rows. The change removes the cause.', concluded(changed, left('1.1.1')))
+        self.assertIn('  1.1 Rows are written in pages by design. Designed so. Purpose: Bounded memory; a stream also bounds it. Fixed here: Stream the rows. The change removes the cause. Serves the purpose: Every row reaches the file, in bounded memory.', concluded(changed, left('1.1.1')))
         kept = settle(walk({'causes': [LOOP]}, {'causes': [keep, RANGE], 'combine': 'all'}), '1.2')
         self.assertEqual(rc.check(kept), (True, 'rc1 is ready to conclude with leftAlone for 1.1, 1.2.1, and avoidable.'))
         self.assertIn('  1.1 Rows are written in pages by design. Designed so. Purpose: Bounded memory, still needed. Kept: Memory matters more than this edge. Left alone: Left 1.1 alone.', concluded(kept, left('1.1', '1.2.1')))
@@ -201,6 +206,47 @@ class Walk(unittest.TestCase):
         reply_of(rc.answer, a, {'causes': [{**RANGE, 'fix': 'none'}]})
         reply_of(rc.answer, a, {'step': '0', 'causes': [LOOP, RANGE]})
         self.assertEqual(json.dumps(a), before)
+
+
+class Purpose(unittest.TestCase):
+    def test_start_needs_the_purpose_and_the_gap(self):
+        for given in ({'symptom': 'a'}, {'symptom': 'a', 'purpose': 'p'}, {'symptom': 'a', 'gap': 'g'}):
+            with self.assertRaisesRegex(rc.Refusal, r"^Give symptom, and the purpose of what broke\. Give purpose: what the behaviour that broke is for, from the user's own words"):
+                rc.new_analysis('rc1', given)
+        a, _ = rc.new_analysis('rc1', rc.input_of('symptom: a\npurpose: Talk reads like real people\npurpose: Models play as a human would\ngap: Speeches pile up\n'))
+        self.assertEqual((a['purposes'], a['gap']), (['Talk reads like real people', 'Models play as a human would'], 'Speeches pile up'))
+
+    def test_add_symptom_may_add_a_purpose_and_an_answer_may_not(self):
+        a, _ = rc.add_symptom(walk(), {'symptom': 'The import skips a row', 'purpose': 'The import restores what the export wrote'}, at='T1')
+        self.assertEqual(a['purposes'], [AIM['purpose'], 'The import restores what the export wrote'])
+        self.assertRegex(reply_of(rc.answer, walk(), rc.input_of('purpose: Something else\ncause: x\nevidence: y\nstatus: checked\neffects: none\nreach: stop\n')), r'^refused: Purpose and gap belong to the analysis')
+
+    def test_a_rejected_change_is_kept_on_its_cause_and_reported(self):
+        cap = 'Let people speak at once only in brief replies: it turns a description into a size cap, against talk that reads like real people'
+        a = walk(rc.input_of(f'cause: Each speaker is told to answer at once\nevidence: Read the prompt\nstatus: checked\neffects: none\nreach: fix\nfix: removes\nchange: Tell speakers to take turns as a group would\nproportion: One paragraph\nserves: Talk keeps its natural size and only the order changes\nrejected: {cap}\nrejected: Drop all but one speech\n  per turn: it hides the others\n'))
+        self.assertEqual(a['why']['causes'][0]['rejected'], [cap, 'Drop all but one speech\nper turn: it hides the others'])
+        report = concluded(settle(a, '1'), left('1.1'))
+        self.assertIn(f'Serves the purpose: Talk keeps its natural size and only the order changes. Rejected: {cap}. Rejected: Drop all but one speech\nper turn: it hides the others.', report)
+        self.assertRegex(reply_of(rc.answer, walk(), {'causes': [{**LOOP, 'rejected': []}]}), r'^refused: Step 1: give each rejected change as text\.')
+        refuted = {'cause': 'x', 'evidence': 'y', 'status': 'refuted', 'rejected': ['z']}
+        self.assertRegex(reply_of(rc.answer, walk(), {'causes': [refuted, LOOP]}), r'^refused: Step 1: rejected and ask belong to a cause that stands\.')
+
+    def test_a_question_for_the_user_ends_its_branch_and_settles_it_until_they_answer(self):
+        question = 'Should the human get the size rule, or the models lose it? The first keeps the rule; the second keeps play symmetric'
+        a = walk({'causes': [LOOP]}, {'causes': [entry('The two prompts give different size rules', 'ask', ask=question)]})
+        self.assertEqual(rc.check(a), (True, 'rc1 is ready to conclude with leftAlone: none, and avoidable.'))
+        report = concluded(a, [])
+        self.assertIn(f'  1.1 The two prompts give different size rules. Waits on the user. Asks the user: {question}.', report)
+        self.assertIn(f'\nQuestions for the user:\n- 1.1: {question}.\nHow it could have been avoided', report)
+        self.assertRegex(reply_of(rc.answer, walk({'causes': [LOOP]}), {'causes': [entry('x', 'ask')]}), r'^refused: Step 1\.1: with reach ask, give ask: the question for the user\.')
+        self.assertRegex(reply_of(rc.answer, walk({'causes': [LOOP]}), {'causes': [entry('x', 'stop', ask='q')]}), r'^refused: Step 1\.1: ask belongs to reach ask, or to a fix that depends on the question\.')
+        hinged = settle(walk({'causes': [fix('The prompt states the pipeline', ask='Is the prompt for the model or for the reader?')]}), '1')
+        self.assertIn('Asks the user: Is the prompt for the model or for the reader?', concluded(hinged, left('1.1')))
+
+    def test_a_record_without_a_purpose_reports_without_one(self):
+        a = settle(walk({'causes': [RANGE]}), '1')
+        del a['purposes'], a['gap']
+        self.assertTrue(concluded(a, left('1.1')).startswith('Put this report in your reply:\n\nSymptom: The export drops the last row.\nWhy:\n'))
 
 
 def supported(cause, reach='changeable', cites=('E1',), **more):
@@ -288,8 +334,8 @@ class Supported(unittest.TestCase):
         self.assertIn('The fix at 1.1.1 rests on 2 unproven links: 1, 1.1. Say so in your report. Run rootcause conclude', rc.prompt(a))
         report = concluded(a, left('1.1.1.1', '2.1'))
         self.assertIn('\n1 The cache served a stale row. Supported, not proven by E1. Proof: Replay the request from the night of the outage. Cannot be run: The request logs of that night were rotated away.\n', report)
-        self.assertIn('    1.1.1 Nothing waits for the replica. Fixed here: Change one line. The change removes the cause. Rests on 2 unproven links: 1, 1.1.\n', report)
-        self.assertIn('\n2 The page renders twice. Fixed here: Change one line. The change removes the cause.\n', report)
+        self.assertIn('    1.1.1 Nothing waits for the replica. Fixed here: Change one line. The change removes the cause. Serves the purpose: Every row reaches the file. Rests on 2 unproven links: 1, 1.1.\n', report)
+        self.assertIn('\n2 The page renders twice. Fixed here: Change one line. The change removes the cause. Serves the purpose: Every row reaches the file.\n', report)
         self.assertIn('\nEvidence:\n- E1: Lag peaks at 02:10. Cited by 1, 1.1.\n', report)
 
     def test_a_record_without_cites_or_evidence_items_loads_and_reports(self):
@@ -341,7 +387,7 @@ IMPORT = 'The import skips the last row'
 
 
 def multi(*inputs):
-    a, _ = rc.new_analysis('rc1', {'symptom': ['The export drops the last row', IMPORT]}, at='T0')
+    a, _ = rc.new_analysis('rc1', {**AIM, 'symptom': ['The export drops the last row', IMPORT]}, at='T0')
     for input in inputs:
         a, _ = rc.answer(a, input)
     return a
@@ -350,13 +396,13 @@ def multi(*inputs):
 class Symptoms(unittest.TestCase):
     def test_start_takes_several_symptoms_and_walks_each_in_turn(self):
         self.assertEqual(rc.input_of('symptom: A\nsymptom: B\n  and C\n'), {'symptom': ['A', 'B\nand C']})
-        a, reply = rc.new_analysis('rc1', rc.input_of(f'symptom: The export drops the last row\nsymptom: {IMPORT}\n'), at='T0')
+        a, reply = rc.new_analysis('rc1', rc.input_of(f'symptom: The export drops the last row\nsymptom: {IMPORT}\npurpose: The export writes every row\ngap: The last row is lost\n'), at='T0')
         self.assertEqual(a['moreSymptoms'], [{'symptom': IMPORT, 'added': 'T0'}])
         self.assertTrue(reply.startswith('Started rc1. Symptoms S1, S2: the steps of S1 are numbered 1, 1.2, and those of S2 S2.1, S2.1.2.'), reply)
         self.assertTrue(reply.endswith(f'rc1 symptom S1: The export drops the last row. {rc.ASK} {WHY}'))
-        self.assertEqual(rc.new_analysis('rc1', {'symptoms': ['A', 'B']})[0]['moreSymptoms'][0]['symptom'], 'B')
+        self.assertEqual(rc.new_analysis('rc1', {**AIM, 'symptoms': ['A', 'B']})[0]['moreSymptoms'][0]['symptom'], 'B')
         with self.assertRaisesRegex(rc.Refusal, r'^Give each symptom once\.$'):
-            rc.new_analysis('rc1', {'symptom': ['A', 'A']})
+            rc.new_analysis('rc1', {**AIM, 'symptom': ['A', 'A']})
         a, reply = rc.answer(a, {'causes': [RANGE]})
         self.assertTrue(reply.startswith('Recorded for symptom S1: one cause; 1 fix (removes). rc1 step 1:'), reply)
         a, reply = rc.answer(a, {'causes': [STOP]})
@@ -405,8 +451,10 @@ class Symptoms(unittest.TestCase):
             'Put this report in your reply:',
             '',
             'Symptom S1: The export drops the last row.',
+            'Purpose: The export writes every row of the table, so that the import restores it whole.',
+            'Gap: The last row is lost on the way back.',
             'Why:',
-            '1 The range end is exclusive. Fixed here: Change one line. The change removes the cause.',
+            '1 The range end is exclusive. Fixed here: Change one line. The change removes the cause. Serves the purpose: Every row reaches the file.',
             '  1.1 Nothing deeper is worth naming. Left alone: Left 1.1 alone.',
             f'Symptom S2: {IMPORT}.',
             'Why (all needed together):',
@@ -424,7 +472,7 @@ class Symptoms(unittest.TestCase):
         a = multi({'causes': [RANGE]}, {'causes': [STOP]}, {'causes': [fix('The importer skips a trailer')]}, {'causes': [STOP]})
         report = concluded(a, left('1.1', 'S2.1.1'))
         self.assertIn('- S2: fixed at S2.1. Shares no cause with the other symptoms.\nShared causes: none.', report)
-        self.assertIn('S2.1 The importer skips a trailer. Fixed here: Change one line. The change removes the cause.\n  S2.1.1 Nothing deeper', report)
+        self.assertIn('S2.1 The importer skips a trailer. Fixed here: Change one line. The change removes the cause. Serves the purpose: Every row reaches the file.\n  S2.1.1 Nothing deeper', report)
         self.assertEqual(rc.abandon(a, {'reason': 'Misread'})[1], f'Closed rc1 without a conclusion. Symptoms: S1 The export drops the last row. S2 {IMPORT}. Reason: Misread. Say in your reply that you dropped the analysis and why.')
 
 
@@ -435,7 +483,7 @@ class Conclusion(unittest.TestCase):
     def test_under_any_each_cause_needs_a_fix_of_its_own_or_one_above_it_under_all_one_fix_is_enough(self):
         decided = entry('The range is set by the caller', 'decision')
         any_ = walk({'causes': [LOOP]}, {'causes': [decided, entry('The writer drops it', 'decision')], 'combine': 'any'})
-        self.assertEqual(concluded(any_, []), 'refused: rc1: every branch has ended, but the fixes do not settle the symptom. No fix covers the symptom: fix step 1, or a step below. To add a fix, give the causes of a step again with step, and reach fix on the cause to fix.')
+        self.assertEqual(concluded(any_, []), 'refused: rc1: every branch has ended, but the fixes do not settle the symptom. No fix covers the symptom: fix step 1, or a step below. To add a fix, give the causes of a step again with step, and reach fix on the cause to fix, or reach ask where it depends on what the user intends.')
         one = settle(walk({'causes': [LOOP]}, {'causes': [RANGE, entry('The writer drops it', 'decision')], 'combine': 'any'}), '1.1')
         self.assertRegex(concluded(one, left('1.1.1', '1.2')), r'^refused: rc1: every branch has ended, but the fixes do not settle the symptom\. Step 1\.2 is enough alone to cause step 1, and no fix covers it: fix it, or a step below it, or step 1 itself\.')
         both = settle(walk({'causes': [LOOP]}, {'causes': [RANGE, fix('The writer drops it')], 'combine': 'any'}), '1.1', '1.2')
@@ -461,11 +509,11 @@ class Conclusion(unittest.TestCase):
     def test_every_part_must_be_settled_on_its_own(self):
         cold = fix('Each chart is drawn from the raw rows', share='70 of 120 s', need='About 3 s')
         slow = entry('The totals query scans the whole table', 'decision', share='30 of 120 s', need='About 1 s')
-        parts = settle(rc.answer(rc.new_analysis('rc1', {'symptom': 'The nightly report takes 120 s'})[0], {'causes': [cold, slow], 'combine': 'parts', 'coverage': '100 of 120 s'})[0], '1')
-        self.assertRegex(concluded(parts, left('1.1', '2')), r'^refused: .*Step 2 makes part of the symptom, and nothing settles it: fix it or a step below it, show its purpose needs it \(reach needed\), or keep it as a design\.')
+        parts = settle(rc.answer(rc.new_analysis('rc1', {**AIM, 'symptom': 'The nightly report takes 120 s'})[0], {'causes': [cold, slow], 'combine': 'parts', 'coverage': '100 of 120 s'})[0], '1')
+        self.assertRegex(concluded(parts, left('1.1', '2')), r'^refused: .*Step 2 makes part of the symptom, and nothing settles it: fix it or a step below it, show its purpose needs it \(reach needed\), keep it as a design, or ask the user \(reach ask\)\.')
         kept = dict(slow, reach='design', purpose='No index to maintain on a table that takes many writes', verdict='keep', keepReason='30 s once a night is worth no index')
-        done = settle(rc.answer(rc.new_analysis('rc1', {'symptom': 'The nightly report takes 120 s'})[0], {'causes': [cold, kept], 'combine': 'parts', 'coverage': '100 of 120 s'})[0], '1')
-        self.assertTrue(concluded(done, left('1.1', '2')).startswith('Put this report in your reply:\n\nSymptom: The nightly report takes 120 s.\nWhy (each makes part of it; 100 of 120 s):'), concluded(done, left('1.1', '2')))
+        done = settle(rc.answer(rc.new_analysis('rc1', {**AIM, 'symptom': 'The nightly report takes 120 s'})[0], {'causes': [cold, kept], 'combine': 'parts', 'coverage': '100 of 120 s'})[0], '1')
+        self.assertTrue(concluded(done, left('1.1', '2')).startswith('Put this report in your reply:\n\nSymptom: The nightly report takes 120 s.\nPurpose: The export writes every row of the table, so that the import restores it whole.\nGap: The last row is lost on the way back.\nWhy (each makes part of it; 100 of 120 s):'), concluded(done, left('1.1', '2')))
 
     def test_conclude_refuses_until_every_branch_end_has_a_left_alone_reason(self):
         ended = settle(walk({'causes': [LOOP]}, {'causes': [RANGE, TRUNCATE], 'combine': 'all'}), '1.1')
@@ -500,12 +548,14 @@ class Conclusion(unittest.TestCase):
                 'Put this report in your reply:',
                 '',
                 'Symptom: The export drops the last row.',
+                'Purpose: The export writes every row of the table, so that the import restores it whole.',
+                'Gap: The last row is lost on the way back.',
                 'Why (all needed together):',
                 '1 The test reads the cache before the writer flushes. Its causes: any one is enough.',
                 '  1.1 The writer flushes asynchronously by design. Ends at a deliberate decision. Left alone: The user chose fast writes.',
                 '  1.2 The CI machines have slow disks. Weight: 4 of 5 runners. Ends outside reach. Left alone: The CI hardware is not ours.',
                 '2 The test asserts on its first read with no wait.',
-                '  2.1 The test does not wait for the flush. Fixed here: Change one line. The change removes the cause.',
+                '  2.1 The test does not wait for the flush. Fixed here: Change one line. The change removes the cause. Serves the purpose: Every row reaches the file.',
                 '    2.1.1 The test was written before the writer went asynchronous. Left alone: A wait in the test removes it; no other test reads before the flush.',
                 'How it could have been avoided: nothing found.',
                 'Evidence and reasons: /state/rc1.json',
@@ -533,7 +583,7 @@ class Command(unittest.TestCase):
         return stdout.getvalue().rstrip('\n') if code == 0 else f'refused: {stderr.getvalue().rstrip(chr(10))}'
 
     def start(self, symptom):
-        return ID.match(self.run_command('start', input={'symptom': symptom})).group(1)
+        return ID.match(self.run_command('start', input={**AIM, 'symptom': symptom})).group(1)
 
     def saved(self, id):
         return json.loads(self.store.path_of(id).read_text())
@@ -544,7 +594,7 @@ class Command(unittest.TestCase):
         self.run_command('answer', id, body='cause: half\n')
         log = self.store.log_of(id).read_text()
         self.assertEqual(log.count('=== '), 3)
-        self.assertIn('start\n{"symptom": "The export drops the last row"}\n--- reply\nStarted ' + id, log)
+        self.assertIn('start\n{"purpose": "The export writes every row of the table, so that the import restores it whole", "gap": "The last row is lost on the way back", "symptom": "The export drops the last row"}\n--- reply\nStarted ' + id, log)
         self.assertIn('cause: The loop stops one short\nevidence: Read export.py\nstatus: hypothesis\n--- reply\nRecorded', log)
         self.assertIn('--- reply\nRefused: ', log)
 
@@ -569,7 +619,7 @@ class Command(unittest.TestCase):
     def test_start_does_not_name_the_other_open_analyses_and_list_does(self):
         self.assertEqual(self.run_command('list'), 'None is open.')
         first = self.start('a')
-        self.assertEqual(self.run_command('start', input={'symptom': 'b'}).split('. ', 1)[1], f'{rc.ASK} {WHY}')
+        self.assertEqual(self.run_command('start', input={**AIM, 'symptom': 'b'}).split('. ', 1)[1], f'{rc.ASK} {WHY}')
         second = self.store.open()[1]['id']
         self.assertEqual(self.run_command('list'), f'{first} (a)\n{second} (b)')
         self.assertEqual(self.run_command('start', input={}), 'refused: Give symptom: what behaves wrongly, as it was observed.')
@@ -712,9 +762,9 @@ class TextForm(unittest.TestCase):
             code = rc.main(list(argv), io.StringIO(body), stdout, stderr, store)
             return code, stdout.getvalue() + stderr.getvalue()
 
-        code, out = run('start', body='symptom: The export drops the last row\n')
+        code, out = run('start', body='symptom: The export drops the last row\npurpose: The export writes every row\ngap: The last row is lost\n')
         id = ID.match(out).group(1)
-        code, out = run('answer', id, body='cause: The range end is exclusive\nevidence: Read export.py\nstatus: checked\neffects: none\nreach: fix\nfix: removes\nchange: Make the range inclusive\nproportion: One line\n')
+        code, out = run('answer', id, body='cause: The range end is exclusive\nevidence: Read export.py\nstatus: checked\neffects: none\nreach: fix\nfix: removes\nchange: Make the range inclusive\nproportion: One line\nserves: Every row reaches the file\n')
         self.assertEqual(code, 0)
         code, out = run('answer', id, body='cause: The range was copied from the import loop\nevidence: Read the commit log\nstatus: checked\neffects: none\nreach: stop\n')
         self.assertTrue(out.endswith(f'Run rootcause conclude with leftAlone: the reason you leave each branch end alone: 1.1. {LEFT_ALONE} {AVOIDABLE}\n'), out)
@@ -933,7 +983,7 @@ class Program(unittest.TestCase):
             def run(*argv, input=''):
                 return subprocess.run([sys.executable, '-I', str(SCRIPT), *argv], input=input, capture_output=True, text=True, env=env, cwd=root)
 
-            started = run('start', input="symptom: The user's total is wrong\n")
+            started = run('start', input="symptom: The user's total is wrong\npurpose: The export writes every row\ngap: The last row is lost\n")
             self.assertEqual((started.returncode, started.stderr), (0, ''))
             id = ID.match(started.stdout).group(1)
             self.assertTrue((pathlib.Path(root) / 'analyses' / f'{id}.json').is_file())

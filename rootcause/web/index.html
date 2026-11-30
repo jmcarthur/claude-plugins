@@ -1086,6 +1086,12 @@
                 ),
           )
           .join("");
+      // The purposes of what broke, as the analysis started with them; a record
+      // without them gives nothing.
+      const purposeOf = (a) =>
+        (a.purposes ?? []).length
+          ? `<ul>${a.purposes.map((p) => `<li>${inline(p)}</li>`).join("")}</ul>`
+          : "";
       const prose = (s) =>
         String(s ?? "")
           .split(/\n+/)
@@ -1109,6 +1115,7 @@
         decision: "A decision the user made or asked for",
         needed: "Needed: what its purpose needs",
         stop: "Stop: left alone, with a reason",
+        ask: "Ask: what to change depends on what the user intends, so it is put to them",
       };
       const FIX = {
         removes: "The change removes the cause.",
@@ -1814,7 +1821,9 @@
               ? `fix · ${c.fix}`
               : c.reach === "design"
                 ? `design · ${c.verdict}`
-                : c.reach;
+                : c.reach === "ask"
+                  ? "ask the user"
+                  : c.reach;
           out.push(
             `<span class="chip ${fixLike ? "fix" : ""}">${esc(text)}</span>`,
           );
@@ -2506,9 +2515,18 @@
             ? `<h3>Fixes</h3><ul>${fixes
                 .map((n) => {
                   const links = unproven(n);
-                  return `<li>${step(n.label)} ${inline(n.c.cause)}${links.length ? `<br><span class="chip unproven">rests on ${esc(linksText(links))}</span>` : ""}</li>`;
+                  return `<li>${step(n.label)} ${inline(n.c.cause)}${n.c.serves ? `<br><span class="note">Serves the purpose: ${inline(n.c.serves)}</span>` : ""}${links.length ? `<br><span class="chip unproven">rests on ${esc(linksText(links))}</span>` : ""}</li>`;
                 })
                 .join("")}</ul>`
+            : "";
+        }
+
+        function questionsPanel(step) {
+          const asked = [...tree.byLabel.values()].filter(
+            (n) => n.c && n.c.ask && n.c.reach && n.c.status !== "refuted",
+          );
+          return asked.length
+            ? `<h3>Questions for the user</h3><ul>${asked.map((n) => `<li>${step(n.label)} ${inline(n.c.ask)}</li>`).join("")}</ul>`
             : "";
         }
 
@@ -2520,11 +2538,16 @@
             box.hidden = false;
             box.innerHTML =
               `<h2>Conclusion <span>▾</span></h2>` +
+              (purposeOf(a) ? `<h3>What it is for</h3>${purposeOf(a)}` : "") +
+              (a.gap
+                ? `<h3>The gap from that purpose</h3>${prose(a.gap)}`
+                : "") +
               fixesPanel(step) +
+              questionsPanel(step) +
               (tree.roots.length > 1
                 ? `<h3>Symptoms</h3><ul>${tree.roots.map((r) => `<li>${step(r.label)} ${inline(r.text)}</li>`).join("")}</ul>`
                 : "") +
-              `<h3>Left alone</h3>${(a.leftAlone ?? []).length ? `<ul>${a.leftAlone.map((u) => `<li>${step(u.step)} ${inline(u.reason)}</li>`).join("")}</ul>` : '<p class="note">Nothing: every branch end was fixed.</p>'}` +
+              `<h3>Left alone</h3>${(a.leftAlone ?? []).length ? `<ul>${a.leftAlone.map((u) => `<li>${step(u.step)} ${inline(u.reason)}</li>`).join("")}</ul>` : `<p class="note">Nothing: every branch end was fixed${questionsPanel(step) ? " or put to the user" : ""}.</p>`}` +
               `<h3>How it could have been avoided</h3>${(a.avoidable ?? []).length ? `<ul>${a.avoidable.map((v) => `<li>${inline(v.avoidable)}<br><b>Change:</b> ${inline(v.avoid)}<br><span class="chip ${v.worth === "yes" ? "checked" : ""}">worth it: ${esc(v.worth)}</span> ${inline(v.why)}</li>`).join("")}</ul>` : '<p class="note">Nothing found.</p>'}`;
           } else if (a.status === "abandoned") {
             box.hidden = false;
@@ -2674,6 +2697,14 @@
               c.fix ? `<p>${esc(FIX[c.fix] ?? c.fix)}</p>` : "",
             ) +
             section("Why the fix is in proportion", prose(c.proportion)) +
+            section("How it serves the purpose", prose(c.serves)) +
+            section("Question for the user", prose(c.ask)) +
+            section(
+              "Changes rejected, as working against the purpose",
+              (c.rejected ?? []).length
+                ? `<ul>${c.rejected.map((r) => `<li>${inline(r)}</li>`).join("")}</ul>`
+                : "",
+            ) +
             section("Why it only hides the cause", prose(c.hideReason)) +
             (c.weight || c.share || c.need
               ? `<div class="two">${section("Weight", prose(c.weight))}${section("Share of the whole", prose(c.share))}${section("What it would be if right", prose(c.need))}</div>`
@@ -2739,6 +2770,8 @@
           return (
             closeBtn +
             `<div class="kick"><span class="step">Symptom${n.name ? ` ${esc(n.name)}` : ""}</span>${statusChip(a.status)}</div><h2>${inline(n.text)}</h2>` +
+            section("What it is for", purposeOf(a)) +
+            section("The gap from that purpose", prose(a.gap)) +
             section(
               "Why",
               n.group

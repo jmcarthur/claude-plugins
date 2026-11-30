@@ -22,8 +22,9 @@ And nothing records the causes, so the user cannot see them.
 ## How it works
 
 A short section of the system prompt tells the main session when to start the
-`rootcause:rootcause` agent, what to put in its brief, and the rules for the fix
-that the session then makes.
+`rootcause:rootcause` agent, what to put in its brief (among it, what the
+behaviour is for, in the user's words), and the rules for the fix that the
+session then makes.
 
 - The section asks for the agent also when the user corrects the session's work
   (a document, plan, brief or scope), and when a cause the session already
@@ -81,11 +82,19 @@ the open question again, and exits 1. `rootcause --help` lists the input shapes.
 
 ## The flow
 
-1. `start` takes the symptom and asks "Why does this happen, or, for a fact
-   about the project or its history, why is it like this? Give every cause you
-   find, each with its evidence, whether you checked it, what else it affects
-   (look at callers and other uses), and whether you can change it; say whether
-   all are needed together, any one is enough, or each makes part of it."
+1. `start` takes the symptom, the purpose of what broke and the gap, and asks
+   "Why does this happen, or, for a fact about the project or its history, why
+   is it like this? Give every cause you find, each with its evidence, whether
+   you checked it, what else it affects (look at callers and other uses), and
+   whether you can change it; say whether all are needed together, any one is
+   enough, or each makes part of it."
+   - `purpose:`, one line or more, says what the behaviour that broke is for, in
+     the user's own words and the reasons they gave for their rules. `gap:` says
+     how the symptom falls short of that purpose, which is the defect the
+     analysis explains. `start` refuses without both. `add-symptom` may add a
+     purpose for the symptom it adds; `answer` refuses one outside a cause.
+   - The agent reads a rule for what it is for, and treats a description of how
+     something often goes as a description, not a limit.
 2. `answer` takes all the causes of one step in one call, and the analysis grows
    into a tree of causes. Each entry gives its cause, evidence, status, effects
    and reach, with an optional weight. The reply first echoes what it recorded
@@ -122,10 +131,21 @@ the open question again, and exits 1. `rootcause --help` lists the input shapes.
      cannot tell as `stop`.
    - `fix` marks where to change. It carries the fix: the change, which the
      report prints; whether it removes the cause or only hides it (a guard,
-     retry, special case or longer timeout); and why it is in proportion. A fix
-     that only hides the cause needs a reason: the cause cannot be removed, or
-     the user agreed. A fix does not end its branch: the walk asks for its
-     causes too.
+     retry, special case or longer timeout); why it is in proportion; and how it
+     serves the purpose (`serves`). A fix that only hides the cause needs a
+     reason: the cause cannot be removed, or the user agreed. A fix does not end
+     its branch: the walk asks for its causes too.
+   - When the change is to text the project tunes, such as a prompt, the fix
+     says what must change and why, and leaves the wording to the project's own
+     process.
+   - `rejected:`, one line each, on any cause with a reach, records a change
+     that would remove the symptom but works against the purpose, and how. The
+     report prints each under its cause.
+   - `ask`, with `ask:` the question, is a cause where what to change depends on
+     what the user intends, and their words do not settle it, or two of their
+     purposes pull apart. It ends the branch without a `leftAlone` reason and
+     counts as settling it until the user answers. A fix may also carry `ask:`,
+     a question it depends on.
    - `design` is code that works as an earlier session or author designed it. It
      asks "Why does it work this way?": the entry gives the design's purpose and
      a verdict. `change` carries a fix like `fix`, counts as one, and asks why
@@ -133,9 +153,10 @@ the open question again, and exits 1. `rootcause --help` lists the input shapes.
      purpose outweighs this symptom and the other defects of its kind, and ends
      the branch.
    - A branch ends only at a cause left alone: `outside`, `decision`, `needed`,
-     a kept design, or `stop`. A `stop` is a cause the session could change but
-     leaves alone because the change is out of proportion, no deeper cause is
-     worth naming, or it cannot tell the deeper cause.
+     a kept design, or `stop`; or at a question for the user, `ask`. A `stop` is
+     a cause the session could change but leaves alone because the change is out
+     of proportion, no deeper cause is worth naming, or it cannot tell the
+     deeper cause.
    - `decision`, a choice the user made or asked for, asks "Could this decision
      be the mistake? If it may be, say so. If it is the user's, including
      something they asked for, ask them before you build around it."
@@ -168,12 +189,14 @@ the open question again, and exits 1. `rootcause --help` lists the input shapes.
    - It also takes `avoidable`: what made the defect easy to make or slow to
      find, each with the change that would prevent defects of its kind, whether
      it is worth it, and why, or none.
-   - The reply is the report: the symptom, and one line per step, numbered 1,
-     1.1, 1.2.1, with its weight, how its causes combine, and where it was
-     fixed, left alone or ruled out. It gives each supported cause's proof and
-     why it cannot be run, the unproven links each fix rests on, and the
-     evidence items with the steps that cite them, then how it could have been
-     avoided. Its last line names the analysis file, which holds the evidence.
+   - The reply is the report: the symptom, its purpose and gap, and one line per
+     step, numbered 1, 1.1, 1.2.1, with its weight, how its causes combine, and
+     where it was fixed, left alone, asked about or ruled out. A fix gives how
+     it serves the purpose, and a cause the changes rejected at it. The report
+     gives each supported cause's proof and why it cannot be run, the unproven
+     links each fix rests on, and the evidence items with the steps that cite
+     them, then the questions for the user, then how it could have been avoided.
+     Its last line names the analysis file, which holds the evidence.
 5. `abandon` closes an open analysis without a conclusion, for a misread symptom
    or a duplicate. The reply records the reason.
 6. `list` lists the open analyses. `list --stale` lists only this project's
@@ -259,9 +282,11 @@ refuses a request whose `Host` is not `127.0.0.1` or `localhost`.
   registry, both undocumented files. Without a name it shows its short id.
 - `/s/<session id>` lists one session's analyses: symptom, status and start. An
   analysis with several symptoms shows the first, and "and 2 more".
-- `/a/<id>` shows one analysis, the symptom at the top. The conclusion (the
-  fixes, each with the unproven links it rests on, what was left alone, and how
-  it could have been avoided) shows in a panel on the right.
+- `/a/<id>` shows one analysis, the symptom at the top. The conclusion (what the
+  behaviour that broke is for and the gap, the fixes, each with how it serves
+  that purpose and the unproven links it rests on, the questions for the user,
+  what was left alone, and how it could have been avoided) shows in a panel on
+  the right.
 
 On `/a/<id>`, the Tree | DAG | Outline | Matrix toggle in the header picks the
 layout, and `L` cycles through the four:

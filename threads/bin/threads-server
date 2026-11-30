@@ -1150,17 +1150,24 @@ class RequestLog:
                 f.write(line + '\n')
 
 
+def port_of(args):
+    """The port --port names, else THREADS_PORT, else the default; 0 asks for any free port."""
+    if args.port is not None:
+        return args.port
+    return int(os.environ.get('THREADS_PORT') or PORT)
+
+
 def serve(args, stdout, claude=None):
-    """Makes sure the server runs, and prints its URL."""
-    port = int(args.port or os.environ.get('THREADS_PORT') or PORT)
-    url = f'http://127.0.0.1:{port}/'
+    """Makes sure the server runs, and prints its URL, with the port it bound."""
+    port = port_of(args)
     try:
         web = Web(port, claude)
     except OSError as e:
         if e.errno != errno.EADDRINUSE:
             raise
-        print(url, file=stdout)
+        print(f'http://127.0.0.1:{port}/', file=stdout)
         return 0
+    url = f'http://127.0.0.1:{web.server_address[1]}/'
     if not args.detach:
         print(url, file=stdout, flush=True)
         web.run()
@@ -1225,7 +1232,7 @@ def follow(args, stdout, claude=None, once=False):
     """
     claude = claude if claude is not None else claude_dir()
     outbox, printed, checked = Outbox(root(claude)), set(), None
-    port = int(args.port or os.environ.get('THREADS_PORT') or PORT)
+    port = port_of(args)
     while True:
         if checked is None or time.monotonic() - checked >= CHECK_SECONDS:
             ensure_server(port, claude)

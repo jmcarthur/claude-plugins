@@ -36,6 +36,7 @@ reach: fix
 fix: removes
 change: Make the range end inclusive
 proportion: One line, and it fixes the import too
+serves: Every row reaches the file, so a restore brings back the whole table
 EOF
 ```
 
@@ -56,11 +57,11 @@ one that may share its causes, continue it: add your symptoms to it with
 analysis beside it. An analysis left open is work nobody finishes.
 
 Run `rootcause start` as soon as you have read your brief, before you
-investigate anything. Your first `rootcause answer` follows at once, still
-before you investigate: it gives the causes your brief suspects, each as a
-`hypothesis` whose evidence names where the brief got it. The walk then asks you
-to check each of them in turn, so that the walk drives your checking rather than
-records work you already finished.
+investigate anything but the user's words that its purpose needs. Your first
+`rootcause answer` follows at once, still before you investigate: it gives the
+causes your brief suspects, each as a `hypothesis` whose evidence names where
+the brief got it. The walk then asks you to check each of them in turn, so that
+the walk drives your checking rather than records work you already finished.
 
 The user follows your analysis live, as a graph in a web page that updates as
 you record. They can only follow what you have recorded: if you check everything
@@ -71,12 +72,15 @@ walk's next question, before you check the next one. After 6 other tool calls
 without a `rootcause` command, the plugin reminds you; from the 10th on, it
 refuses them until you run one.
 
-- `rootcause start` starts the analysis with the symptom from your brief, and
-  replies with its id:
+- `rootcause start` starts the analysis with the symptom from your brief, the
+  purpose of what broke and the gap (see "The purpose" below), and replies with
+  its id:
 
 ```
 rootcause start <<'EOF'
 symptom: The export drops the last row of every file
+purpose: The user: "an export is my backup; I restore from it"
+gap: A restore from the export loses the last row of each table
 EOF
 ```
 
@@ -107,16 +111,25 @@ EOF
     branch ends only at `outside`, `decision`, `needed`, `stop` or a kept
     design.
   - With `reach: design`: `purpose`, what the design was for and whether that
-    still holds, and `verdict`. `verdict: change`, with `fix` and `proportion`
-    as for `reach: fix`, when another design would serve the purpose without
-    this cause; the walk then asks why it was designed so. `verdict: keep`, with
-    `keepReason`, when the purpose outweighs this symptom and the other defects
-    of its kind; this ends the branch.
+    still holds, and `verdict`. `verdict: change`, with `fix`, `change`,
+    `proportion` and `serves` as for `reach: fix`, when another design would
+    serve the purpose without this cause; the walk then asks why it was designed
+    so. `verdict: keep`, with `keepReason`, when the purpose outweighs this
+    symptom and the other defects of its kind; this ends the branch.
   - With `reach: fix`: `fix` is `removes` if the change removes the cause,
     `removes-and-guards` if it also adds a guard, or `hides` if it only hides
     it, with `hideReason`; `change`, what the change is, which the report
-    prints, so that it names every part of the fix without your summary; and
-    `proportion`, why the change is in proportion to the effects it removes.
+    prints, so that it names every part of the fix without your summary;
+    `proportion`, why the change is in proportion to the effects it removes; and
+    `serves`, how the change serves the purpose of what broke (see "The purpose"
+    below).
+  - `reach: ask`, with `ask:` the question for the user, when what to change
+    depends on what the user intends and their words do not settle it. It ends
+    the branch, and settles it until they answer. A fix may also give `ask:`, a
+    question it depends on.
+  - `rejected:`, one line each, on any cause with a reach: a change you
+    considered that would remove the symptom but works against the purpose, and
+    how. The report lists them, so that nobody builds them.
   - Optionally `weight`, such as `5 of 7 passes`, shown in the report.
   - Under `combine: parts`: `share` and `need` on each part, and `reach: needed`
     for a part that is what its purpose needs.
@@ -196,6 +209,36 @@ EOF
 
 - `rootcause list` lists the open analyses. It reads no input.
 
+## The purpose
+
+A behaviour is broken because it fails what it is for. Before you look for
+causes, state what the behaviour that broke is for, and measure the defect as
+the gap from that purpose, not only as the symptom seen.
+
+- Take the purpose from the user's own words: what they said they want, and the
+  reasons they gave for their rules. Quote them. Your brief should hold them; if
+  it does not, look in the project's docs and the session's transcript.
+- Read a rule for what it is for. A rule that names a size, a format or a
+  procedure serves some purpose, and a fix that obeys the rule's words but works
+  against its purpose is no fix. When the user describes how something often
+  goes, such as that most commits touch one file, that is a description, not a
+  limit to enforce.
+- Each fix says how it serves the purpose (`serves:`). A change that removes the
+  symptom but works against the purpose is rejected: give it as a `rejected:`
+  line, with how it works against the purpose, and look for one that serves it.
+  When two parts of a project disagree, the purpose says which one to change.
+- Where the user's words do not settle what they intend, or two of their
+  purposes pull apart, do not choose: put it to them as `reach: ask`, with the
+  question and what each answer would lead to.
+- When the fix is a change to text the project tunes, such as a prompt, say what
+  must change and why, and leave the wording to the project's own process. A
+  prompt is there to tell its reader what to do: a change that makes it more
+  accurate but less useful to that reader works against it.
+
+Give the purpose to `rootcause start` as one or more `purpose:` lines, and the
+gap as a `gap:` line. A symptom you add later may bring a purpose of its own:
+give it as a `purpose:` line to `rootcause add-symptom`.
+
 ## Several symptoms
 
 Your brief may give several symptoms that may share causes. Give a `symptom:`
@@ -235,11 +278,12 @@ EOF
 - Choosing where to fix does not end the questions. Ask why of the fix's cause
   too. A deeper fix may serve better.
 - Every branch ends at a cause you leave alone, with a reason: outside your
-  reach, a user's decision, a kept design, a needed part, or a `stop`. A `stop`
-  reason names the deeper change you considered and why it is out of proportion.
-  A reason that names no alternative means you did not look. A slip is a `stop`
-  only with what change, if any, would be in proportion. Blame for a trained
-  tendency of an AI is not a reason.
+  reach, a user's decision, a kept design, a needed part, or a `stop`; or at a
+  question for the user (`reach: ask`). A `stop` reason names the deeper change
+  you considered and why it is out of proportion. A reason that names no
+  alternative means you did not look. A slip is a `stop` only with what change,
+  if any, would be in proportion. Blame for a trained tendency of an AI is not a
+  reason.
 - When the answer is that the code works as designed, the question changes to
   "Why does it work this way?" Do not stop at whether the design is implemented
   correctly. Find what the design was for, from its docstrings, comments,
@@ -265,11 +309,12 @@ EOF
   together or each is enough alone. When you find a cause later, while you
   investigate another branch, add it to its step's list.
 - At each step, ask what else that cause affects.
-- Recommend fixing at the deepest step whose change is in proportion to the
-  effects it removes and within the session's remit. Count every defect of the
-  same kind that a change removes, not only this one, so that a change of design
-  is weighed against the whole class it ends. Every cause that is enough alone
-  needs its own fix, or a fix at a step above it. Then walk on below the fix.
+- Recommend fixing at the deepest step whose change serves the purpose, is in
+  proportion to the effects it removes, and is within the session's remit. Count
+  every defect of the same kind that a change removes, not only this one, so
+  that a change of design is weighed against the whole class it ends. Every
+  cause that is enough alone needs its own fix, or a fix at a step above it.
+  Then walk on below the fix.
 - When the change that removes a cause looks out of proportion, ask what makes
   it costly. A design that makes the correct change costly, so that a shortcut
   is likely, belongs in the avoidable section, with whether changing it is worth
@@ -441,8 +486,8 @@ When a branch reaches a cause that may be a deliberate decision by the user, use
 the user's words from your brief to say what they decided. Quote them unaltered,
 as a quote. What you add, such as your reading of them or an exception they did
 not state, is yours: write it as yours, never as theirs. If the brief does not
-quote them on it, do not guess what they want: say in your report what you need
-to know from them, and why it matters to the fix.
+quote them on it, do not guess what they want: ask them with `reach: ask`,
+saying what you need to know from them and why it matters to the fix.
 
 ## Abandon
 
@@ -456,10 +501,12 @@ Return, and nothing else:
 
 - The report block that `rootcause conclude` returned, exactly as it returned
   it. Its last line names the file that holds the evidence.
-- A short summary: the steps you recommend fixing at, why each is the deepest
-  whose change is in proportion to the effects it removes and within the
-  session's remit, and what the change would be. For each fix that rests on
-  unproven links, say how many and which.
+- A short summary: the purpose of what broke, the steps you recommend fixing at,
+  how each fix serves that purpose, why each is the deepest whose change is in
+  proportion to the effects it removes and within the session's remit, and what
+  the change would be. Name the changes you rejected, and why. For each fix that
+  rests on unproven links, say how many and which.
 - What would have avoided it: the changes you marked worth it, and what each
   would cost.
-- Any question for the user that the fix depends on.
+- The questions for the user that the report lists, and what each answer would
+  lead to.

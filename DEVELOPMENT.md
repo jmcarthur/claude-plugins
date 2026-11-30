@@ -5,7 +5,11 @@ notes per plugin. Each plugin's `docs/reference.md` describes its behavior.
 
 ## Checks
 
-Run these before sending a change:
+Run `sh bin/check` before sending a change. It runs the checks below, keeps each
+one's whole output in a log file, prints the whole output of each check that
+fails, and exits 1 when any does. `sh bin/check threads` runs only that plugin's
+checks, with the type check and Prettier. `--also FILE` adds the checks that
+FILE lists, one per line as a name and a command. The checks:
 
 ```
 sh bin/typecheck
@@ -137,8 +141,10 @@ npx prettier --check .
 - `threads/bin/threads-server` has its tests in
   `threads/tests/test_threads_server.py`
   (`python3 -m unittest discover -s threads/tests`), on scratch Claude Code
-  folders with invented sessions. It reads files that Claude Code writes and
-  documents nowhere, checked against 2.1.330:
+  folders with invented sessions. Suites run at once in several checkouts, so a
+  test binds port 0 and stops only a server it started (by `/api/quit` or its
+  pid); a test checks this. It reads files that Claude Code writes and documents
+  nowhere, checked against 2.1.330:
   - The plugin store, `~/.claude/plugins/store/threads_<install>.json`: a JSON
     object whose `sessions` maps a session id to the time of its last save, and
     whose other keys hold each session's drafts, version and the like, and
@@ -299,6 +305,11 @@ npx prettier --check .
   the text goes back into the prompt box once the hook has answered, so a
   `$.prompt.fill` made inside the hook is undone. The plugin empties the box a
   moment later (`emptyBox`) when it keeps notes on their cards.
+- Before sending a change to the web page, run
+  `NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh`.
+  It runs the page's Playwright checks in Chromium and Firefox against the web
+  fixture, which it serves on a free port and stops, in about half a minute;
+  `bin/check` runs it when an `--also` file lists it.
 - An optional live check, `python3 -I threads/tests/live/filter_view.py`, runs a
   real Claude Code session on a small model in tmux. It presses threads' rows in
   the band and checks that the main view shows only that thread, that the band

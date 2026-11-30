@@ -207,6 +207,22 @@ NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/align_
 
 `ALIGN_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS` does.
 
+`web-fixture/focus_check.mjs` checks that each message box shows its whole focus
+ring. At desktop width it focuses the thread's box, the whole conversation's and
+a question discussion's, and reads the pixels across the middle of each edge:
+the ring's color must show on all four sides, not covered by what sits next to
+the box. It prints what failed and exits 1, or prints `ok`.
+`FOCUS_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS` does.
+
+`web-fixture/check.sh` runs `type_check`, `align_check`, `markup_check` and
+`focus_check` against a fixture of its own on a free port, stops the fixture
+when they end, and exits 1 when any fails. Run it before sending a change to the
+page, or list it in a `bin/check --also` file:
+
+```
+NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh
+```
+
 # Live reload button check
 
 An optional check, run by hand, that the web page's **Reload plugins** button

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find the root causes of a defect, one level of causes at a time.
 
-  rootcause start            symptom: ...  (one line per symptom)
-  rootcause add-symptom ID   symptom: ...
+  rootcause start            symptom: ...  (one line per symptom)  purpose: ...  (one or more)  gap: ...
+  rootcause add-symptom ID   symptom: ...  [purpose: ...]
   rootcause answer ID        [step: 1.2] [combine: all|any|parts] [coverage: ...] ENTRY...
   rootcause check ID
   rootcause conclude ID      leftAlone: 1.1 / reason: ...  (one per branch end)
@@ -12,8 +12,9 @@
 
 The input is "key: value" lines. An ENTRY starts with a cause line, followed
 by evidence, status, effects (one line each, or effects: none) and reach, with
-fix, change, proportion and hideReason when reach is fix, and an optional weight; or
-it is one line, same: 1.2, for a cause already in the analysis at that step.
+fix, change, proportion, serves and hideReason when reach is fix, ask when reach
+is ask, and optional weight and rejected lines; or it is one line, same: 1.2,
+for a cause already in the analysis at that step.
 A line evidence E1: ... anywhere in an answer defines evidence E1 once for the
 analysis, and a cause cites it with cites: E1, E2, with or without its own
 evidence line. A supported cause also gives proof and unprovable.
@@ -52,7 +53,7 @@ import urllib.parse
 
 STATUSES = ('checked', 'supported', 'hypothesis', 'refuted')
 
-REACHES = ('changeable', 'fix', 'design', 'outside', 'decision', 'needed', 'stop')
+REACHES = ('changeable', 'fix', 'design', 'outside', 'decision', 'needed', 'stop', 'ask')
 
 VERDICTS = ('keep', 'change')
 
@@ -60,9 +61,17 @@ COMBINES = ('all', 'any', 'parts')
 
 FIXES = ('removes', 'removes-and-guards', 'hides')
 
-DESIGN = 'For design, ask why it works this way: give purpose, what the design was for and whether that still holds, and verdict: change, with fix, change and proportion as for reach fix, if a different design would serve the purpose without this cause (the walk then asks why it was designed so), or keep, with keepReason, if the purpose outweighs this symptom and the other defects of its kind (this ends the branch). Weigh proportion against every defect the design causes, not only this one, and count a cause that has come back as evidence against the design.'
+PURPOSE = "Give purpose: what the behaviour that broke is for, from the user's own words and the reasons they gave for their rules, quoted, one purpose line each; and gap: how the symptom falls short of that purpose, which is the defect to explain, not only the symptom as seen. Read a rule for what it is for. Where the user's words do not settle what they intend, or two of their purposes pull apart, say so in the purpose: the walk will put it to them as a question rather than choose."
 
-REACH = 'Reach: changeable (you can change it and its causes are worth walking), fix (you would change it here; give fix: removes, removes-and-guards or hides, change: what you would change, proportion: why the change is in proportion to the effects it removes, and hideReason with hides; its causes are still walked), design (the code works as it was designed, by an earlier session or author, and the design itself may be the mistake), outside (outside your reach), decision (a choice the user made or asked for; a design they did not ask for is design), needed (in combine: parts only, a part that is what its purpose needs), or stop (you could change it but leave it alone: the change is out of proportion to what it removes, no deeper cause is worth naming, or you cannot tell the deeper cause). A branch ends only at outside, decision, needed, stop or a kept design, never at a fix; at conclude, give each end a reason in leftAlone. ' + DESIGN
+SERVES = "Give serves: how the change serves the purpose, not only how it removes the symptom. A change that removes the symptom but works against the purpose is no fix: give it as a rejected line on the cause, with how it works against the purpose, and look for one that serves it. When the change is to text the project tunes, such as a prompt, say what must change and why, and leave the wording to the project's own process."
+
+REJECTED = 'A rejected line, one each, on any cause with a reach: a change you considered that would remove the symptom but works against the purpose, and how. The report lists them, so that nobody builds them.'
+
+ASK_USER = "Reach ask, with ask: the question for the user, when what to change here depends on what the user intends and their words do not settle it, or two of their purposes pull apart: put it to them rather than choose. Say in the question what each answer would lead to. It ends the branch and counts as settling it until they answer. A fix may also give ask: a question it depends on."
+
+DESIGN = 'For design, ask why it works this way: give purpose, what the design was for and whether that still holds, and verdict: change, with fix, change, proportion and serves as for reach fix, if a different design would serve the purpose without this cause (the walk then asks why it was designed so), or keep, with keepReason, if the purpose outweighs this symptom and the other defects of its kind (this ends the branch). Weigh proportion against every defect the design causes, not only this one, and count a cause that has come back as evidence against the design.'
+
+REACH = 'Reach: changeable (you can change it and its causes are worth walking), fix (you would change it here; give fix: removes, removes-and-guards or hides, change: what you would change, proportion: why the change is in proportion to the effects it removes, serves: how it serves the purpose, and hideReason with hides; its causes are still walked), design (the code works as it was designed, by an earlier session or author, and the design itself may be the mistake), outside (outside your reach), decision (a choice the user made or asked for; a design they did not ask for is design), needed (in combine: parts only, a part that is what its purpose needs), stop (you could change it but leave it alone: the change is out of proportion to what it removes, no deeper cause is worth naming, or you cannot tell the deeper cause), or ask (what to change here depends on what the user intends: give ask, the question). A branch ends only at outside, decision, needed, stop, ask or a kept design, never at a fix; at conclude, give each end but an ask a reason in leftAlone. ' + DESIGN + ' ' + SERVES + ' ' + REJECTED + ' ' + ASK_USER
 
 PARTS = 'When what you explain is made of parts that each make some of it (slices of a time or a size, groups of failures, wrong pieces of an output, points of a correction), give combine: parts, and coverage: how the parts together make up all of it, such as what they add up to against the whole. Give each part share: how much of the whole it makes, and need: what the part would be if it were right, worked out from the purpose and not from the current code. A part whose need is what it is gets reach needed. Every part must be walked to its end and settled on its own, whatever a fix elsewhere removes.'
 
@@ -82,7 +91,7 @@ HIDES = 'A guard, retry, special case or longer timeout that hides a cause you c
 
 AVOIDABLE = 'Then ask how it happened, and whether it could have been avoided if things were different: a design, interface, tool, missing check or process that made this defect easy to make or slow to find, or made the correct change costly so that a shortcut was likely, even where it is not a cause. Give an avoidable line for each, with avoid: the change that would prevent defects of this kind, worth: yes or no, and why: its cost against the defects of this kind it would prevent. Name a change to the code, tools or process, not that someone should have been more careful. Or give avoidable: none.'
 
-ENDINGS = {'outside': 'Ends outside reach.', 'decision': 'Ends at a deliberate decision.', 'needed': 'Its purpose needs it as it is.'}
+ENDINGS = {'outside': 'Ends outside reach.', 'decision': 'Ends at a deliberate decision.', 'needed': 'Its purpose needs it as it is.', 'ask': 'Waits on the user.'}
 
 ASK = 'Why does this happen, or, for a fact about the project or its history, why is it like this?'
 
@@ -262,7 +271,7 @@ def prompt(a):
 def conclusion_prompt(a):
     gap = gap_of(a)
     if gap is not None:
-        return f"{a['id']}: every branch has ended, but the fixes do not settle {every(a)}. {gap} To add a fix, give the causes of a step again with step, and reach fix on the cause to fix."
+        return f"{a['id']}: every branch has ended, but the fixes do not settle {every(a)}. {gap} To add a fix, give the causes of a step again with step, and reach fix on the cause to fix, or reach ask where it depends on what the user intends."
     ends = ', '.join(label(end) for end in branch_ends(a))
     return f"{a['id']}: every branch has ended, and the fixes cover {every(a)}. {weak_note(a)}Run rootcause conclude with leftAlone: {f'the reason you leave each branch end alone: {ends}. {LEFT_ALONE}' if ends else 'none.'} {AVOIDABLE}"
 
@@ -389,6 +398,18 @@ def symptoms_of(input):
     return texts(value) or []
 
 
+def purposes_of(input):
+    value = input['purposes'] if 'purposes' in input else input.get('purpose')
+    if isinstance(value, str) and not value.lstrip().startswith('['):
+        return [value.strip()] if value.strip() != '' else []
+    return texts(value) or []
+
+
+def purpose_lines(a):
+    found = a.get('purposes', [])
+    return [*(f'Purpose: {sentence(p)}' for p in found), *([f"Gap: {sentence(a['gap'])}"] if 'gap' in a else [])]
+
+
 def numbered(ks):
     return ', '.join(label((k,)) for k in ks)
 
@@ -399,10 +420,13 @@ def new_analysis(id, input, at=None):
         raise Refusal('Give symptom: what behaves wrongly, as it was observed.')
     if len(set(found)) < len(found):
         raise Refusal('Give each symptom once.')
+    purposes, gap = purposes_of(input), text(input.get('gap'))
+    if not purposes or gap is None:
+        raise Refusal(f'Give symptom, and the purpose of what broke. {PURPOSE}')
     if len(found) == 1:
-        return {'id': id, 'symptom': found[0]}, f'Started {id}. {ASK} {WHY}'
+        return {'id': id, 'symptom': found[0], 'purposes': purposes, 'gap': gap}, f'Started {id}. {ASK} {WHY}'
     at = at or now()
-    a = {'id': id, 'symptom': found[0], 'moreSymptoms': [{'symptom': s, 'added': at} for s in found[1:]]}
+    a = {'id': id, 'symptom': found[0], 'purposes': purposes, 'gap': gap, 'moreSymptoms': [{'symptom': s, 'added': at} for s in found[1:]]}
     return a, f'Started {id}. Symptoms {numbered(range(len(found)))}: the steps of S1 are numbered 1, 1.2, and those of S2 S2.1, S2.1.2. The walk takes each symptom in turn, and a same line may name a step of another symptom. {prompt(a)}'
 
 
@@ -416,6 +440,9 @@ def add_symptom(given, input, at=None):
         raise refused(a, f'Give each symptom once. Already in the analysis: {"; ".join(f"{label((k,))} {sentence(s)}" for k, s in enumerate(known))}')
     first = len(known)
     a.setdefault('moreSymptoms', []).extend({'symptom': s, 'added': at or now()} for s in found)
+    more = [p for p in purposes_of(input) if p not in a.get('purposes', [])]
+    if more:
+        a['purposes'] = [*a.get('purposes', []), *more]
     names = numbered(range(first, first + len(found)))
     return a, f"Added {'symptom' if len(found) == 1 else 'symptoms'} {names} to {a['id']}. {'Its steps are' if len(found) == 1 else 'Their steps are'} {', '.join(label((k, 0)) for k in range(first, first + len(found)))} and so on; the steps already given keep their numbers. The walk takes each symptom in turn, and a same line may name a step of another symptom. {prompt(a)}"
 
@@ -425,6 +452,8 @@ def answer(given, input, at=None):
     at = at or now()
     if 'causes' not in input:
         raise refused(a, 'Give causes: the causes of the step the question asks about.')
+    if 'purpose' in input or 'purposes' in input or 'gap' in input:
+        raise refused(a, 'Purpose and gap belong to the analysis: give them with rootcause start, or a purpose with add-symptom. A purpose line in an answer belongs under a cause line, for reach design.')
     path = target_of(a, input)
     with_evidence(a, input.get('evidenceItems'), at)
     before = group_at(a, path)
@@ -529,6 +558,8 @@ def entry_of(a, base, path, r):
             raise refused(a, f'{at} with status supported, cite at least one evidence item with cites: E1. Inline evidence alone does not make a cause supported. {CITES}')
     elif 'proof' in r or 'unprovable' in r:
         raise refused(a, f'{at} proof and unprovable belong to a supported cause.')
+    if status == 'refuted' and ('rejected' in r or 'ask' in r):
+        raise refused(a, f'{at} rejected and ask belong to a cause that stands.')
     if 'weight' in r:
         weight = text(r['weight'])
         if weight is None:
@@ -557,6 +588,18 @@ def entry_of(a, base, path, r):
         entry.update(fix_of(a, at, r))
     if reach == 'design':
         entry.update(design_of(a, at, r))
+    question = text(r.get('ask'))
+    if reach == 'ask' and question is None:
+        raise refused(a, f'{at} with reach ask, give ask: the question for the user. {ASK_USER}')
+    if question is not None:
+        if reach != 'ask' and not is_fix(entry):
+            raise refused(a, f'{at} ask belongs to reach ask, or to a fix that depends on the question. {ASK_USER}')
+        entry['ask'] = question
+    if 'rejected' in r:
+        rejected = texts(r['rejected'])
+        if not rejected:
+            raise refused(a, f'{at} give each rejected change as text. {REJECTED}')
+        entry['rejected'] = rejected
     return entry
 
 
@@ -591,7 +634,10 @@ def fix_of(a, at, r):
         raise refused(a, f'{at} with reach fix or verdict change, give change: what you would change, so that the report names it.')
     if proportion is None:
         raise refused(a, f'{at} with reach fix or verdict change, give proportion: why the change is in proportion to the effects it removes.')
-    return {'fix': fix, 'change': change, 'proportion': proportion, **({} if hide_reason is None else {'hideReason': hide_reason})}
+    serves = text(r.get('serves'))
+    if serves is None:
+        raise refused(a, f'{at} with reach fix or verdict change, {SERVES[0].lower()}{SERVES[1:]}')
+    return {'fix': fix, 'change': change, 'proportion': proportion, 'serves': serves, **({} if hide_reason is None else {'hideReason': hide_reason})}
 
 
 def same_of(a, base, at, value):
@@ -642,7 +688,7 @@ def recorded(a, path, combine, entries):
             return f"same as {c['same']}"
         if c['status'] == 'refuted':
             return 'ruled out'
-        reach = {'changeable': 'changeable', 'fix': f"fix ({c.get('fix')})", 'outside': 'outside your reach', 'decision': 'decision', 'design': f"design ({c.get('verdict')}{', ' + c['fix'] if 'fix' in c else ''})", 'needed': 'needed', 'stop': 'stop'}.get(c.get('reach'), '')
+        reach = {'changeable': 'changeable', 'fix': f"fix ({c.get('fix')})", 'outside': 'outside your reach', 'decision': 'decision', 'design': f"design ({c.get('verdict')}{', ' + c['fix'] if 'fix' in c else ''})", 'needed': 'needed', 'stop': 'stop', 'ask': 'ask the user'}.get(c.get('reach'), '')
         return ', '.join(part for part in (c['status'] if c['status'] in ('hypothesis', 'supported') else '', reach) if part != '')
 
     how = COMBINED[combine] if several(entries) else 'one cause'
@@ -681,7 +727,7 @@ def covers(a, c, path, seen=frozenset()):
     c, path = resolved(a, c, path)
     if path in seen:
         return False
-    if is_fix(c) or c.get('reach') == 'needed':
+    if is_fix(c) or c.get('reach') in ('needed', 'ask'):
         return True
     return walks(c) and 'why' in c and is_covered(a, c['why'], path, seen | {path})
 
@@ -720,7 +766,7 @@ def gap_in(a, group, base):
     causes = [cause_at(a, p) for p in paths]
     if group['combine'] == 'parts':
         uncovered = next(p for c, p in zip(causes, paths) if not settled(a, c, p))
-        return f'Step {label(uncovered)} makes part of {owner(a, base)}, and nothing settles it: fix it or a step below it, show its purpose needs it (reach needed), or keep it as a design.'
+        return f'Step {label(uncovered)} makes part of {owner(a, base)}, and nothing settles it: fix it or a step below it, show its purpose needs it (reach needed), keep it as a design, or ask the user (reach ask).'
     if group['combine'] == 'any':
         uncovered = next(p for c, p in zip(causes, paths) if not covers(a, c, p))
         return f'Step {label(uncovered)} is enough alone to cause {owner(a, base)}, and no fix covers it: fix it, or a step below it{itself}.'
@@ -732,8 +778,13 @@ def gap_in(a, group, base):
 
 
 # Every branch ends at a cause left alone, so each end needs a reason.
+# A question for the user ends its branch without a reason: the question is the reason.
 def branch_ends(a):
-    return [at for at, c in nodes(a) if is_live(c) and 'reach' in c and not walks(c)]
+    return [at for at, c in nodes(a) if is_live(c) and 'reach' in c and not walks(c) and c['reach'] != 'ask']
+
+
+def questions(a):
+    return [(at, c['ask']) for at, c in nodes(a) if is_live(c) and 'ask' in c and 'reach' in c]
 
 
 def unfixed_of(a, value):
@@ -829,6 +880,9 @@ def lines_of(a, group, base, reasons):
             *([f"Its parts: {sentence(c['why']['coverage'])}"] if 'why' in c and c['why']['combine'] == 'parts' else []),
             *([f"Designed so. Purpose: {sentence(c['purpose'])}"] if c.get('reach') == 'design' and standing else []),
             *([verdict(c)] if is_fix(c) and standing else []),
+            *([f"Serves the purpose: {sentence(c['serves'])}"] if is_fix(c) and standing and 'serves' in c else []),
+            *([f"Asks the user: {sentence(c['ask'])}"] if 'ask' in c and standing else []),
+            *([f'Rejected: {sentence(r)}' for r in c.get('rejected', [])] if standing else []),
             *([rests_on(unproven(a, path))] if is_fix(c) and standing and unproven(a, path) else []),
             *([f"Kept: {sentence(c['keepReason'])}"] if c.get('verdict') == 'keep' and standing else []),
             *([f'Left alone: {sentence(reasons[label(path)])}'] if label(path) in reasons else []),
@@ -897,10 +951,11 @@ def report_of(a, unfixed, avoidable, record):
         why = holder['why']
         heading = f"Why (each makes part of it; {why['coverage']}):" if why['combine'] == 'parts' else f"Why ({COMBINED[why['combine']]}):" if several(why['causes']) else 'Why:'
         name = f'Symptom {label((k,))}' if is_multi(a) else 'Symptom'
-        body += [f"{name}: {sentence(holder['symptom'])}", heading, *lines_of(a, why, (k,), reasons)]
+        body += [f"{name}: {sentence(holder['symptom'])}", *(purpose_lines(a) if k == 0 else []), heading, *lines_of(a, why, (k,), reasons)]
     evidence = evidence_lines(a)
+    asked = [f'- {label(at)}: {sentence(q)}' for at, q in questions(a)]
     avoid = [f"- {sentence(v['avoidable'])} Change: {sentence(v['avoid'])} Worth it: {v['worth']}. {sentence(v['why'])}" for v in avoidable]
-    return '\n'.join([*body, *evidence, *(shared_lines(a) if is_multi(a) else []), *(['How it could have been avoided:', *avoid] if avoid else ['How it could have been avoided: nothing found.']), f'Evidence and reasons: {record}'])
+    return '\n'.join([*body, *evidence, *(shared_lines(a) if is_multi(a) else []), *(['Questions for the user:', *asked] if asked else []), *(['How it could have been avoided:', *avoid] if avoid else ['How it could have been avoided: nothing found.']), f'Evidence and reasons: {record}'])
 
 
 def symptoms_line(a):
@@ -988,9 +1043,9 @@ def now():
 
 # The text form has no brace next to a quote, which Claude Code's Bash check
 # asks approval for even under an allow rule; a heredoc of JSON always has one.
-CAUSE_KEYS = ('evidence', 'cites', 'proof', 'unprovable', 'status', 'effects', 'reach', 'fix', 'change', 'proportion', 'hideReason', 'purpose', 'verdict', 'keepReason', 'share', 'need', 'weight')
+CAUSE_KEYS = ('evidence', 'cites', 'proof', 'unprovable', 'status', 'effects', 'reach', 'fix', 'change', 'proportion', 'serves', 'hideReason', 'purpose', 'verdict', 'keepReason', 'share', 'need', 'weight', 'ask', 'rejected')
 
-TOP_KEYS = ('symptom', 'reason', 'step', 'combine', 'coverage')
+TOP_KEYS = ('symptom', 'gap', 'reason', 'step', 'combine', 'coverage')
 
 LINE = re.compile(r'^([A-Za-z]+):(?:[ \t]+(.*))?$')
 
@@ -1002,11 +1057,15 @@ def text_input_of(body):
 
     def put(target, key, v, n):
         nonlocal last
-        if key == 'symptom' and key in target:
+        if key in ('symptom', 'purpose') and key in target and target is value:
             if not isinstance(target[key], list):
                 target[key] = [target[key]]
             target[key].append(v)
             last = (target[key], -1)
+            return
+        if key == 'rejected':
+            target.setdefault('rejected', []).append(v)
+            last = (target['rejected'], -1)
             return
         if key == 'effects':
             effects = target.setdefault('effects', [])
@@ -1057,6 +1116,9 @@ def text_input_of(body):
                 put(entry, key, v, n)
         elif key in ('avoid', 'worth', 'why') and kind == 'avoidable':
             put(entry, key, v, n)
+        elif key == 'purpose' and kind != 'cause':
+            # Before any cause, a purpose is the analysis's, as at start.
+            put(value, key, v, n)
         elif key in CAUSE_KEYS:
             if kind != 'cause':
                 raise Refusal(f'Line {n}: {key} belongs to a cause. Start the cause with a cause line.')

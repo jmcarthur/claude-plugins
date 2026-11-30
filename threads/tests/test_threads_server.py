@@ -1,4 +1,5 @@
 """Tests of the threads-server command, on scratch Claude Code folders with invented sessions."""
+import argparse
 import contextlib
 import hashlib
 import importlib.machinery
@@ -7,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -757,22 +759,32 @@ class Program(unittest.TestCase):
             self.assertEqual(ts.main(['serve', '--port', port, '--detach'], out), 0)
             self.assertEqual(out.getvalue(), f'http://127.0.0.1:{port}/\n')
 
+    def test_port_0_asks_for_any_free_port(self):
+        with unittest.mock.patch.dict(os.environ, {'THREADS_PORT': '7402'}):
+            self.assertEqual(ts.port_of(argparse.Namespace(port=0)), 0)
+            self.assertEqual(ts.port_of(argparse.Namespace(port=None)), 7402)
+
     def test_the_script_runs_isolated_and_detaches(self):
         with tempfile.TemporaryDirectory() as claude:
             env = {**os.environ, 'CLAUDE_CONFIG_DIR': claude, 'THREADS_PORT': '0'}
-            done = subprocess.run([sys.executable, '-I', str(SCRIPT), 'serve', '--port', '7419', '--detach'], capture_output=True, text=True, env=env, timeout=20)
-            self.assertEqual((done.returncode, done.stdout), (0, 'http://127.0.0.1:7419/\n'), done.stderr)
+            done = subprocess.run([sys.executable, '-I', str(SCRIPT), 'serve', '--port', '0', '--detach'], capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertRegex(done.stdout, r'^http://127\.0\.0\.1:\d+/\n$')
+            base = done.stdout.strip().rstrip('/')
             try:
                 for _ in range(40):
-                    try:
-                        urllib.request.urlopen('http://127.0.0.1:7419/api/sessions', timeout=1).close()
+                    if ts.local_json(f'{base}/api/sessions') is not None:
                         break
-                    except OSError:
-                        time.sleep(0.1)
-                with urllib.request.urlopen('http://127.0.0.1:7419/api/sessions', timeout=5) as r:
-                    self.assertEqual(json.load(r), [])
+                    time.sleep(0.1)
+                self.assertEqual(ts.local_json(f'{base}/api/sessions'), [])
             finally:
-                self.kill(7419)
+                # Stops the server it started, and waits until it has gone, so that
+                # it writes nothing more in the folder being removed.
+                ts.local_json(f'{base}/api/quit', {'for': '999999.0.0'})
+                for _ in range(40):
+                    if ts.local_json(f'{base}/api/version') is None:
+                        break
+                    time.sleep(0.1)
 
     def test_follow_prints_each_queued_message_once_and_ack_drops_it(self):
         with tempfile.TemporaryDirectory() as claude:
@@ -995,11 +1007,19 @@ class Program(unittest.TestCase):
             caught.exception.close()
             self.assertEqual(caught.exception.code, 403)
 
-    @staticmethod
-    def kill(port):
-        out = subprocess.run(['ss', '-ltnpH', f'sport = :{port}'], capture_output=True, text=True).stdout
-        for part in out.split('pid=')[1:]:
-            os.kill(int(part.split(',')[0]), 15)
+
+class TestsShareNothing(unittest.TestCase):
+    """Suites run at once in several clones, so a test may use no fixed port and
+    may signal only a process it started."""
+
+    def test_no_test_binds_a_fixed_port_or_signals_by_port(self):
+        here = pathlib.Path(__file__).resolve().parent
+        banned = re.compile(r"os\.kill\(|\['ss'|'--port', '[1-9]|Web\([1-9]")
+        found = [f'{p.name}:{n}: {line.strip()}'
+                 for p in sorted(here.glob('test_*.py'))
+                 for n, line in enumerate(p.read_text().splitlines(), 1)
+                 if banned.search(line) and 'banned = ' not in line]
+        self.assertEqual(found, [])
 
 
 if __name__ == '__main__':

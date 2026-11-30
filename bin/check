@@ -1,0 +1,50 @@
+#!/bin/sh
+# Run the checks DEVELOPMENT.md lists: sh bin/check [--also FILE] [plugin dir ...] (default:
+# every plugin). --also FILE adds the checks FILE lists, one per line as NAME COMMAND.
+# Each check's whole output goes to its own log file. A line per check says ok or FAIL,
+# and the whole output of each failed check is printed after them. The logs stay in the
+# folder named on the last line. Exits 1 when any check fails.
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd)
+also=""
+if [ "${1-}" = --also ]; then
+  [ $# -ge 2 ] || { echo "check: --also needs a file" >&2; exit 2; }
+  also=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+  shift 2
+fi
+cd "$root" || exit 2
+[ $# -gt 0 ] || set -- haskell rootcause runway threads tidy
+logs=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
+failed=""
+
+# run NAME COMMAND...: runs the command from the repo root, its output in $logs/NAME.log.
+run() {
+  name=$1
+  shift
+  if "$@" >"$logs/$name.log" 2>&1; then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name"
+    failed="$failed $name"
+  fi
+}
+
+run typecheck sh bin/typecheck "$@"
+for p in "$@"; do
+  run "test-$p" claude plugin test "$p"
+  [ -d "$p/tests" ] && run "unittest-$p" python3 -m unittest discover -s "$p/tests"
+done
+if [ -n "$also" ]; then
+  while read -r name command; do
+    case $name in '' | '#'*) continue ;; esac
+    run "$name" sh -c "$command" </dev/null
+  done <"$also"
+fi
+run prettier npx prettier --check .
+
+for name in $failed; do
+  printf '\n===== %s =====\n' "$name"
+  cat "$logs/$name.log"
+done
+echo "check: logs in $logs"
+[ -z "$failed" ]

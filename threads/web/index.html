@@ -1099,8 +1099,7 @@
       .chat {
         position: relative;
       }
-      .tgrip,
-      .chat .tgrip {
+      .tgrip {
         position: absolute;
         left: 0;
         right: 0;
@@ -1586,7 +1585,11 @@
         background: var(--card);
         resize: none;
       }
-      .chat button {
+      /* The box has no border and touches what draws its edges, which would cover a ring outside it. */
+      .chat textarea:focus-visible {
+        outline-offset: -2px;
+      }
+      .chat > .csend {
         font-size: 13px;
         font-weight: 600;
         min-height: 42px;
@@ -3422,6 +3425,59 @@
         );
       }
 
+      // With whitespace ignored, the rows of a diff where a change that only moves spaces or line
+      // breaks is no change: a removed line whose words match an added line's draws as that added
+      // line, unchanged, and a run of changed lines whose words, run together, match on both sides
+      // draws as its added lines. A blank line added or removed stays a change.
+      function spaceRows(rows) {
+        const squash = (t) => t.replace(/\s+/g, "");
+        const plain = ({ k, text, o, n }) => ({ k, text, o, n });
+        const out = [];
+        for (let i = 0; i < rows.length;) {
+          if (rows[i].k !== "del" && rows[i].k !== "add") {
+            out.push(rows[i++]);
+            continue;
+          }
+          const dels = [];
+          const adds = [];
+          while (
+            i < rows.length &&
+            (rows[i].k === "del" || rows[i].k === "add")
+          )
+            (rows[i].k === "del" ? dels : adds).push(rows[i++]);
+          const sub = histogram(
+            dels.map((x) => squash(x.text)),
+            adds.map((x) => squash(x.text)),
+          ).map(([op, a, b]) =>
+            op === "="
+              ? { k: "ctx", text: adds[b].text, o: dels[a].o, n: adds[b].n }
+              : plain(op === "-" ? dels[a] : adds[a]),
+          );
+          for (let j = 0; j < sub.length;) {
+            if (sub[j].k === "ctx") {
+              out.push(sub[j++]);
+              continue;
+            }
+            const run = [];
+            while (j < sub.length && sub[j].k !== "ctx") run.push(sub[j++]);
+            const gone = run.filter((x) => x.k === "del");
+            const come = run.filter((x) => x.k === "add");
+            const words = (xs) => xs.map((x) => squash(x.text)).join("");
+            if (gone.length && come.length && words(gone) === words(come))
+              out.push(
+                ...come.map((x, k) => ({
+                  k: "ctx",
+                  text: x.text,
+                  o: gone.length === come.length ? gone[k].o : undefined,
+                  n: x.n,
+                })),
+              );
+            else out.push(...run);
+          }
+        }
+        return out;
+      }
+
       // The token lists x and y as [token, changed] runs for each side.
       function tokenEdits(x, y) {
         const sx = x.map((t) => [t, true]);
@@ -3672,7 +3728,7 @@
               : x.paired
                 ? ""
                 : x.both
-                  ? `<tr class="d-both">${nums({ o: x.o, n: x.mate.n })}<td class="ds">±</td><td class="dc dim">${x.both}</td></tr>`
+                  ? `<tr class="d-both">${nums({ o: x.o, n: x.mate.n })}<td class="ds">±</td><td class="dc">${x.both}</td></tr>`
                   : x.mate
                     ? row(x) + row(x.mate)
                     : row(x),
@@ -3730,6 +3786,10 @@
           side || !key
             ? ""
             : `<button type="button" class="dbtn" data-act="diffwrap" aria-pressed="${isWrapped}" title="${isWrapped ? "Scroll long lines sideways, in every diff" : "Wrap long lines, in every diff"}">Wrap</button>`;
+        // Every diff shows or hides changes of whitespace alone, as the person last chose.
+        const space = key
+          ? `<button type="button" class="dbtn" data-act="diffspace" aria-pressed="${S.diffSpace}" title="${S.diffSpace ? "Show changes that only move spaces or line breaks, in every diff" : "Hide changes that only move spaces or line breaks, in every diff"}">Ignore whitespace</button>`
+          : "";
         for (const f of files)
           if (!f.marked) (markWords(f.rows), (f.marked = true));
         const total = files.reduce((s, f) => s + f.rows.length, 0);
@@ -3737,7 +3797,7 @@
         const out = [];
         for (const [i, f] of files.entries()) {
           if (budget <= 0) break;
-          const btns = (i === 0 ? pop + wrap : "") + head(f, i);
+          const btns = (i === 0 ? pop + wrap + space : "") + head(f, i);
           if (f.name !== null || files.length > 1)
             out.push(
               `<div class="dfile"><span class="dname">${esc(f.name ?? "")}</span><span class="dstat">${btns}<span class="a">+${f.add}</span> <span class="r">−${f.del}</span></span></div>`,
@@ -3778,14 +3838,21 @@
         DIFF_SRC.set(key, { body: text, title: "Diff" });
         const open = S.diffOpen.has(key);
         const view = S.diffView.get(key) ?? {};
-        const cacheKey = `${key}${open}${view.side ? "s" : ""}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${diffHeights(key)}`;
+        const cacheKey = `${key}${open}${view.side ? "s" : ""}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${S.diffSpace ? "i" : ""}${diffHeights(key)}`;
         const cached = diffCache.get(cacheKey);
         if (cached !== undefined) return cached;
         const head = (f, i) =>
           i === 0
             ? `<button type="button" class="dbtn" data-act="diffview" data-key="${key}" data-v="side" aria-pressed="${!!view.side}">${view.side ? "Unified" : "Side by side"}</button>`
             : "";
-        const html = drawDiff(parseDiff(text), key, {
+        const files = parseDiff(text);
+        if (S.diffSpace)
+          for (const f of files) {
+            f.rows = spaceRows(f.rows);
+            f.add = f.rows.filter((x) => x.k === "add").length;
+            f.del = f.rows.filter((x) => x.k === "del").length;
+          }
+        const html = drawDiff(files, key, {
           popped,
           head,
           side: !!view.side,
@@ -4141,10 +4208,11 @@
         );
         DIFF_SRC.set(key, { body, files: MD_FILES, title: name });
         const view = S.diffView.get(key) ?? {};
-        const cacheKey = `${key}${view.expand ? "e" : ""}${view.side ? "s" : ""}${S.diffOpen.has(key)}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${diffHeights(key)}`;
+        const cacheKey = `${key}${view.expand ? "e" : ""}${view.side ? "s" : ""}${S.diffOpen.has(key)}${popped ? "p" : ""}${S.diffWrap ? "w" : ""}${S.diffSpace ? "i" : ""}${diffHeights(key)}`;
         const cached = diffCache.get(cacheKey);
         if (cached !== undefined) return cached;
-        const ops = lineDiff(lines(texts[0]), lines(texts[1]));
+        const diffed = lineDiff(lines(texts[0]), lines(texts[1]));
+        const ops = S.diffSpace ? spaceRows(diffed) : diffed;
         const rows = hunked(ops, view.expand ? Infinity : 3);
         const f = {
           ...file,
@@ -4778,6 +4846,8 @@
         diffH: new Map(),
         // Whether unified diffs wrap their long lines, for every diff, kept with the layout.
         diffWrap: false,
+        // Whether diffs hide changes of whitespace alone, for every diff, kept with the layout.
+        diffSpace: false,
       };
       try {
         const saved = JSON.parse(localStorage.getItem("threads-ui") || "{}");
@@ -4788,6 +4858,7 @@
         for (const k of ["compose", "chat"])
           if (fits(BOX_H, saved.boxH?.[k])) S.boxH[k] = saved.boxH[k];
         if (saved.diffWrap === true) S.diffWrap = true;
+        if (saved.diffSpace === true) S.diffSpace = true;
       } catch (e) {}
       const saveLayout = () => {
         try {
@@ -4799,6 +4870,7 @@
               cardDy: S.cardDy,
               boxH: S.boxH,
               diffWrap: S.diffWrap,
+              diffSpace: S.diffSpace,
             }),
           );
         } catch (e) {}
@@ -5489,7 +5561,7 @@
       }
 
       function discBox(q, id) {
-        return `<div class="chat"><button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+        return `<div class="chat"><button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "csend", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
       }
 
       function cardHtml(q) {
@@ -7138,6 +7210,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
           case "diffwrap":
             S.diffWrap = !S.diffWrap;
+            saveLayout();
+            render();
+            break;
+          case "diffspace":
+            S.diffSpace = !S.diffSpace;
             saveLayout();
             render();
             break;

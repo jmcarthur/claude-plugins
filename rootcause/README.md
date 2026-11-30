@@ -40,12 +40,15 @@ that the agent's commands run without permission prompts.
   skips the agent.
 - The agent reads code, runs checks and reproduces the symptom. It treats any
   cause in its brief as a guess to check, and it never makes the fix.
-- The `rootcause` command records each step and enforces the method. A guess
-  must be checked before the walk goes below it, every branch ends at a cause
-  left alone for a stated reason, and the fixes must cover the symptom.
-- The report gives each cause and where to fix it, what was left alone and why,
-  and what would have avoided the defect. The session then fixes at the steps it
-  recommends.
+- The `rootcause` command records each step and enforces the method. The
+  analysis starts from what the broken behaviour is for, in the user's words,
+  and each fix says how it serves that. A guess must be checked before the walk
+  goes below it, every branch ends at a cause left alone for a stated reason or
+  at a question for the user, and the fixes must cover the symptom.
+- The report gives each cause and where to fix it, the changes it rejected as
+  working against the purpose, the questions for the user, what was left alone
+  and why, and what would have avoided the defect. The session then fixes at the
+  steps it recommends.
 - The web UI at `http://127.0.0.1:7391` lists every analysis and draws each one
   as a graph, a tree, an outline or a matrix. It updates as the agent works.
 

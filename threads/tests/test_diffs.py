@@ -18,15 +18,16 @@ NODE = shutil.which('node')
 # Reads the section and the cases from stdin, marks each case, and prints the marks with [ ] around
 # removed words and { } around added ones, or null where the run gets no marks. A case with a third
 # item, true, is a whole-file line diff instead, printed as [sign and line, old number, new number];
-# one with "both" prints the run's lines drawn as one row each, null for a pair that cannot be.
+# one with "both" prints the run's lines drawn as one row each, null for a pair that cannot be; one
+# with "space" is a whole-file line diff with whitespace ignored, printed as a whole-file one is.
 HARNESS = r'''
 let input = "";
 process.stdin.on("data", (d) => (input += d));
 process.stdin.on("end", () => {
   const { code, cases } = JSON.parse(input);
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const { streamMarks, lineDiff } = new Function(
-    "esc", code + "\nreturn { streamMarks, lineDiff };")(esc);
+  const { streamMarks, lineDiff, spaceRows } = new Function(
+    "esc", code + "\nreturn { streamMarks, lineDiff, spaceRows };")(esc);
   const show = (h) =>
     h.replace(/<del>/g, "[").replace(/<\/del>/g, "]").replace(/<ins>/g, "{").replace(/<\/ins>/g, "}")
       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -36,6 +37,8 @@ process.stdin.on("end", () => {
       const m = streamMarks(dels, adds);
       return m && m[2].map((h) => h && show(h));
     }
+    if (whole === "space")
+      return spaceRows(lineDiff(dels, adds)).map((o) => [sign[o.k] + o.text, o.o ?? null, o.n ?? null]);
     if (whole) return lineDiff(dels, adds).map((o) => [sign[o.k] + o.text, o.o ?? null, o.n ?? null]);
     const m = streamMarks(dels, adds);
     return m && [m[0].map(show), m[1].map(show)];
@@ -230,6 +233,36 @@ class LineDiff(unittest.TestCase):
             self.assertEqual([l[1:] for l, _, n in ops if n is not None], new)
             self.assertEqual([o for _, o, _ in ops if o is not None], list(range(1, len(old) + 1)))
             self.assertEqual([n for _, _, n in ops if n is not None], list(range(1, len(new) + 1)))
+
+
+@unittest.skipIf(NODE is None, 'node is not installed')
+class IgnoredWhitespace(unittest.TestCase):
+    def space(self, a, b):
+        return marks([a, b, 'space'])[0]
+
+    def test_a_moved_line_break_is_no_change(self):
+        self.assertEqual(
+            self.space(['alpha beta gamma delta', 'epsilon zeta'], ['alpha beta gamma', 'delta epsilon zeta']),
+            [[' alpha beta gamma', 1, 1], [' delta epsilon zeta', 2, 2]])
+
+    def test_lines_rejoined_keep_only_their_new_numbers(self):
+        self.assertEqual(
+            self.space(['one two', 'three'], ['one', 'two three', 'four']),
+            [['-one two', 1, None], ['-three', 2, None], ['+one', None, 1], ['+two three', None, 2], ['+four', None, 3]])
+        self.assertEqual(
+            self.space(['one two three'], ['one', 'two three']),
+            [[' one', None, 1], [' two three', None, 2]])
+
+    def test_indentation_alone_is_no_change_and_a_word_still_is(self):
+        self.assertEqual(
+            self.space(['if x:', 'go()', 'stop()'], ['if x:', '    go()', '    halt()']),
+            [[' if x:', 1, 1], ['     go()', 2, 2], ['-stop()', 3, None], ['+    halt()', None, 3]])
+
+    def test_a_blank_line_added_or_removed_stays_a_change(self):
+        self.assertEqual(
+            self.space(['a', '', 'b'], ['a', 'b', '']),
+            [[' a', 1, 1], ['-', 2, None], [' b', 3, 2], ['+', None, 3]])
+
 
 if __name__ == '__main__':
     unittest.main()

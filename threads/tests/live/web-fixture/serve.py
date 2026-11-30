@@ -210,6 +210,12 @@ def build():
         ' ',
         '-Two double quotes in a row inside a quoted field stand for one double quote, and a lone double quote in the middle of an unquoted field is kept as it is, which is what most spreadsheets write when they export a table that holds measurements in inches.',
         '+Two double quotes in a row inside a quoted field stand for one double quote, and a lone double quote in the middle of an unquoted field is kept as it is, which is what most spreadsheets write when they export a table that holds measurements in inches or seconds of arc.'])
+    # A paragraph wrapped again with no word changed, which Ignore whitespace shows as unchanged.
+    limits = '\n'.join(['--- a/docs/limits.md', '+++ b/docs/limits.md', '@@ -2,4 +2,4 @@', ' ## Limits',
+        '-A row may hold up to 4096 fields. A field may hold up to',
+        '-one million characters, and a file may hold any number of rows.',
+        '+A row may hold up to 4096 fields. A field may hold up to one million',
+        '+characters, and a file may hold any number of rows.'])
     # A hard-wrapped paragraph, edited and wrapped again, so that its words move across line breaks;
     # one old line is long enough to wrap opposite a short one.
     rewrapped = '\n'.join(['--- a/docs/errors.md', '+++ b/docs/errors.md', '@@ -8,5 +8,6 @@', ' ## Open quotes',
@@ -221,7 +227,7 @@ def build():
         '+last line of the file. Report it to the author of the file, who can find the',
         '+quote that was left open.',
         ' '])
-    message('reply', 20, f'Fix written: the tokenizer now carries quote state across line breaks.\n\n```diff\n{fix}```\n\nAnd the new tests:\n\n```diff\n{long}\n```\n\nAnd the quoting notes, a paragraph to a line:\n\n```diff\n{prose}\n```\n\nAnd the errors notes, rewrapped:\n\n```diff\n{rewrapped}\n```\n\nA sketch of the follow-up, with no headers:\n\n```diff\n- rows = parse(text)\n+ rows = parse(text, strict=True)\n```', ['parser'], uuid='u-pa-2')
+    message('reply', 20, f'Fix written: the tokenizer now carries quote state across line breaks.\n\n```diff\n{fix}```\n\nAnd the new tests:\n\n```diff\n{long}\n```\n\nAnd the quoting notes, a paragraph to a line:\n\n```diff\n{prose}\n```\n\nAnd the errors notes, rewrapped:\n\n```diff\n{rewrapped}\n```\n\nAnd the limits notes, wrapped again with no word changed:\n\n```diff\n{limits}\n```\n\nA sketch of the follow-up, with no headers:\n\n```diff\n- rows = parse(text)\n+ rows = parse(text, strict=True)\n```', ['parser'], uuid='u-pa-2')
     m = message('reply', 14, 'Here is the follow-up against the upstream checkout, with the whole file behind it:\n\n```diff-files\nold: ../upstream/src/csv/steps.py\nnew: src/csv/steps.py\n```\n\nAnd a file only this checkout has:\n\n```diff-files\nold: ../upstream/src/csv/new.py\nnew: src/csv/steps.py\n```', ['parser'], uuid='u-pa-4')
     m['files'] = {'../upstream/src/csv/steps.py': snap(OLD_FILE), 'src/csv/steps.py': snap(NEW_FILE), '../upstream/src/csv/new.py': {'missing': True}}
     message('reply', 13, 'I put a report of the benchmark runs in [the shared folder](shared:bench/): [the summary](shared:bench/summary.md) has the table, and the raw timings are in [timings.csv](shared:bench/data/timings.csv).', ['parser'], uuid='u-pa-5')
