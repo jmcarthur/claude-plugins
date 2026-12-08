@@ -108,8 +108,12 @@ in the folder.
 that's clearer than a paragraph. Press a diagram to open it full size. On a
 phone, you can scroll sideways across a wide one.
 
+**Charts.** Claude can draw a line, bar, area or scatter chart from a table of
+numbers. Hover over or tap a chart to read the values there, and press **Data**
+to see the numbers as a table.
+
 <table><tr>
-<td><img src="../media/threads-tour/7-diagrams-desktop.gif" width="560" alt="Claude answers with a flowchart and a formula; the diagram's source is shown, then the diagram opens larger."></td>
+<td><img src="../media/threads-tour/7-diagrams-desktop.gif" width="560" alt="Claude answers with a flowchart and a formula; the diagram's source is shown, then the diagram opens larger. Then Claude charts a year of spending against the budget; a month's values show under the pointer, and Data shows the numbers as a table."></td>
 <td><img src="../media/threads-tour/7-diagrams-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 

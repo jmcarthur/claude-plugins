@@ -37,6 +37,8 @@ function world(on: On) {
     contexts: [] as (readonly string[] | undefined)[],
     // While set, a prompt a plugin sends as the person's waits for it, as one sent over a running turn does.
     hold: undefined as Promise<void> | undefined,
+    // Each prompt a plugin began to submit, whether or not it has entered.
+    begun: [] as string[],
     // While set, a Stop stands, as after the person interrupts a turn: Claude Code drops every prompt a
     // plugin submits, resolving with this reason rather than rejecting.
     stopped: undefined as string | undefined,
@@ -79,6 +81,7 @@ function world(on: On) {
     return { value: { isPlaced: true } } as never;
   });
   on("prompt.submit", async ($, e) => {
+    if (e.origin?.kind === "plugin") seen.begun.push(e.text);
     if (e.origin?.kind === "plugin") await seen.hold;
     if (e.origin?.kind === "plugin" && seen.stopped !== undefined)
       return { drop: seen.stopped };
@@ -321,7 +324,9 @@ test("a person's prompt brings each section that changed since the session's sys
   expect(every).toHaveLength(3);
   expect(every[0]).toContain('replaces its "Threads" section');
   expect(every[1]).toContain('replaces its "Showing diffs" section');
-  expect(every[2]).toContain('replaces its "Diagrams and math" section');
+  expect(every[2]).toContain(
+    'replaces its "Diagrams, charts and math" section',
+  );
   expect(await sent("again", "p6")).toEqual([]);
 });
 
@@ -3506,7 +3511,11 @@ test("a message the browser queued reaches Claude as the person's own prompt, an
   expect(seen.origins).toContainEqual(
     expect.objectContaining({ kind: "plugin", asUser: true }),
   );
-  expect(ran.map((a) => a.slice(-3))).toEqual([["ack", ID, "7"]]);
+  // The follower claims the message, so that the page can no longer discard it, then submits and acks it.
+  expect(ran.map((a) => a.slice(-3))).toEqual([
+    ["claim", ID, "7"],
+    ["ack", ID, "7"],
+  ]);
 });
 
 // A real wait, for a test that lets the follower run.
@@ -3723,8 +3732,8 @@ test("an answer the browser queued counts as on its way until its prompt row arr
   });
   const ran: string[][] = [];
   on("process.run", async ($, e) => {
-    // The shared folder the start makes is no part of the outbox's work.
-    if (!e.argv.includes("shared") && !e.argv.includes("book"))
+    // The shared folder the start makes is no part of the outbox's work, and the claim no part of this test.
+    if (["shared", "book", "claim"].every((x) => !e.argv.includes(x)))
       ran.push([...e.argv]);
     // No book file: the book stays in the store, where the test reads it.
     const exitCode = e.argv.includes("book") ? 1 : 0;
@@ -3772,6 +3781,164 @@ test("an answer the browser queued counts as on its way until its prompt row arr
   expect(JSON.stringify(await revise())).toContain("Revised q1");
 });
 
+test("messages the browser queues while a turn runs wait in the outbox, their answers on their way, and go in together once the turn ends", async ($, on) => {
+  const { seen } = world(on);
+  on("turn.start", async ($, e) => e as never);
+  on("turn.complete", async () => ({ text: "" }));
+  let spawns = 0;
+  // Each follower is printed what nobody has acked, once the question is asked.
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    spawns++;
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 3, "text": "[[db]] q1: SQLite"}\n{"id": 4, "text": "[[db]] And the cache?"}\n',
+    } as never;
+    for (;;) await wait(1000);
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    if (["shared", "book"].every((x) => !e.argv.includes(x)))
+      ran.push(e.argv.slice(-3));
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  await $.turn.start({ turnId: "turn-1" } as never);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  print();
+  await wait(100);
+  // Not claimed, so the page can still discard it; its answer counts as on its way.
+  expect(ran).toEqual([]);
+  expect(seen.prompts).toEqual([]);
+  const revise = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store, JSON or SQLite?",
+    revise: "q1",
+    changed: "Names both.",
+  } as never);
+  expect(JSON.stringify(revise)).toContain(
+    "q1 has the user's answer on its way",
+  );
+  // The turn ends. Neither submission enters before both have begun: they go back to back, which Claude
+  // Code takes as one turn.
+  let release = () => {};
+  seen.hold = new Promise<void>((resolve) => (release = resolve));
+  await $.turn.complete({
+    turnId: "turn-1",
+    reason: "answer",
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+  } as never);
+  for (let i = 0; i < 200 && seen.begun.length < 2; i++) await wait(10);
+  expect(seen.begun).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
+  expect(seen.prompts).toEqual([]);
+  release();
+  for (let i = 0; i < 200 && ran.length < 4; i++) await wait(10);
+  expect(spawns).toBe(2);
+  expect(ran).toEqual([
+    ["claim", ID, "3"],
+    ["claim", ID, "4"],
+    ["ack", ID, "3"],
+    ["ack", ID, "4"],
+  ]);
+  expect(seen.prompts).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
+});
+
+test("a message the page discarded is not submitted, and its discarded entry takes its answer back", async ($, on) => {
+  const { seen, store, clock } = world(on);
+  on("turn.start", async ($, e) => e as never);
+  on("turn.complete", async () => ({ text: "" }));
+  const gate = (() => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  })();
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 3, "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    await gate.opened;
+    yield {
+      stream: "stdout",
+      text: '{"id": 4, "kind": "discarded", "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    for (;;) await wait(1000);
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    if (["shared", "book"].every((x) => !e.argv.includes(x)))
+      ran.push(e.argv.slice(-3));
+    // No book file: the book stays in the store. The page discarded message 3 first.
+    const exitCode =
+      e.argv.includes("book") || e.argv.includes("claim") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  // While the turn runs, the follower counts the answer as on its way.
+  await $.turn.start({ turnId: "turn-1" } as never);
+  print();
+  type Kept = { questions: { id: string; onItsWay?: true; sent?: unknown }[] };
+  // The book reaches the store once it is saved.
+  const q1 = () =>
+    (store.get(`book:${ID}`) as Kept | undefined)?.questions.find(
+      (q) => q.id === "q1",
+    );
+  for (let i = 0; i < 200 && !q1()?.onItsWay; i++) {
+    await clock.advance(5_000);
+    await wait(10);
+  }
+  expect(q1()?.onItsWay).toBe(true);
+  // The turn ends, and the claim finds the message gone: nothing is submitted.
+  await $.turn.complete({
+    turnId: "turn-1",
+    reason: "answer",
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+  } as never);
+  for (let i = 0; i < 200 && ran.length === 0; i++) await wait(10);
+  await wait(30);
+  expect(ran).toEqual([["claim", ID, "3"]]);
+  expect(seen.prompts).toEqual([]);
+  // The discarded entry takes the answer back, and is acked.
+  gate.open();
+  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
+  expect(ran[1]).toEqual(["ack", ID, "4"]);
+  await clock.advance(5_000);
+  expect(q1()?.onItsWay).toBeUndefined();
+  expect(q1()?.sent).toBeUndefined();
+});
+
 test("read marks and drafts the browser queued apply to the book and the cards, and a message answering a drafted question goes as the browser wrote it", async ($, on) => {
   const { seen, store, clock } = world(on);
   const gates = [0, 1].map(() => {
@@ -3789,8 +3956,8 @@ test("read marks and drafts the browser queued apply to the book and the cards, 
   });
   const ran: string[][] = [];
   on("process.run", async ($, e) => {
-    // The shared folder the start makes is no part of the outbox's work.
-    if (!e.argv.includes("shared") && !e.argv.includes("book"))
+    // The shared folder the start makes is no part of the outbox's work, and the claim no part of this test.
+    if (["shared", "book", "claim"].every((x) => !e.argv.includes(x)))
       ran.push([...e.argv]);
     // No book file: the book stays in the store, where the test reads it.
     const exitCode = e.argv.includes("book") ? 1 : 0;

@@ -1005,6 +1005,24 @@
       .held {
         color: var(--ox);
       }
+      /* A message discarded from the page: kept where it was sent, dim. */
+      .msg.gone .body,
+      .ph .pm.gone,
+      .crow.you.gone .cb {
+        opacity: 0.55;
+      }
+      .msg.gone .body,
+      .crow.you.gone .cb {
+        border: 1px dashed var(--line2);
+        border-radius: var(--r);
+        padding: 8px 12px;
+      }
+      .ph .pm.gone {
+        border-style: dashed;
+      }
+      .gonetag {
+        font-weight: 600;
+      }
       .discard {
         font: inherit;
         color: var(--t2);
@@ -1790,7 +1808,8 @@
         color: var(--t3);
         font-style: italic;
       }
-      .diff .dbtn {
+      .diff .dbtn,
+      .mmd .dbtn {
         margin-right: 8px;
         padding: 1px 8px;
         border: 1px solid var(--line2);
@@ -1802,7 +1821,8 @@
           system-ui,
           sans-serif;
       }
-      .diff .dbtn[aria-pressed="true"] {
+      .diff .dbtn[aria-pressed="true"],
+      .mmd .dbtn[aria-pressed="true"] {
         border-color: var(--blue);
       }
       .diff .dnote {
@@ -2170,6 +2190,107 @@
         width: 100%;
         height: auto;
         max-width: none !important;
+      }
+      .chart .chartsvg {
+        padding: 4px 8px 8px;
+        overflow-x: auto;
+      }
+      .chart .chartsvg figure {
+        margin: 0;
+      }
+      .chart .chartsvg h2 {
+        margin: 0 0 6px;
+        font:
+          600 13px/1.4 Inter,
+          system-ui,
+          sans-serif;
+        color: var(--ink);
+      }
+      .chart .chartsvg svg[data-chart] {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        color: var(--t2);
+        touch-action: pan-y;
+      }
+      .chart .chartsvg [class$="-swatches"] {
+        color: var(--t2);
+        font:
+          11px/1.4 Inter,
+          system-ui,
+          sans-serif;
+      }
+      .charttab {
+        max-height: 360px;
+        overflow: auto;
+        padding: 4px 8px 8px;
+      }
+      .charttab table {
+        border-collapse: collapse;
+        font:
+          12px/1.5 Inter,
+          system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      .charttab th,
+      .charttab td {
+        padding: 2px 10px;
+        border-bottom: 1px solid var(--line2);
+        text-align: left;
+        white-space: nowrap;
+      }
+      .charttab th {
+        position: sticky;
+        top: 0;
+        background: var(--card);
+        color: var(--t2);
+        font-weight: 600;
+      }
+      .charttab .num {
+        text-align: right;
+      }
+      #charttip {
+        position: fixed;
+        z-index: 60;
+        padding: 6px 8px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+        box-shadow: 0 2px 8px var(--shadow);
+        color: var(--ink);
+        font:
+          12px/1.5 Inter,
+          system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+      #charttip .ctx {
+        color: var(--t3);
+      }
+      #charttip .cts {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      #charttip .cts i {
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+      }
+      #charttip .cts b {
+        margin-left: auto;
+        padding-left: 10px;
+        font-weight: 600;
+      }
+      #chartrule {
+        position: fixed;
+        z-index: 59;
+        width: 1px;
+        background: var(--ring);
+        pointer-events: none;
       }
       .mmd pre.code {
         margin: 0;
@@ -4267,11 +4388,12 @@
         true,
       );
 
-      // The libraries for math and diagrams come from the server, which fills in the tag naming
-      // their contents; each loads the first time a message needs it, then draws everything again.
+      // The libraries for math, diagrams and charts come from the server, which fills in the tag
+      // naming their contents; each loads the first time a message needs it, then draws everything
+      // again. A library that needs another is asked for once that one has loaded.
       const VENDOR = "/vendor/__VENDOR_TAG__";
       const LIBS = {};
-      function lib(name, css) {
+      function lib(name, css, file = `${name}/${name}.min.js`) {
         const l = LIBS[name];
         if (l) return l.ready ? window[name] : null;
         LIBS[name] = { ready: false };
@@ -4282,7 +4404,7 @@
           document.head.append(link);
         }
         const script = document.createElement("script");
-        script.src = `${VENDOR}/${name}/${name}.min.js`;
+        script.src = `${VENDOR}/${file}`;
         script.onload = () => {
           LIBS[name].ready = true;
           rerender();
@@ -4402,6 +4524,355 @@
         return `<div class="dpback" data-act="diffpopclose"></div><div class="dpop mmdpop" role="dialog" aria-label="Diagram"><div class="dpbar"><span>Diagram</span><button type="button" class="dbtn" data-act="diffpopclose">Close</button></div><div class="dpbody">${body}</div></div>`;
       }
 
+      // A chart from a ```chart block: optional `key: value` lines (kind, title, x, y), then CSV with
+      // a header row. The first column is x; each other column is a series, drawn by Observable
+      // Plot in the page's theme. Data shows the numbers as a table; hovering or tapping the chart
+      // shows the row nearest the pointer.
+      const CHART_KINDS = ["line", "bar", "stacked bar", "area", "scatter"];
+      // The categorical colors in a fixed order, one set per theme (checked against the card's
+      // color for colorblind separation).
+      const CHART_COLORS = {
+        light:
+          "#257de0 #f47230 #00b894 #f2a600 #ee7fac #008a17 #6a4ce2 #ec4647",
+        dark: "#338ced #e76624 #00a888 #d28e05 #e24d8b #0aac23 #9887ef #eb6263",
+      };
+      const CHARTS = new Map();
+      const CHART_DATA = new Set();
+      // The drawing each chart on the page shows, by its key, for the pointer.
+      const CHART_LIVE = new Map();
+      // The width charts are drawn at: that of the widest place one shows, measured after drawing.
+      let chartW = 560;
+      const CHART_DATE =
+        /^\d{4}-\d{2}(-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?)?$/;
+      // A cell as a number, or null when it holds none.
+      const chartNum = (s) => {
+        const t = s.trim().replace(/^\+/, "");
+        if (!t || !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t)) return null;
+        return Number(t);
+      };
+      // Splits a CSV line at commas outside double quotes.
+      function csvRow(line) {
+        const out = [];
+        let cell = "";
+        let quoted = false;
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (quoted) {
+            if (c === '"' && line[i + 1] === '"') {
+              cell += c;
+              i++;
+            } else if (c === '"') quoted = false;
+            else cell += c;
+          } else if (c === '"' && !cell.trim()) {
+            cell = "";
+            quoted = true;
+          } else if (c === ",") {
+            out.push(cell.trim());
+            cell = "";
+          } else cell += c;
+        }
+        out.push(cell.trim());
+        return out;
+      }
+      // The block read: {opts, head, rows, xType, series} or {error, head, rows} with what could be read.
+      function parseChart(src) {
+        const lines = src.split("\n").filter((l) => l.trim());
+        const opts = {};
+        let i = 0;
+        for (; i < lines.length; i++) {
+          const m = /^\s*(kind|title|x|y)\s*:\s*(.*?)\s*$/i.exec(lines[i]);
+          if (!m) break;
+          opts[m[1].toLowerCase()] = m[2];
+        }
+        const head = i < lines.length ? csvRow(lines[i]) : [];
+        const rows = lines.slice(i + 1).map(csvRow);
+        const fail = (error) => ({ error, head, rows });
+        if (head.length < 2)
+          return fail("it needs a header row of at least two columns.");
+        if (!rows.length) return fail("it has no rows of data.");
+        if (head.length > 9) return fail("it draws at most 8 series.");
+        const kind = opts.kind?.toLowerCase().replace(/\s+/g, " ");
+        if (kind && !CHART_KINDS.includes(kind))
+          return fail(
+            `it has no kind "${opts.kind}" (${CHART_KINDS.join(", ")}).`,
+          );
+        const xs = rows.map((r) => r[0] ?? "");
+        const xType = xs.every((x) => chartNum(x) !== null)
+          ? "number"
+          : xs.every((x) => CHART_DATE.test(x))
+            ? "date"
+            : "text";
+        const series = head.slice(1);
+        for (const [j, name] of series.entries())
+          if (!rows.some((r) => chartNum(r[j + 1] ?? "") !== null))
+            return fail(`the column "${name}" holds no numbers.`);
+        opts.kind = kind || (xType === "text" ? "bar" : "line");
+        // Dates without times are days, read and shown in UTC so that no time zone moves them.
+        const utc = xType === "date" && xs.every((x) => x.length <= 10);
+        return { opts, head, rows, xType, utc, series };
+      }
+      const chartX = (x, xType) =>
+        xType === "number" ? Number(x) : xType === "date" ? new Date(x) : x;
+      // The chart drawn in a theme at a width: {html, ...what the pointer needs} or {error}.
+      function drawChart(c, theme, width) {
+        const Plot = window.Plot;
+        const { opts, rows, xType, series } = c;
+        const kind = opts.kind;
+        const band = kind === "bar" || kind === "stacked bar";
+        const long = [];
+        for (const r of rows)
+          for (const [j, s] of series.entries()) {
+            const v = chartNum(r[j + 1] ?? "");
+            long.push({
+              x: band ? r[0] : chartX(r[0], xType),
+              s,
+              v,
+              i: (long.length / series.length) | 0,
+            });
+          }
+        const color = {
+          domain: series,
+          range: CHART_COLORS[theme].split(" "),
+          legend: series.length > 1,
+        };
+        const z = series.length > 1 ? "s" : undefined;
+        const fill = series.length > 1 ? "s" : color.range[0];
+        const grouped = kind === "bar" && series.length > 1;
+        // Categories in the order the rows give them.
+        const order = [...new Set(rows.map((r) => r[0]))];
+        const marks = [];
+        if (kind === "line")
+          marks.push(
+            Plot.lineY(long, {
+              x: "x",
+              y: "v",
+              z,
+              stroke: fill,
+              strokeWidth: 2,
+            }),
+            ...(rows.length <= 24
+              ? [Plot.dot(long, { x: "x", y: "v", fill, r: 3 })]
+              : []),
+          );
+        else if (kind === "area")
+          marks.push(
+            Plot.areaY(long, { x: "x", y: "v", z, fill, fillOpacity: 0.85 }),
+          );
+        else if (kind === "scatter")
+          marks.push(Plot.dot(long, { x: "x", y: "v", fill, r: 4 }));
+        else if (grouped)
+          marks.push(
+            Plot.barY(long, { fx: "x", x: "s", y: "v", fill: "s", inset: 1 }),
+          );
+        else
+          marks.push(
+            Plot.barY(long, { x: "x", y: "v", fill, inset: 1, rx: 2 }),
+          );
+        if (kind !== "line" && kind !== "scatter") marks.push(Plot.ruleY([0]));
+        const xLabel = opts.x ?? c.head[0];
+        const yLabel = opts.y ?? (series.length === 1 ? series[0] : null);
+        const plot = Plot.plot({
+          title: opts.title || undefined,
+          width,
+          height: Math.round(Math.min(360, Math.max(220, width * 0.55))),
+          marginLeft: 48,
+          marginBottom: 40,
+          style: {
+            background: "transparent",
+            fontFamily: "Inter, system-ui, sans-serif",
+            fontSize: "11px",
+            overflow: "visible",
+          },
+          color,
+          x: grouped
+            ? { axis: null, padding: 0.05 }
+            : {
+                label: xLabel,
+                labelAnchor: "center",
+                ...(band ? { padding: 0.3, domain: order } : {}),
+                ...(c.utc && !band ? { type: "utc" } : {}),
+              },
+          ...(grouped
+            ? {
+                fx: {
+                  label: xLabel,
+                  labelAnchor: "center",
+                  padding: 0.25,
+                  domain: order,
+                },
+              }
+            : {}),
+          y: { label: yLabel, grid: true, nice: true },
+          marks,
+        });
+        const svg = [
+          ...(plot.tagName === "svg" ? [plot] : plot.querySelectorAll("svg")),
+        ].find((s) => +s.getAttribute("width") === width);
+        svg?.setAttribute("data-chart", "");
+        // The x position of each row's x, for the pointer.
+        const sx = plot.scale(grouped ? "fx" : "x");
+        const sy = plot.scale("y");
+        const at = (x) => sx.apply(x) + (sx.bandwidth ? sx.bandwidth / 2 : 0);
+        const xsAt = rows.map((r) => at(band ? r[0] : chartX(r[0], xType)));
+        const pts =
+          kind === "scatter"
+            ? long
+                .filter((p) => p.v !== null)
+                .map((p) => ({ px: sx.apply(p.x), py: sy.apply(p.v), p }))
+            : null;
+        const wrap = document.createElement("div");
+        wrap.append(plot);
+        return {
+          html: wrap.innerHTML,
+          width,
+          xsAt,
+          pts,
+          top: sy.range[1],
+          bottom: sy.range[0],
+          colors: color.range,
+        };
+      }
+      // The drawing of a block for this theme and width, cached; null until Plot loads.
+      function chart(src) {
+        const theme = isDark() ? "dark" : "light";
+        const key = `${theme}|${chartW}|${src}`;
+        let found = CHARTS.get(key);
+        if (found) return found;
+        const d3 = lib("d3");
+        const Plot = d3 && lib("Plot", null, "plot/plot.umd.min.js");
+        if (LIBS.d3?.failed || LIBS.Plot?.failed)
+          return { error: "the chart library could not be loaded." };
+        const c = parseChart(src);
+        if (c.error) found = c;
+        else if (!Plot) return { ...c, pending: true };
+        else
+          try {
+            found = { ...c, ...drawChart(c, theme, chartW) };
+          } catch (e) {
+            found = { ...c, error: String(e?.message || e) };
+          }
+        if (CHARTS.size > 300) CHARTS.clear();
+        CHARTS.set(key, found);
+        return found;
+      }
+      function chartTable(head, rows) {
+        const n = head.length;
+        const cell = (s, tag) =>
+          `<${tag}${chartNum(s ?? "") !== null ? ' class="num"' : ""}>${esc(s ?? "")}</${tag}>`;
+        return `<div class="charttab"><table><thead><tr>${head.map((h) => cell(h, "th")).join("")}</tr></thead><tbody>${rows
+          .map(
+            (r) =>
+              `<tr>${Array.from({ length: Math.max(n, r.length) }, (_, j) => cell(r[j], "td")).join("")}</tr>`,
+          )
+          .join("")}</tbody></table></div>`;
+      }
+      function chartHtml(src) {
+        const id = diffKey(src);
+        const found = chart(src);
+        if (CHART_LIVE.size > 500) CHART_LIVE.clear();
+        CHART_LIVE.set(id, found);
+        const table = found.head ? chartTable(found.head, found.rows) : "";
+        if (found.error)
+          return `<div class="mmd chart" data-k="chart-${id}"><div class="mmderr">This chart could not be drawn: ${esc(found.error)}</div>${table || `<pre class="code"><code>${esc(src)}</code></pre>`}</div>`;
+        const showData = CHART_DATA.has(id) || found.pending;
+        const bar = found.pending
+          ? ""
+          : `<div class="mmdbar"><button type="button" class="dbtn" data-act="chartdata" data-id="${id}" aria-pressed="${showData}">Data</button></div>`;
+        return `<div class="mmd chart" data-k="chart-${id}">${bar}${showData ? table : `<div class="chartsvg" data-chart-id="${id}">${found.html}</div>`}</div>`;
+      }
+
+      // The row nearest the pointer (the point, in a scatter plot), shown beside it, with a line
+      // across the plot at its x in a line or area chart.
+      function chartPoint(e) {
+        const svg = e.target.closest?.(".chartsvg svg[data-chart]");
+        const c =
+          svg && CHART_LIVE.get(svg.closest(".chartsvg").dataset.chartId);
+        if (!c?.xsAt) return chartTipHide();
+        const box = svg.getBoundingClientRect();
+        const k = box.width / c.width;
+        const px = (e.clientX - box.left) / k;
+        const py = (e.clientY - box.top) / k;
+        let rows;
+        let lineX = null;
+        if (c.pts) {
+          let best = null;
+          let bd = 24 / k;
+          for (const p of c.pts) {
+            const d = Math.hypot(p.px - px, p.py - py);
+            if (d < bd) ((bd = d), (best = p));
+          }
+          if (!best) return chartTipHide();
+          const r = c.rows[best.p.i];
+          rows = [
+            [c.head[0], r[0] ?? ""],
+            [best.p.s, r[c.series.indexOf(best.p.s) + 1], best.p.s],
+          ];
+        } else {
+          let i = 0;
+          for (let j = 1; j < c.xsAt.length; j++)
+            if (Math.abs(c.xsAt[j] - px) < Math.abs(c.xsAt[i] - px)) i = j;
+          const r = c.rows[i];
+          rows = [
+            [c.head[0], r[0] ?? ""],
+            ...c.series.map((s, j) => [s, r[j + 1] ?? "", s]),
+          ];
+          if (c.opts.kind === "line" || c.opts.kind === "area")
+            lineX = c.xsAt[i];
+        }
+        let tip = document.getElementById("charttip");
+        if (!tip) {
+          tip = document.createElement("div");
+          tip.id = "charttip";
+          tip.setAttribute("role", "status");
+          const rule = document.createElement("div");
+          rule.id = "chartrule";
+          document.body.append(tip, rule);
+        }
+        tip.innerHTML = rows
+          .map(([name, v, s], j) =>
+            j === 0
+              ? `<div class="ctx">${esc(name)} <b>${esc(v)}</b></div>`
+              : `<div class="cts"><i style="background:${c.colors[c.series.indexOf(s)]}"></i><span>${esc(name)}</span><b>${esc(v === "" ? "–" : v)}</b></div>`,
+          )
+          .join("");
+        tip.hidden = false;
+        const w = tip.offsetWidth;
+        const h = tip.offsetHeight;
+        const left =
+          e.clientX + 14 + w > innerWidth ? e.clientX - 14 - w : e.clientX + 14;
+        tip.style.left = `${Math.max(4, left)}px`;
+        tip.style.top = `${Math.max(4, Math.min(e.clientY - h / 2, innerHeight - h - 4))}px`;
+        const rule = document.getElementById("chartrule");
+        rule.hidden = lineX === null;
+        if (lineX !== null) {
+          rule.style.left = `${box.left + lineX * k}px`;
+          rule.style.top = `${box.top + c.top * k}px`;
+          rule.style.height = `${(c.bottom - c.top) * k}px`;
+        }
+      }
+      function chartTipHide() {
+        for (const id of ["charttip", "chartrule"]) {
+          const el = document.getElementById(id);
+          if (el) el.hidden = true;
+        }
+      }
+      document.addEventListener("pointermove", chartPoint);
+      document.addEventListener("pointerdown", chartPoint);
+      document.addEventListener("scroll", chartTipHide, true);
+      addEventListener("resize", () => rerender());
+      // Charts are drawn as wide as the widest place one shows; measured after each drawing.
+      function measureCharts() {
+        let w = 0;
+        for (const el of document.querySelectorAll(".mmd.chart"))
+          w = Math.max(w, el.clientWidth - 18);
+        if (!w) return;
+        const want = Math.min(800, Math.max(280, Math.floor(w / 40) * 40));
+        if (want !== chartW) {
+          chartW = want;
+          rerender();
+        }
+      }
+
       function md(src) {
         const lines = String(src ?? "")
           .replace(/\r\n?/g, "\n")
@@ -4428,15 +4899,17 @@
             out.push(
               lang === "mermaid"
                 ? mermaidHtml(body)
-                : lang === "math"
-                  ? `<div class="math-block">${mathHtml(body, true)}</div>`
-                  : lang === "diff-files"
-                    ? diffFilesHtml(body)
-                    : lang === "diff" ||
-                        lang === "patch" ||
-                        (!lang && looksLikeDiff(body))
-                      ? diffHtml(body)
-                      : `<pre class="code"><code>${esc(body)}</code></pre>`,
+                : lang === "chart"
+                  ? chartHtml(body)
+                  : lang === "math"
+                    ? `<div class="math-block">${mathHtml(body, true)}</div>`
+                    : lang === "diff-files"
+                      ? diffFilesHtml(body)
+                      : lang === "diff" ||
+                          lang === "patch" ||
+                          (!lang && looksLikeDiff(body))
+                        ? diffHtml(body)
+                        : `<pre class="code"><code>${esc(body)}</code></pre>`,
             );
           } else if (
             (m = /^\s*\$\$(.*)$/.exec(line)) &&
@@ -4888,6 +5361,8 @@
       };
       let DRAFTS = {};
       let OUT = [];
+      // The messages sent from the page and discarded there, oldest first, which it keeps showing, dim.
+      let GONE = [];
       let OUTIDS = new Set();
       let QS = new Map();
       let TS = new Map();
@@ -4912,6 +5387,7 @@
             seen.add(m.id);
             OUT.push(m);
           }
+        GONE = [...(d?.discarded || [])].sort((a, b) => a.at - b.at);
         OUTIDS = new Set();
         const re = new RegExp(ANSWER, "gm");
         for (const m of OUT)
@@ -5638,16 +6114,18 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${mine ? "You" : "Claude"}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
       }
 
-      // Where a message sent from the page is: still being sent to the server, or queued there until the
-      // session takes it.
-      // A queued message's state; while Claude Code refuses the session's messages, as after an
-      // interrupt, the reason, and a button that takes the message out of the queue.
-      const outState = (m) =>
-        m.sending
-          ? "Sending…"
-          : S.data?.held
-            ? `<span class="held">Held: Claude Code refused it (${esc(S.data.held.reason)}). It goes in once a turn ends; after an interrupt, type in the terminal first.</span><button type="button" class="discard" data-act="discard" data-out="${m.id}">Discard</button>`
-            : "Waiting to be delivered";
+      // Where a message sent from the page is: still being sent to the server, queued there until the
+      // session takes it, or taken and on its way into Claude Code. While the session's hooks have not
+      // taken it, a button takes it out of the queue: they keep it there while a turn runs, and while
+      // Claude Code refuses the session's messages, as after an interrupt, with the reason.
+      const outState = (m) => {
+        if (m.sending) return "Sending…";
+        if (m.taken) return "Going in…";
+        const discard = `<button type="button" class="discard" data-act="discard" data-out="${m.id}">Discard</button>`;
+        if (S.data?.held)
+          return `<span class="held">Held: Claude Code refused it (${esc(S.data.held.reason)}). ${/stopped|interrupt/i.test(S.data.held.reason) ? "Most likely a turn was interrupted: after that, Claude Code takes no plugin's message until you send one yourself, and this one goes in after that turn." : "It goes in once a turn ends."}</span>${discard}`;
+        return `<span>${S.data?.working ? "Goes in when Claude's turn ends" : "Waiting to be delivered"}</span>${discard}`;
+      };
 
       // A box's Send button, which says Sending, busy and inert, while its message goes to the server.
       function sendButton(from, cls, attrs, isEmpty, label) {
@@ -5665,6 +6143,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           .join("");
       }
 
+      // A message discarded from the page, where its time puts it: dim, and marked so.
+      const goneNote = (m) =>
+        `<span class="gonetag">Discarded</span> at ${clock(m.discarded)}: Claude never saw it`;
+      function goneHtml(m) {
+        return S.phone
+          ? `<div class="pm mine gone" data-k="gone-${m.id}"><div class="hd"><strong>You</strong> · ${clock(m.at)}</div>${promptBody(m.text)}<div class="also">${goneNote(m)}</div></div>`
+          : `<div class="msg mine gone" data-k="gone-${m.id}"><strong class="who">You</strong><span class="when">${clock(m.at)}</span><div class="body">${promptBody(m.text)}<div class="also">${goneNote(m)}</div></div></div>`;
+      }
+
       function flowHtml(t, cardFn) {
         const entries = historyOf(BOOK, t.id);
         const un = entries.filter((x) => !isRead(BOOK, t, x));
@@ -5679,7 +6166,16 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           if (evs.length) out.push(`<div class="evs">${evs.join("")}</div>`);
           evs = [];
         };
+        const gone = GONE.filter((m) => pendingThread(m.text) === t.id);
+        // The discarded messages sent before `at`, or all that are left.
+        const goneUntil = (at) => {
+          if (!gone.length || gone[0].at > at) return;
+          flush();
+          while (gone.length && gone[0].at <= at)
+            out.push(goneHtml(gone.shift()));
+        };
         for (const x of entries) {
+          goneUntil(x.at);
           if (
             prev === null ? !sameDay(x.at, Date.now()) : !sameDay(prev, x.at)
           ) {
@@ -5714,6 +6210,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
         }
         flush();
+        goneUntil(Infinity);
         for (const q of BOOK.questions)
           if (q.thread === t.id && !done.has(q.id)) out.push(cardFn(q));
         out.push(pendingHtml(t));
@@ -5984,6 +6481,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         };
         let lastDay = null;
         const revs = {};
+        // The discarded messages, each where its time puts it, from the first item shown on.
+        const firstAt = items
+          .map((it) => (it.type === "ev" ? it.at : it.r.ms))
+          .find((at) => at);
+        const gone = GONE.filter(
+          (m) => !hiddenEarlier || firstAt === undefined || m.at >= firstAt,
+        );
+        const goneRow = (m) =>
+          `<div class="crow you gone" data-k="cgone-${m.id}"><span class="tc0"><strong>You</strong>${clock(m.at)}</span><div class="cb">${promptBody(m.text, { about: false })}<div class="also">${goneNote(m)}</div></div></div>`;
         for (const it of items) {
           if (it.type === "row" && it.r.kind === "tool") {
             run.push(it);
@@ -5991,6 +6497,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
           flushTools();
           const at = it.type === "ev" ? it.at : it.r.ms;
+          while (at && gone.length && gone[0].at <= at)
+            out.push(goneRow(gone.shift()));
           if (
             at &&
             (lastDay === null
@@ -6031,6 +6539,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           );
         }
         flushTools();
+        for (const m of gone) out.push(goneRow(m));
         // What the person sent from the page and the conversation does not hold yet.
         const prompts = items.filter(
           (it) => it.type === "row" && it.r.kind === "prompt",
@@ -6135,13 +6644,21 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!s.behind || !s.reloads) return "";
         return `<button type="button" class="sreload behind" data-act="reload" data-s="${esc(s.session)}" title="Run /reload-plugins in this session once it is idle">Reload plugins</button>`;
       }
-      // Takes a held message out of the outbox, so that it never goes in.
+      // Takes a message out of the outbox, so that it never goes in, unless the session's hooks took it
+      // first.
       async function discardOut(id) {
         try {
-          await post(
-            `/s/${encodeURIComponent(S.sessionId)}/outbox/${id}/ack`,
+          const r = await post(
+            `/s/${encodeURIComponent(S.sessionId)}/outbox/${id}/discard`,
             {},
           );
+          if (r?.taken)
+            toast("Too late to discard: the message is going in to Claude.");
+          // The page's own copy, which shows a message until its prompt row comes, goes too.
+          else {
+            S.pending = S.pending.filter((p) => p.id !== id);
+            render();
+          }
         } catch {
           toast("Could not discard the message.");
         }
@@ -6537,6 +7054,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         renderPeek();
         renderDiffPop();
         renderShared();
+        measureCharts();
         if (S.sessionId && S.data) {
           const key = viewKey();
           if (S.scrolled !== key) {
@@ -7174,6 +7692,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             break;
           case "sharedsrc":
             if (S.shared) S.shared.source = !S.shared.source;
+            render();
+            break;
+          case "chartdata":
+            if (CHART_DATA.has(el.dataset.id)) CHART_DATA.delete(el.dataset.id);
+            else CHART_DATA.add(el.dataset.id);
             render();
             break;
           case "mmdsrc":

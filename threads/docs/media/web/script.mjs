@@ -929,8 +929,8 @@ const steps = [
   },
   { click: '.shpop button[data-act="sharedclose"]', hold: 1000 },
 
-  // ---------------------------------------------------------------- 7. Diagrams and math
-  { video: "7-diagrams", title: "Diagrams and math" },
+  // ---------------------------------------------------------------- 7. Diagrams, charts and math
+  { video: "7-diagrams", title: "Diagrams, charts and math" },
   { scroll: "#compose", block: "end", hold: 600 },
   {
     type: "How does what's left carry over?",
@@ -971,6 +971,39 @@ const steps = [
   },
   { scroll: ".math-block >> nth=-1", block: "center", hold: 600 },
   { caption: "And it can write out math", at: ".math-block >> nth=-1" },
+  { scroll: "#compose", block: "end", hold: 600 },
+  {
+    type: "How did last year go, month by month?",
+    into: "#compose",
+    hold: 500,
+  },
+  { click: '[data-act="send"]', hold: 1200 },
+  {
+    claude: [
+      { wait: "30s" },
+      {
+        reply:
+          "[[html-report]]\nUnder budget in every month but two:\n\n```chart\ntitle: Spent against budget, 2025\ny: dollars\nmonth, budget, spent\n2025-01, 2400, 2310\n2025-02, 2400, 2050\n2025-03, 2400, 2280\n2025-04, 2400, 2190\n2025-05, 2400, 2620\n2025-06, 2400, 2240\n2025-07, 2400, 2150\n2025-08, 2400, 2710\n2025-09, 2400, 2120\n2025-10, 2400, 2060\n2025-11, 2400, 2230\n2025-12, 2400, 2380\n```\n\nMay and August went over, by $220 and $310.",
+      },
+      { working: false },
+      { read: "all" },
+    ],
+    hold: 1400,
+  },
+  { scroll: ".chart >> nth=-1", block: "center", hold: 600 },
+  { caption: "Claude can draw charts", at: ".chartsvg >> nth=-1" },
+  {
+    desktop: [{ hover: ".chartsvg svg >> nth=-1", hold: 2400 }],
+    phone: [
+      { caption: "Tap one to read its values" },
+      { click: ".chartsvg svg >> nth=-1", hold: 2400 },
+    ],
+  },
+  {
+    caption: "Hit Data to see the numbers",
+    at: '[data-act="chartdata"] >> nth=-1',
+  },
+  { click: '[data-act="chartdata"] >> nth=-1', hold: 2600 },
 ];
 
 export const script = {

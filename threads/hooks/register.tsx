@@ -41,6 +41,7 @@ import {
   notesOnly,
   noteQueued,
   clearOnItsWay,
+  unqueue,
   noteTyped,
   markRead,
   markRow,
@@ -248,12 +249,12 @@ const RETRY_MS = 1000;
 const writeFailed = ($: EngineInterface, what: string, error: unknown) => {
   if (/while ui\.render is being dispatched/.test(String(error)))
     $.ui.log(
-      `threads: could not ${what} during a drawing, tries again: ${String(error)}`,
+      `could not ${what} during a drawing, tries again: ${String(error)}`,
       {
         to: "debug",
       },
     );
-  else logOnce($, `threads could not ${what}: ${String(error)}`, what);
+  else logOnce($, `could not ${what}: ${String(error)}`, what);
 };
 
 // A drawing or prompt hook that failed (threw, or outran its budget) leaves its row, or the prompt, to
@@ -267,7 +268,7 @@ const hookFailed = <E, R>(
   const { kind, message } = next.error;
   logOnce(
     $,
-    `threads failed ${what} (${kind}${message === undefined ? "" : `: ${message}`}), and left it to the engine`,
+    `failed ${what} (${kind}${message === undefined ? "" : `: ${message}`}), and left it to the engine`,
     `${what}:${kind}`,
   );
   return next(e);
@@ -377,11 +378,11 @@ The threads web page draws a diff in a message, a question's context or an optio
 
 When both versions are on disk, prefer \`\`\`diff-files: it is the only kind the user can see in its whole context.`;
 
-// What else the web page draws: diagrams and math.
+// What else the web page draws: diagrams, charts and math.
 const DRAWING_ID = "threads:drawing";
-const DRAWING = `# Diagrams and math
+const DRAWING = `# Diagrams, charts and math
 
-The threads web page draws a \`\`\`mermaid block as a Mermaid diagram (a flowchart, a sequence, a state machine) with a button that shows its source, and draws TeX math as GitHub does: \`$$...$$\` on lines of its own or a \`\`\`math block for display math, \`$...$\` within a line, with each dollar against the math (\`$x^2$\`, never \`$ x $\`), so prices such as $5 stay text; write \`\\$\` for a dollar that must not start math. Draw a diagram wherever a flow, a structure or an order of steps is easier to see than to read, and write a formula as math; in the terminal both stay as written, so they add to the sentences around them rather than replace them.`;
+The threads web page draws a \`\`\`mermaid block as a Mermaid diagram (a flowchart, a sequence, a state machine) with a button that shows its source. It draws a \`\`\`chart block as a chart with a button that shows its data as a table: optional lines \`kind: line\`, \`bar\`, \`stacked bar\`, \`area\` or \`scatter\` (bar when the first column is text, line otherwise), \`title:\`, \`x:\` and \`y:\` (axis labels), then CSV with a header row, the first column x (numbers, dates such as 2026-03-01, or text) and each other column a series of numbers, at most 8; an empty cell is a gap. It draws TeX math as GitHub does: \`$$...$$\` on lines of its own or a \`\`\`math block for display math, \`$...$\` within a line, with each dollar against the math (\`$x^2$\`, never \`$ x $\`), so prices such as $5 stay text; write \`\\$\` for a dollar that must not start math. Draw a diagram wherever a flow, a structure or an order of steps is easier to see than to read, a chart wherever numbers are easier to compare as a picture than in a table, and write a formula as math; in the terminal all three stay as written, so they add to the sentences around them rather than replace them.`;
 
 // Where to put files for the user to browse, naming the session's own shared folder.
 const SHARED_ID = "threads:shared";
@@ -449,8 +450,8 @@ const keeping: { isStale: boolean; timer?: Timer; sessionId?: string } = {
 let following: { stop?: () => void } | undefined;
 // A follower that ended, or could not start, starts again this much later.
 const FOLLOW_RETRY_MS = 5000;
-// A follower holding a message that Claude Code refused tries again when a turn of the session ends, or
-// after this long without one.
+// A follower holding a message, which Claude Code refused or which waits for the running turn to end,
+// tries again when a turn of the session ends, or after this long without one.
 const HELD_RETRY_MS = 60_000;
 // Ends the wait of a follower holding a message, from turn.complete.
 let wakeHeld: (() => void) | undefined;
@@ -459,6 +460,16 @@ const retryHeld = () => {
   wakeHeld = undefined;
   wake?.();
 };
+// Whether a turn of the main conversation runs. The follower hands Claude Code no message meanwhile:
+// Claude Code would run it only once the turn ends, and could no longer give it back, while one the
+// outbox keeps the person can discard.
+let turnRuns = false;
+// What most likely made Claude Code refuse a message, for a reason that says the session was stopped:
+// after an interrupt it takes no plugin's message until the person sends one.
+const heldCause = (reason: string) =>
+  /stopped|interrupt/i.test(reason)
+    ? " Most likely you interrupted a turn: after that, Claude Code takes no plugin's message until you send one yourself."
+    : "";
 // Why this module's follower holds the session's messages, for the page as `held:<session id>`, or
 // undefined while none is held.
 let heldFor: string | undefined;
@@ -482,10 +493,10 @@ async function noteHeld(
   }
   if (reason !== undefined && was === undefined) {
     $.ui.log(
-      `threads: Claude Code refused a message from the web page (${reason}). It stays queued and goes in after the next turn you start.`,
+      `Claude Code refused a message from the web page (${reason}).${heldCause(reason)} It stays queued and goes in after the next turn you start.`,
     );
     void $.ui.toast(
-      `threads: a message from the web page is held: ${reason}. Type in the terminal, and it goes in after that turn.`,
+      `threads: a message from the web page is held: ${reason}.${heldCause(reason)} Send a message yourself, and it goes in after that turn.`,
       { timeoutMs: 10_000 },
     );
   }
@@ -514,16 +525,67 @@ const noteSubmitted = (
 // plugin's prompt until the person types one of their own. A dropped message is not acked: it stays
 // queued, held, with the reason in the store for the page, and every message after it waits behind it
 // (read marks and drafts still apply). The follower tries again when a turn ends.
+//
+// While a turn of the main conversation runs, a message waits in the outbox the same way, so that the
+// person can discard it from the page until the turn ends; the questions it answers count as on their way
+// meanwhile. Before it submits a message, the follower claims it, after which the page cannot discard it,
+// and gives it back when Claude Code drops it. A message the page discarded first comes back as a
+// `discarded` entry, which takes its answers back.
 async function followOutbox($: EngineInterface, session: string) {
   const me: NonNullable<typeof following> = {};
   following = me;
   const bin = `${$.plugin.root}/bin/threads-server`;
   const done = new Set<number>();
   while (following === me) {
+    // Set when a message waits for the running turn to end.
+    let waitsForTurn = false;
     try {
       let printed = "";
-      // Set once a message is dropped: the messages and commands after it wait for the next try.
+      // Set once a message is dropped, or waits for the turn to end: the messages and commands after it
+      // wait for the next try.
       let holding = false;
+      // The messages claimed and ready, submitted together (see flush).
+      const batch: {
+        text: string;
+        id: number;
+        giveBack: () => Promise<void>;
+      }[] = [];
+      // Submits the batch's messages back to back, with no wait between them, so that Claude Code
+      // takes them in one turn, each as its own prompt; a wait for one before the next would give each
+      // a turn of its own. Then acks each that entered, and gives back each that did not.
+      const flush = async () => {
+        const going = batch.splice(0);
+        if (going.length === 0) return;
+        const results = await Promise.allSettled(
+          going.map((g) => $.prompt.submit({ text: g.text, asUser: true })),
+        );
+        let failure: unknown;
+        for (const [i, g] of going.entries()) {
+          const r = results[i]!;
+          if (r.status === "rejected") {
+            await g.giveBack();
+            failure ??= r.reason;
+            continue;
+          }
+          if (r.value.drop !== undefined) {
+            await g.giveBack();
+            holding = true;
+            await noteHeld($, session, r.value.drop);
+            continue;
+          }
+          await noteHeld($, session, undefined);
+          await $.process.run([
+            "python3",
+            "-I",
+            bin,
+            "ack",
+            session,
+            `${g.id}`,
+          ]);
+          await noteSubmitted($, session, g.id, false);
+        }
+        if (failure !== undefined) throw failure;
+      };
       const stream = $.process.spawn({
         argv: ["python3", "-I", bin, "follow", session],
       });
@@ -536,10 +598,21 @@ async function followOutbox($: EngineInterface, session: string) {
         const applied: number[] = [];
         for (const m of messages) {
           if (done.has(m.id)) continue;
-          if (holding && m.kind !== "read" && m.kind !== "draft") continue;
+          if (
+            holding &&
+            m.kind !== "read" &&
+            m.kind !== "draft" &&
+            m.kind !== "discarded"
+          )
+            continue;
           done.add(m.id);
           if (m.kind === "read") {
             await change($, (b) => markRead(b, m.ids));
+            applied.push(m.id);
+            continue;
+          }
+          if (m.kind === "discarded") {
+            await change($, (b) => unqueue(b, m.text));
             applied.push(m.id);
             continue;
           }
@@ -554,6 +627,12 @@ async function followOutbox($: EngineInterface, session: string) {
           }
           const before = await read($, submitted).catch(() => undefined);
           if (m.kind === "command") {
+            // The messages before it go first.
+            await flush();
+            if (holding) {
+              done.delete(m.id);
+              continue;
+            }
             // The reload replaces this module, follower and all, so the entry is noted and acked before
             // it runs, and its note stays: a follower of the new module that is printed it before the ack
             // lands only acks it, and never runs it twice.
@@ -600,6 +679,25 @@ async function followOutbox($: EngineInterface, session: string) {
             await noteSubmitted($, session, m.id, false);
             continue;
           }
+          if (turnRuns) {
+            done.delete(m.id);
+            holding = true;
+            waitsForTurn = true;
+            await change($, (b, now) => noteQueued(b, m.text, now)).catch(
+              () => undefined,
+            );
+            continue;
+          }
+          const claimed = await $.process.run([
+            "python3",
+            "-I",
+            bin,
+            "claim",
+            session,
+            `${m.id}`,
+          ]);
+          // Discarded from the page: its `discarded` entry takes its answers back.
+          if (claimed.exitCode !== 0) continue;
           // The browser built the answers from the drafts it showed, so they are done with: the prompt
           // must not join their picks in again.
           const answered = new Set(answersIn(await look($, book), m.text));
@@ -616,35 +714,22 @@ async function followOutbox($: EngineInterface, session: string) {
           await noteSubmitted($, session, m.id, true);
           const giveBack = async () => {
             done.delete(m.id);
+            await $.process.run([
+              "python3",
+              "-I",
+              bin,
+              "unclaim",
+              session,
+              `${m.id}`,
+            ]);
             await noteSubmitted($, session, m.id, false);
             await change($, (b) =>
               clearOnItsWay(b, promptRefs(b, m.text).questions),
             ).catch(() => undefined);
           };
-          let entered;
-          try {
-            entered = await $.prompt.submit({ text: m.text, asUser: true });
-          } catch (error) {
-            await giveBack();
-            throw error;
-          }
-          if (entered.drop !== undefined) {
-            await giveBack();
-            holding = true;
-            await noteHeld($, session, entered.drop);
-            continue;
-          }
-          await noteHeld($, session, undefined);
-          await $.process.run([
-            "python3",
-            "-I",
-            bin,
-            "ack",
-            session,
-            `${m.id}`,
-          ]);
-          await noteSubmitted($, session, m.id, false);
+          batch.push({ text: m.text, id: m.id, giveBack });
         }
+        await flush();
         if (applied.length > 0)
           await $.process.run([
             "python3",
@@ -658,13 +743,16 @@ async function followOutbox($: EngineInterface, session: string) {
       }
     } catch (error) {
       $.ui.log(
-        `threads: the outbox follower stopped, and starts again: ${String(error)}`,
+        `the outbox follower stopped, and starts again: ${String(error)}`,
         { to: "debug" },
       );
     }
     if (following !== me) return;
+    // The turn ended while the follower held a message for it: it goes now.
+    if (waitsForTurn && !turnRuns && heldFor === undefined) continue;
     await new Promise<void>((resolve) => {
-      if (heldFor === undefined) $.clock.after(FOLLOW_RETRY_MS, resolve);
+      if (heldFor === undefined && !turnRuns)
+        $.clock.after(FOLLOW_RETRY_MS, resolve);
       else {
         wakeHeld = resolve;
         $.clock.after(HELD_RETRY_MS, resolve);
@@ -833,7 +921,7 @@ async function sharedFolder($: EngineInterface): Promise<string | undefined> {
         return path.startsWith("/") && !path.includes("\n") ? path : undefined;
       })
       .catch((error: unknown) => {
-        $.ui.log(`threads: making the shared folder failed: ${String(error)}`, {
+        $.ui.log(`making the shared folder failed: ${String(error)}`, {
           to: "debug",
         });
         return undefined;
@@ -888,7 +976,7 @@ async function keepBook($: EngineInterface, id: string, b: Book) {
     if (error instanceof BookTooLarge) throw error;
     failure = String(error);
   }
-  $.ui.log(`threads: writing the book file failed: ${failure}`, {
+  $.ui.log(`writing the book file failed: ${failure}`, {
     to: "debug",
   });
   await $.store.set(`book:${id}`, b);
@@ -925,7 +1013,7 @@ async function keptBook(
       if (kept && Array.isArray(kept.threads)) return kept;
     }
   } catch (error) {
-    $.ui.log(`threads: reading the book file failed: ${String(error)}`, {
+    $.ui.log(`reading the book file failed: ${String(error)}`, {
       to: "debug",
     });
   }
@@ -1107,12 +1195,9 @@ async function writeBookNow(
     if (old && old.bank !== bankId(0) && old.bank !== bankId(1))
       blanks.push(blankPieces($, old.bank, 0, old.parts));
     await Promise.all(blanks).catch((error) =>
-      $.ui.log(
-        `threads: blanking the book's old pieces failed: ${String(error)}`,
-        {
-          to: "debug",
-        },
-      ),
+      $.ui.log(`blanking the book's old pieces failed: ${String(error)}`, {
+        to: "debug",
+      }),
     );
     await syncRows($);
     return { value: next, isChanged: true };
@@ -1132,7 +1217,7 @@ function syncRows($: EngineInterface): Promise<void> {
   rowsQueued ??= rowsSync.then(() => {
     rowsQueued = undefined;
     return writeRows($).catch((error) =>
-      $.ui.log(`threads: the rows' state is behind: ${String(error)}`, {
+      $.ui.log(`the rows' state is behind: ${String(error)}`, {
         to: "debug",
       }),
     );
@@ -2110,7 +2195,7 @@ async function snapFiles(
     ) as Record<string, FileSnap>;
   } catch (error) {
     $.ui.log(
-      `threads: copying the files of a diff-files block failed: ${String(error)}`,
+      `copying the files of a diff-files block failed: ${String(error)}`,
       {
         to: "debug",
       },
@@ -2851,12 +2936,16 @@ export const register: Register = (on, options) => {
 
   on("turn.start", async ($, e, next) => {
     const started = await next(e);
-    if (e.agentId === undefined) await noteWorking($, true);
+    if (e.agentId === undefined) {
+      turnRuns = true;
+      await noteWorking($, true);
+    }
     return started;
   }).catch(($, e, next) => next(e));
   on("turn.complete", async ($, e, next) => {
     const done = await next(e);
     if (e.agentId === undefined) {
+      turnRuns = false;
       await noteWorking($, false);
       retryHeld();
     }
@@ -2864,6 +2953,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e));
 
   on("session.end", async ($, e, next) => {
+    turnRuns = false;
     await noteWorking($, false);
     await noteBackground($, []);
     await save($);
@@ -2908,7 +2998,7 @@ export const register: Register = (on, options) => {
             .then((b) => personsContext($, b, textOf(m.content)))
             .catch((error) => {
               $.ui.log(
-                `threads: the message ${e.uuid} goes without its threads context: ${String(error)}`,
+                `the message ${e.uuid} goes without its threads context: ${String(error)}`,
                 { to: "debug" },
               );
               return [];
@@ -2919,7 +3009,7 @@ export const register: Register = (on, options) => {
       await recordRow($, e);
     } catch (error) {
       $.ui.log(
-        `threads: row ${e.uuid} (${e.door}) is missing from the threads: ${String(error)}`,
+        `row ${e.uuid} (${e.door}) is missing from the threads: ${String(error)}`,
         { to: "debug" },
       );
     }
@@ -2933,7 +3023,7 @@ export const register: Register = (on, options) => {
         })
         .catch((error) =>
           $.ui.log(
-            `threads: the message ${e.uuid} goes without its threads context: ${String(error)}`,
+            `the message ${e.uuid} goes without its threads context: ${String(error)}`,
             { to: "debug" },
           ),
         );
@@ -3242,7 +3332,7 @@ export const register: Register = (on, options) => {
     if (id !== undefined && member === undefined)
       logOnce(
         $,
-        `threads drew ${id}'s card from the book: the rows' state had no copy of it`,
+        `drew ${id}'s card from the book: the rows' state had no copy of it`,
       );
     const q =
       member ??

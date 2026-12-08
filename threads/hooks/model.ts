@@ -1429,6 +1429,26 @@ export const noteQueued = (book: Book, text: string, now: number): Book => {
   };
 };
 
+// A message from the browser that the person discarded before it reached Claude: the questions it
+// answered are no longer answered, and their answer is not on its way. A question whose sent answer is
+// another message's keeps it.
+export const unqueue = (book: Book, text: string): Book => {
+  const ids = promptRefs(book, text).questions;
+  const reply = clipLine(text.trim().replace(/\s+/g, " "), 200);
+  return book.questions.some((q) => q.onItsWay && ids.includes(q.id))
+    ? {
+        ...book,
+        questions: book.questions.map((q) => {
+          if (!q.onItsWay || !ids.includes(q.id)) return q;
+          const { onItsWay: _, sent, ...rest } = q;
+          return sent === undefined || sent.text === reply
+            ? rest
+            : { ...rest, sent };
+        }),
+      }
+    : book;
+};
+
 // The questions whose queued answer reached Claude, or was given up.
 export const clearOnItsWay = (book: Book, ids: readonly string[]): Book =>
   book.questions.some((q) => q.onItsWay && ids.includes(q.id))

@@ -133,11 +133,16 @@ npx prettier --check .
   `threads/web/vendor/` as their authors publish them, each with its license:
   Mermaid 12.4.0 (`mermaid/mermaid.min.js`, from the npm package's `dist/`) and
   KaTeX 0.19.1 (`katex/katex.min.js`, `katex.min.css` and the `.woff2` files of
-  `fonts/`, from its `dist/`). To update one, unpack the new version with
+  `fonts/`, from its `dist/`), and for charts d3 7.9.2 (`d3/d3.min.js`) and
+  Observable Plot 0.6.19 (`plot/plot.umd.min.js`), each from its package's
+  `dist/`. To update one, unpack the new version with
   `npm pack <name>@<version>`, copy the same files over, update the versions
-  here, and check a diagram and a formula in the web fixture in light and dark
-  themes. The server names them by a hash of their contents, so a browser never
-  keeps an old copy. Prettier skips the folder.
+  here, and check a diagram, a formula and a chart in the web fixture in light
+  and dark themes. The server names them by a hash of their contents, so a
+  browser never keeps an old copy. Prettier skips the folder.
+- Claude Code puts the plugin's name before each line of `$.ui.log` in the
+  transcript (`threads: …`, checked on Claude Code 2.1.332), so a logged text
+  does not start with it.
 - `threads/bin/threads-server` has its tests in
   `threads/tests/test_threads_server.py`
   (`python3 -m unittest discover -s threads/tests`), on scratch Claude Code
@@ -214,6 +219,15 @@ npx prettier --check .
   - A message typed while a turn runs raises `prompt.submit` with `turnId` and
     joins the turn as an attachment row named `queued_command`, whose content is
     the engine's rendering, which contains the typed text.
+  - A plugin's `$.prompt.submit` made while a turn runs never joins that turn:
+    it waits until the session is idle and starts a turn of its own, and no call
+    takes it back. Checked on 2.1.339, where no transcript holds a
+    `queued_command` row from a plugin.
+  - Prompts a plugin submits back to back, with no wait between the calls, enter
+    one turn, each as its own prompt row, in the order of the calls, whether the
+    session is idle or the calls are made in a `turn.complete` hook. A plugin
+    that awaits each before submitting the next gets a turn for each: the next
+    waits behind the turn the first started. Checked on 2.1.339.
   - A plugin's own `$.prompt.submit` need not run its own `prompt.submit` hook:
     on 2.1.332 the browser's messages never did, and the live check reports
     whether its probe's prompt did. Its prompt row does reach the plugin's

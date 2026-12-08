@@ -445,44 +445,49 @@ Routes:
   leads back to the thread while it has more. A message or answer sent there
   shows from the press on: its box empties, its Send button says **Sending…**
   and does nothing more until the server has it, and the message is listed as
-  **Sending…**, then as **Waiting to be delivered** until the session takes it,
-  in its thread, on its question's card and in the whole conversation. A send
-  that fails gives the text and the drafts back and says so. Read marks, drafted
-  answers and messages made there go to the session through the outbox (below),
-  so the browser and the terminal agree. The page follows the system's light or
-  dark theme; the theme button in its header cycles Auto, Light and Dark, and
-  the browser keeps the choice. A unified diff (a ` ```diff ` or ` ```patch `
-  block, an unlabeled block that starts like one, or an option's preview that is
-  one) draws as a diff: a header per file with its added and removed counts,
-  line numbers where hunk headers give them, removed and added lines colored,
-  and the words that changed marked. The words of each run of removed lines are
-  compared with those of the added lines after it as one stream by histogram
-  diff (below), line breaks read as spaces, so a paragraph that was edited and
-  wrapped again marks only the words that changed, wherever they moved. The text
-  both sides share is dimmed on the removed rows and kept at full strength on
-  the added ones, so the changed words stand out. In a run of as many added
-  lines as removed ones, each removed line and the added line in its place draw
-  as one row, marked ±, with the removed words struck out beside the added ones
-  and the rest of the line at full strength, when the two keep the same
-  unchanged words in the same order; a pair that does not, such as one where
-  text moved to another line, draws as two rows, and so does a run whose two
-  sides share too little to read as one. Side by side always draws two. A
-  wrapped line's continuation hangs under its start. A diff longer than 60 lines
-  shows its first 40 and a button for the rest, and each file's lines scroll
-  within a sixth of the window's height, which the grip below them drags taller
-  or shorter. **Pop out** shows any diff whole in a window over the page, nearly
-  as wide as it, with the same controls, each file's header staying at the top
-  while its lines scroll by; Escape, Close, a press outside it or the browser's
-  Back closes it. **Wrap** breaks long lines at the box's width instead of
-  scrolling them sideways, in every diff at once; the page remembers the choice
-  in the browser. **Ignore whitespace** hides changes that only move spaces or
-  line breaks, in every diff at once, and the page remembers it too: a removed
-  line whose words match an added line's, such as one indented anew, draws as
-  that added line, unchanged, and so does a run of changed lines whose words,
-  run together, match on both sides, such as a paragraph wrapped again with no
-  word changed. A blank line added or removed stays a change. **Side by side**
-  puts the removed lines on the left and the added lines on the right, each run
-  facing the run that replaced it; side by side, the two columns always wrap.
+  **Sending…**, then as **Waiting to be delivered**, or **Goes in when Claude's
+  turn ends** while Claude works, until the session takes it, and then as
+  **Going in…**, in its thread, on its question's card and in the whole
+  conversation. Until the session takes it, a **Discard** button beside it takes
+  it out of the queue, so that it never goes in; a discarded message stays where
+  it was sent, dim, marked **Discarded** with the time. The session takes a
+  message only while Claude is not working (below). A send that fails gives the
+  text and the drafts back and says so. Read marks, drafted answers and messages
+  made there go to the session through the outbox (below), so the browser and
+  the terminal agree. The page follows the system's light or dark theme; the
+  theme button in its header cycles Auto, Light and Dark, and the browser keeps
+  the choice. A unified diff (a ` ```diff ` or ` ```patch ` block, an unlabeled
+  block that starts like one, or an option's preview that is one) draws as a
+  diff: a header per file with its added and removed counts, line numbers where
+  hunk headers give them, removed and added lines colored, and the words that
+  changed marked. The words of each run of removed lines are compared with those
+  of the added lines after it as one stream by histogram diff (below), line
+  breaks read as spaces, so a paragraph that was edited and wrapped again marks
+  only the words that changed, wherever they moved. The text both sides share is
+  dimmed on the removed rows and kept at full strength on the added ones, so the
+  changed words stand out. In a run of as many added lines as removed ones, each
+  removed line and the added line in its place draw as one row, marked ±, with
+  the removed words struck out beside the added ones and the rest of the line at
+  full strength, when the two keep the same unchanged words in the same order; a
+  pair that does not, such as one where text moved to another line, draws as two
+  rows, and so does a run whose two sides share too little to read as one. Side
+  by side always draws two. A wrapped line's continuation hangs under its start.
+  A diff longer than 60 lines shows its first 40 and a button for the rest, and
+  each file's lines scroll within a sixth of the window's height, which the grip
+  below them drags taller or shorter. **Pop out** shows any diff whole in a
+  window over the page, nearly as wide as it, with the same controls, each
+  file's header staying at the top while its lines scroll by; Escape, Close, a
+  press outside it or the browser's Back closes it. **Wrap** breaks long lines
+  at the box's width instead of scrolling them sideways, in every diff at once;
+  the page remembers the choice in the browser. **Ignore whitespace** hides
+  changes that only move spaces or line breaks, in every diff at once, and the
+  page remembers it too: a removed line whose words match an added line's, such
+  as one indented anew, draws as that added line, unchanged, and so does a run
+  of changed lines whose words, run together, match on both sides, such as a
+  paragraph wrapped again with no word changed. A blank line added or removed
+  stays a change. **Side by side** puts the removed lines on the left and the
+  added lines on the right, each run facing the run that replaced it; side by
+  side, the two columns always wrap.
 
   A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
   theme, with **Source** for its text; one Mermaid cannot read shows its text
@@ -496,6 +501,23 @@ Routes:
   so neither runs script or loads anything. Each library loads from the server
   the first time a message needs it; until then, and if it cannot load, the
   source shows. In the terminal both stay as written.
+
+  A ` ```chart ` block draws as a chart, with Observable Plot. It may open with
+  lines `kind: <kind>`, `title: <text>`, `x: <label>` and `y: <label>`, then
+  holds CSV with a header row: the first column is x, and each other column is a
+  series of numbers, at most 8, each with a color and, past one, a legend entry.
+  A cell may be quoted to hold a comma; an empty cell, or one that holds no
+  number, is a gap. The kinds are `line`, `bar` (series side by side),
+  `stacked bar`, `area` (stacked) and `scatter`; without one, a chart is a bar
+  chart when an x is text and a line chart when every x is a number or a date
+  (`2026-03-01`, `2026-03`, `2026-03-01T14:30`; a date without a time is a day
+  in UTC). Bars keep the rows' order. Hovering over a chart, or tapping it,
+  shows the row nearest the pointer, with each series' value; in a scatter plot,
+  the nearest point. **Data** shows the CSV as a table. A block that cannot be
+  drawn shows why, and its rows as a table. The page draws charts as wide as the
+  widest place one shows, in the page's light or dark theme, with eight colors
+  in a fixed order chosen to stay apart for colorblind readers. Until the
+  library loads, the table shows. In the terminal a chart stays as written.
 
   A ` ```diff-files ` block names two files on disk, one `old: <path>` and one
   `new: <path>` line, each relative to the session's directory. When the hooks
@@ -573,14 +595,17 @@ Routes:
   store holds it, `drafts`, the answers drafted on its cards by question (as the
   hooks keep them, `{"picks": [...], "note": "..."}`, with `revision` for one
   made on a revised question), `outbox`, the messages queued for it that it has
-  not taken yet, `held`, `{"reason", "at"}` while Claude Code refuses those
-  messages (below) and otherwise `null`, and `verbs`. A book kept in another
-  shape (threads that hold their own entries, for one) is served as it is, not
-  converted. `verbs` is the first word of each status and of each closed
-  thread's outcome, lower-cased, once each, in the order each first appeared in
-  the session: the book's `status` and `closed` events by id, then the threads'
-  current statuses and outcomes that no event shows. Every client that colors a
-  verb by its place in this list agrees on the order.
+  not acked yet, each with `"taken": true` once the session has claimed it,
+  `held`, `{"reason", "at"}` while Claude Code refuses those messages (below)
+  and otherwise `null`, `discarded`, the messages discarded from the page,
+  `{"id", "text", "at", "discarded"}` (when it was discarded), oldest first, and
+  `verbs`. A book kept in another shape (threads that hold their own entries,
+  for one) is served as it is, not converted. `verbs` is the first word of each
+  status and of each closed thread's outcome, lower-cased, once each, in the
+  order each first appeared in the session: the book's `status` and `closed`
+  events by id, then the threads' current statuses and outcomes that no event
+  shows. Every client that colors a verb by its place in this list agrees on the
+  order.
 - `/api/s/<session id>/transcript`: the conversation, from the session's
   transcript, as `{"rows": [...], "more": false}`. Each row has `n` (its place,
   counting from 1) and `kind`, and `at` (an ISO time) when the transcript gives
@@ -626,10 +651,11 @@ Routes:
   `X-Content-Type-Options: nosniff` and
   `Cross-Origin-Resource-Policy: same-origin`.
 
-- `/vendor/<tag>/<library>/<file>`: the libraries the page loads for diagrams
-  and math (Mermaid, and KaTeX with its stylesheet and fonts), read when the
-  server starts. The tag is a hash of their contents, which the server writes
-  into the page as it reads it, so under the current tag a file is sent with
+- `/vendor/<tag>/<library>/<file>`: the libraries the page loads for diagrams,
+  charts and math (Mermaid; d3 and Observable Plot; and KaTeX with its
+  stylesheet and fonts), read when the server starts. The tag is a hash of their
+  contents, which the server writes into the page as it reads it, so under the
+  current tag a file is sent with
   `Cache-Control: public, max-age=31536000, immutable`, and under any other (a
   page from before a restart) with `no-store`. Script and stylesheets go gzipped
   to a browser that takes it.
@@ -679,6 +705,13 @@ session and is never reused, and an `at`. Delivery is at least once:
   consumer in that session. It sends every queued entry that was not acked, each
   once per connection, as `id: <n>` and the entry as JSON in `data:`, and then
   each new one as it arrives.
+- `POST /s/<session id>/outbox/<id>/discard` drops a message the session has not
+  claimed, and answers `{"discarded": true, "taken": false}`; for one it has
+  claimed, `{"discarded": false, "taken": true}`, and for one that is gone, both
+  false. The server keeps the message, under `discarded` in the session's outbox
+  file, for the page to show. In the message's place it queues
+  `{"id", "kind": "discarded", "text", "at"}`, from which the session takes back
+  the answers it counted as on their way.
 - `POST /s/<session id>/outbox/<id>/ack` marks it applied and drops it; a second
   ack is harmless. A consumer that reconnects, or dies before it acks, is sent
   the entry again, so it keeps the ids it handled and skips repeats. The threads
@@ -698,7 +731,7 @@ Each session delivers its own messages:
   `threads-server follow <session id>`. That makes sure the server runs, now and
   every 30 seconds, and prints each entry the outbox holds for the session as a
   line of JSON: `{"id": 7, "text": "..."}` for a message, and the entry as
-  queued, without `at`, for a read mark or a draft.
+  queued, without `at`, for a read mark, a draft or a discarded message.
 - The hooks apply each read mark and draft, then ack them together with
   `threads-server ack <session id> <id>...`. They keep the session's drafts in
   the plugin store too, as `drafts:<session id>`, half a second after each
@@ -707,20 +740,31 @@ Each session delivers its own messages:
   (`$.prompt.submit({ text, asUser: true })`), so Claude reads it as words you
   typed. The browser builds a message's answers from the drafts it shows, so the
   drafts of the questions it answers are cleared first, and the prompt goes as
-  the browser wrote it. One sent while Claude works waits, and starts a turn of
-  its own once the session is idle; the questions it answers are marked sent and
-  on their way as soon as the follower prints it, even while it waits behind
-  another. Once submitted, `threads-server ack <session id> <id>` drops it from
-  the queue.
+  the browser wrote it. Claude Code runs a plugin's prompt only once the session
+  is idle, as a turn of its own, and offers no way to take one back. So while a
+  turn of the main conversation runs, the hooks leave a message in the outbox,
+  where the page can still discard it, and submit it when the turn ends,
+  together with every other message waiting: they are submitted back to back,
+  which Claude Code takes as one turn holding each as its own prompt. The
+  follower prints the entries it finds in one write, so that the hooks read them
+  together. The questions it answers are marked sent and on their way as soon as
+  the follower prints it, even while it waits. Before submitting it, the hooks
+  claim it (`threads-server claim <session id> <id>`), after which the page
+  cannot discard it; when the page discarded it first, the claim fails and the
+  hooks skip it. Once submitted, `threads-server ack <session id> <id>` drops it
+  from the queue. A discarded entry takes back the answers of its message that
+  were on their way: their questions wait on you again.
 - A message Claude Code refuses is not acked. Its submission then resolves with
   a drop rather than failing: after you interrupt a turn, for one, Claude Code
   takes no plugin's prompt until you type one of your own. The message stays
   queued, held, and the messages after it wait behind it; read marks and drafts
   still apply. The hooks keep the reason in the store as `held:<session id>`,
   say once, in a toast and a dim line in the transcript, that a message is held,
-  and try again when a turn of the session ends, or a minute later. The page
-  shows each held message with the reason and a **Discard** button, which acks
-  it so that it never goes in.
+  with the reason; when the reason says the session was stopped, they add that
+  you most likely interrupted a turn and that the message goes in after you send
+  one yourself. They try again when a turn of the session ends, or a minute
+  later. The hooks give a held message back (`threads-server unclaim`), and the
+  page shows it with the reason and a **Discard** button.
 - A message whose submission failed stays queued, and the follower, started
   again, prints it again.
 - The transcript draws a delivered message with a

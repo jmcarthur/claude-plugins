@@ -4,6 +4,8 @@
   threads-server serve   [--port N] [--detach]
   threads-server follow  SESSION [--port N]
   threads-server ack     SESSION ID...
+  threads-server claim   SESSION ID
+  threads-server unclaim SESSION ID
   threads-server snap    SESSION -- PATH...
   threads-server shared  SESSION
   threads-server book    SESSION [--path]
@@ -21,8 +23,11 @@ then prints each entry the outbox holds for the session as a line of
 JSON, once, until it is killed: {"id": n, "text": ...} for a message, {"id": n,
 "kind": "read", "ids": [...]} for entries the person read, and {"id": n, "kind":
 "draft", "question": "q3", "draft": {...} or null} for an answer drafted or
-cleared on a card. ack drops entries the hooks applied, so a later follow does
-not print them again.
+cleared on a card, and {"id": n, "kind": "discarded", "text": ...} for a message
+the page discarded. ack drops entries the hooks applied, so a later follow does
+not print them again. claim marks a message as handed to Claude Code, which the
+page can no longer discard, and exits 1 when the page discarded it first;
+unclaim gives it back, when Claude Code refused it.
 
 snap, which the hooks run when Claude writes a diff-files block, copies each
 named file (relative to the working directory) into <threads dir>/files/<session>/
@@ -59,6 +64,7 @@ that no save touched in KEEP_DAYS days are deleted.
   POST /s/<id>/drafts       queue {"question": "q3", "draft": {...} or null}: an answer drafted or cleared
   GET /s/<id>/outbox        server-sent events: each queued entry, until acked
   POST /s/<id>/outbox/<n>/ack   the entry is applied; it is not sent again
+  POST /s/<id>/outbox/<n>/discard   drop a message the hooks have not claimed: {"discarded": bool, "taken": bool}
 """
 import argparse
 import contextlib
@@ -586,7 +592,9 @@ class Outbox:
     An entry stays queued until its consumer acks it, so delivery is at least once: a consumer that
     reconnects is sent every entry it has not acked, and one that dies between receiving and acking gets
     it again. An entry's id counts up within its session and is never reused, so the consumer can tell an
-    entry it already handled, and ack it again. A message is {id, text, at}; any other entry has a kind.
+    entry it already handled, and ack it again. A message is {id, text, at}, with taken: true while the
+    hooks hand it to Claude Code; any other entry has a kind. A message the page discarded is kept apart,
+    under discarded, so that the page goes on showing it.
     """
 
     def __init__(self, folder):
@@ -615,13 +623,22 @@ class Outbox:
     def pending(self, session):
         return self.load(session)['messages']
 
+    @staticmethod
+    def discarded_of(queue):
+        found = queue.get('discarded')
+        return found if isinstance(found, list) else []
+
+    def discarded(self, session):
+        """The messages the page discarded, {id, text, at, discarded}, which it keeps showing."""
+        return self.discarded_of(self.load(session))
+
     def add(self, session, text=None, **entry):
         """Queues a message, or with keywords an entry of another kind."""
         with self.locked():
             queue = self.load(session)
             body = {'text': text} if text is not None else entry
             message = {'id': queue['next'], **body, 'at': int(time.time() * 1000)}
-            self.save(session, {'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
+            self.save(session, {**queue, 'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
             return message
 
     def add_once(self, session, **entry):
@@ -632,7 +649,7 @@ class Outbox:
                 if all(m.get(k) == v for k, v in entry.items()):
                     return m
             message = {'id': queue['next'], **entry, 'at': int(time.time() * 1000)}
-            self.save(session, {'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
+            self.save(session, {**queue, 'next': queue['next'] + 1, 'messages': [*queue['messages'], message]})
             return message
 
     def ack(self, session, *ids):
@@ -643,6 +660,36 @@ class Outbox:
             if len(kept) != len(queue['messages']):
                 self.save(session, {**queue, 'messages': kept})
             return len(kept) != len(queue['messages'])
+
+    def claim(self, session, id, taken=True):
+        """Marks a queued message as handed to Claude Code, or with taken False gives it back, and says
+        whether it was still queued. A claimed message can no longer be discarded."""
+        with self.locked():
+            queue = self.load(session)
+            found = [m for m in queue['messages'] if m['id'] == id]
+            if not found:
+                return False
+            kept = [m for m in queue['messages'] if m['id'] != id]
+            entry = {k: v for k, v in found[0].items() if k != 'taken'} | ({'taken': True} if taken else {})
+            at = queue['messages'].index(found[0])
+            self.save(session, {**queue, 'messages': [*kept[:at], entry, *kept[at:]]})
+            return True
+
+    def discard(self, session, id):
+        """Drops a queued message the hooks have not claimed, and says whether it did, and whether the
+        hooks had it already. In its place goes an entry {kind: 'discarded', text}, so that the hooks take
+        back the answers they counted as on their way."""
+        with self.locked():
+            queue = self.load(session)
+            found = [m for m in queue['messages'] if m['id'] == id and 'kind' not in m]
+            if not found or found[0].get('taken'):
+                return {'discarded': False, 'taken': bool(found)}
+            now = int(time.time() * 1000)
+            gone = {'id': queue['next'], 'kind': 'discarded', 'text': found[0]['text'], 'at': now}
+            kept = {'id': id, 'text': found[0]['text'], 'at': found[0]['at'], 'discarded': now}
+            self.save(session, {**queue, 'next': queue['next'] + 1, 'messages': [*(m for m in queue['messages'] if m['id'] != id), gone],
+                                'discarded': [*self.discarded_of(queue), kept]})
+            return {'discarded': True, 'taken': False}
 
 
 class Web(http.server.ThreadingHTTPServer):
@@ -725,6 +772,7 @@ class Web(http.server.ThreadingHTTPServer):
         # Why Claude Code refuses the queued messages, while it does.
         held = self.books.held.get(session) if row['running'] and queued else None
         return {**row, 'book': book, 'verbs': verbs_of(book), 'drafts': self.books.drafts.get(session, {}), 'outbox': queued,
+                'discarded': self.outbox.discarded(session),
                 'reloading': reloading, 'held': held}
 
     def transcript_path(self, session):
@@ -929,6 +977,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.json(outbox.add_once(session, kind='command', command=RELOAD_COMMAND))
         if len(parts) == 5 and parts[2] == 'outbox' and parts[3].isdigit() and parts[4] == 'ack':
             return self.json({'acked': outbox.ack(session, int(parts[3]))})
+        if len(parts) == 5 and parts[2] == 'outbox' and parts[3].isdigit() and parts[4] == 'discard':
+            return self.json(outbox.discard(session, int(parts[3])))
         self.send(404, 'text/plain', b'Not found')
 
     def do_GET(self):
@@ -1237,10 +1287,13 @@ def follow(args, stdout, claude=None, once=False):
         if checked is None or time.monotonic() - checked >= CHECK_SECONDS:
             ensure_server(port, claude)
             checked = time.monotonic()
-        for m in outbox.pending(args.session):
-            if m['id'] not in printed:
-                printed.add(m['id'])
-                print(json.dumps({k: v for k, v in m.items() if k != 'at'}, ensure_ascii=False), file=stdout, flush=True)
+        # Printed in one write, so that the hooks read the entries queued together at once, and submit
+        # their messages in one turn.
+        fresh = [m for m in outbox.pending(args.session) if m['id'] not in printed]
+        if fresh:
+            printed.update(m['id'] for m in fresh)
+            stdout.write(''.join(json.dumps({k: v for k, v in m.items() if k != 'at'}, ensure_ascii=False) + '\n' for m in fresh))
+            stdout.flush()
         if once:
             return 0
         time.sleep(0.5)
@@ -1250,6 +1303,11 @@ def ack(args, stdout, claude=None):
     claude = claude if claude is not None else claude_dir()
     Outbox(root(claude)).ack(args.session, *args.ids)
     return 0
+
+
+def claim(args, stdout, claude=None):
+    claude = claude if claude is not None else claude_dir()
+    return 0 if Outbox(root(claude)).claim(args.session, args.id, args.command == 'claim') else 1
 
 
 def snapshot(path, folder):
@@ -1440,6 +1498,11 @@ def parser():
     done = commands.add_parser('ack', help='drop entries that were applied')
     done.add_argument('session')
     done.add_argument('ids', type=int, nargs='+')
+    for name, about in (('claim', 'mark a message as handed to Claude Code; exit 1 if it is gone'),
+                        ('unclaim', 'give a claimed message back, so the page can discard it')):
+        take = commands.add_parser(name, help=about)
+        take.add_argument('session')
+        take.add_argument('id', type=int)
     copy = commands.add_parser('snap', help='copy the files a diff-files block names, and print their snapshots as JSON')
     copy.add_argument('session')
     copy.add_argument('paths', nargs='+')
@@ -1456,7 +1519,7 @@ def main(argv, stdout):
     if args.command != 'serve' and not SESSION.fullmatch(args.session):
         print(f'threads-server: not a session id: {args.session}', file=sys.stderr)
         return 2
-    return {'serve': serve, 'follow': follow, 'ack': ack, 'snap': snap, 'shared': shared, 'book': book}[args.command](args, stdout)
+    return {'serve': serve, 'follow': follow, 'ack': ack, 'claim': claim, 'unclaim': claim, 'snap': snap, 'shared': shared, 'book': book}[args.command](args, stdout)
 
 
 if __name__ == '__main__':

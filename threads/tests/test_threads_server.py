@@ -559,9 +559,37 @@ class Web(Folder):
         # A session that is not running holds nothing.
         web.outbox.add(C, '[[docs]] And the guide?')
         self.assertIsNone(self.get(f'{base}/api/s/{C}')[1]['held'])
-        # Discard acks the message, and nothing is held once the queue is empty.
-        self.assertEqual(self.post(f'{base}/s/{A}/outbox/{queued["id"]}/ack', {}), (200, {'acked': True}))
+        # Discard drops the message, and nothing is held once no message is queued.
+        self.assertEqual(self.post(f'{base}/s/{A}/outbox/{queued["id"]}/discard', {}), (200, {'discarded': True, 'taken': False}))
         self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['held'])
+
+    def test_the_page_discards_a_message_only_until_the_hooks_claim_it(self):
+        self.fill()
+        web, base = self.serve()
+        first = web.outbox.add(A, '[[parser]] Which lexer?')
+        second = web.outbox.add(A, '[[parser]] q1: Hand-written')
+        url = lambda m: f'{base}/s/{A}/outbox/{m["id"]}/discard'
+        # Claimed, a message stays, marked taken for the page, and the page cannot discard it.
+        self.assertTrue(web.outbox.claim(A, first['id']))
+        self.assertEqual(self.post(url(first), {}), (200, {'discarded': False, 'taken': True}))
+        self.assertEqual([(m['id'], m.get('taken')) for m in self.get(f'{base}/api/s/{A}')[1]['outbox']], [(1, True), (2, None)])
+        # Given back, as when Claude Code refuses it, it can be discarded again, and keeps its place.
+        self.assertTrue(web.outbox.claim(A, first['id'], False))
+        self.assertEqual([m['id'] for m in web.outbox.pending(A)], [1, 2])
+        self.assertEqual(self.post(url(first), {}), (200, {'discarded': True, 'taken': False}))
+        # A discarded message leaves an entry for the hooks, with its text, and leaves the page's queue for its
+        # list of discarded messages, which a later message does not clear.
+        self.assertEqual([(m.get('kind'), m['text']) for m in web.outbox.pending(A)], [(None, '[[parser]] q1: Hand-written'), ('discarded', '[[parser]] Which lexer?')])
+        web.outbox.add(A, '[[parser]] And the docs?')
+        served = self.get(f'{base}/api/s/{A}')[1]
+        self.assertEqual([m['id'] for m in served['outbox']], [2, 4])
+        self.assertEqual([(m['id'], m['text'], m['at']) for m in served['discarded']], [(1, '[[parser]] Which lexer?', first['at'])])
+        self.assertIsInstance(served['discarded'][0]['discarded'], int)
+        # Gone, a message can be neither discarded nor claimed.
+        self.assertEqual(self.post(url(first), {}), (200, {'discarded': False, 'taken': False}))
+        self.assertFalse(web.outbox.claim(A, first['id']))
+        # The hooks claim a message the page has not discarded.
+        self.assertTrue(web.outbox.claim(A, second['id']))
 
     def test_a_reload_is_queued_once_and_only_for_a_running_session(self):
         self.fill()
@@ -816,6 +844,13 @@ class Program(unittest.TestCase):
                              [{'id': 2, 'text': 'second'}, {'id': 3, 'kind': 'read', 'ids': [3]}, {'id': 4, 'kind': 'draft', 'question': 'q3', 'draft': None}])
             ts.ack(ts.parser().parse_args(['ack', A, '2', '3', '4']), io.StringIO(), claude)
             self.assertEqual(box.pending(A), [])
+            # claim exits 1 for a message that is gone, unclaim gives a message back.
+            box.add(A, 'third')
+            self.assertEqual(ts.claim(ts.parser().parse_args(['claim', A, '5']), io.StringIO(), claude), 0)
+            self.assertTrue(box.pending(A)[0]['taken'])
+            self.assertEqual(ts.claim(ts.parser().parse_args(['unclaim', A, '5']), io.StringIO(), claude), 0)
+            self.assertNotIn('taken', box.pending(A)[0])
+            self.assertEqual(ts.claim(ts.parser().parse_args(['claim', A, '9']), io.StringIO(), claude), 1)
 
     def test_follow_and_ack_refuse_what_is_not_a_session_id(self):
         err = io.StringIO()
