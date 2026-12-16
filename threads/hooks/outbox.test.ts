@@ -16,6 +16,28 @@ test("the follower's output reads as its messages, keeping a line it has not fin
   });
 });
 
+test("a message keeps the time it was sent, when it has one", () => {
+  expect(
+    queuedIn(
+      '{"id": 1, "text": "go on", "at": 1700000000000}\n{"id": 2, "text": "x", "at": "soon"}\n',
+    ).messages,
+  ).toEqual([
+    { id: 1, kind: "message", text: "go on", at: 1700000000000 },
+    { id: 2, kind: "message", text: "x" },
+  ]);
+});
+
+test("the page's commands are a reload and an interrupt; any other is no entry", () => {
+  expect(
+    queuedIn(
+      '{"id": 1, "kind": "command", "command": "reload-plugins"}\n{"id": 2, "kind": "command", "command": "interrupt"}\n{"id": 3, "kind": "command", "command": "clear"}\n',
+    ).messages,
+  ).toEqual([
+    { id: 1, kind: "command", command: "reload-plugins" },
+    { id: 2, kind: "command", command: "interrupt" },
+  ]);
+});
+
 test("read marks and drafts read as entries of their kind, and a malformed one is skipped", () => {
   const lines = [
     { id: 1, kind: "read", ids: [3, 9] },
@@ -41,5 +63,29 @@ test("read marks and drafts read as entries of their kind, and a malformed one i
       draft: { picks: ["Yes"], note: "", revision: 1 },
     },
     { id: 4, kind: "draft", question: "q2", draft: null },
+  ]);
+});
+
+test("a message keeps the cards the page built it from, leaving out any that is malformed", () => {
+  const line = JSON.stringify({
+    id: 1,
+    text: "[[db]] q1: Resize, then crop",
+    answered: [
+      { id: "q1", picks: ["Resize, then crop"], note: "", notes: {} },
+      { id: "q2", picks: ["A"], note: "soon", notes: { A: "first" } },
+      { id: "q3", picks: [1] },
+      { picks: [] },
+    ],
+  });
+  expect(queuedIn(`${line}\n`).messages).toEqual([
+    {
+      id: 1,
+      kind: "message",
+      text: "[[db]] q1: Resize, then crop",
+      answered: [
+        { id: "q1", picks: ["Resize, then crop"] },
+        { id: "q2", picks: ["A"], note: "soon", notes: { A: "first" } },
+      ],
+    },
   ]);
 });

@@ -6,7 +6,7 @@ How runway works, in detail. For what it does and how to start, see the
 - [Setup and notices](#setup-and-notices)
 - [Account switching](#account-switching)
 - [Resuming after a limit](#resuming-after-a-limit)
-- [Compacting before a limit](#compacting-before-a-limit)
+- [Handing off before a limit](#handing-off-before-a-limit)
 
 ## Setup and notices
 
@@ -154,7 +154,7 @@ Claude Code's error details, which show when its auto-continue fails, and an
 `accounts` event records each change in an account's status, its being active,
 or the end of its login.
 
-## Compacting before a limit
+## Handing off before a limit
 
 Runway tells the model once about the usage windows at 95% or more that reset
 more than an hour later, when no other account has room. An hour is the longest
@@ -163,10 +163,10 @@ prompt-cache lifetime; runway does not detect the session's own.
 For each window, the note gives its scope (all models, or one model family),
 account, use, reset, where runway read it and how long ago, and when it would
 fill at the recent burn. The model judges whether its work will stop, since it
-knows which models it will use, and compacts before the stop if it will.
+knows which models it will use, and hands off before the stop if it will.
 
 The model cannot run `/compact` itself, so runway gives this note only while
-tidy's compact tool, `mcp__tidy__compact`, is loaded in the session, and names
+tidy's handoff tool, `mcp__tidy__handoff`, is loaded in the session, and names
 that tool in it. Without tidy, runway still switches and resumes, and gives no
 note. The note needs a context of at least `compactBeforeLimitTokens`, runway's
 own setting: tidy's `compactNudgeTokens` sets only its suggestions at a

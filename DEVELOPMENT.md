@@ -103,8 +103,8 @@ npx prettier --check .
 
 - Each ships alone, so each has its own copy of the small helpers (logging,
   `home`, options parsing). They cooperate without a plugin dependency:
-  - Runway gives its note to compact before a limit only while `$.tool.list()`
-    lists tidy's `mcp__tidy__compact`.
+  - Runway gives its note to hand off before a limit only while `$.tool.list()`
+    lists tidy's `mcp__tidy__handoff`.
   - Tidy reads the last switch time from runway's
     `~/.claude/runway/switch/last-switch.json`, and reads a usage limit from
     Claude Code's events itself.
@@ -125,7 +125,7 @@ npx prettier --check .
     a main turn ending in an error while a window shows at least 99%
     (`runway/hooks/register.ts`, `tidy/hooks/register.ts`).
   - `$.tool.list()` lists a tool that another plugin registered with
-    `$.tool.register` (`hasCompactTool` in `runway/hooks/register.ts`).
+    `$.tool.register` (`hasHandoffTool` in `runway/hooks/register.ts`).
 
 ## threads
 
@@ -137,9 +137,14 @@ npx prettier --check .
   Observable Plot 0.6.19 (`plot/plot.umd.min.js`), each from its package's
   `dist/`. To update one, unpack the new version with
   `npm pack <name>@<version>`, copy the same files over, update the versions
-  here, and check a diagram, a formula and a chart in the web fixture in light
-  and dark themes. The server names them by a hash of their contents, so a
-  browser never keeps an old copy. Prettier skips the folder.
+  here, write the new hashes with
+  `find . -type f ! -name SHA256SUMS ! -name .prettierrc | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS`
+  run in the folder, and check a diagram, a formula and a chart in the web
+  fixture in light and dark themes. `threads/tests/test_vendor.py` fails when a
+  file differs from `SHA256SUMS`. The server names them by a hash of their
+  contents, so a browser never keeps an old copy. The folder's own `.prettierrc`
+  sets `requirePragma`, so Prettier leaves the files alone from any working
+  directory; the root `.prettierignore` alone covers only runs from the root.
 - Claude Code puts the plugin's name before each line of `$.ui.log` in the
   transcript (`threads: …`, checked on Claude Code 2.1.332), so a logged text
   does not start with it.
@@ -233,6 +238,14 @@ npx prettier --check .
     whether its probe's prompt did. Its prompt row does reach the plugin's
     `session.append` hook, and a user row `$.session.append` adds there goes out
     with that prompt's request.
+  - A plugin's own `$.command.run`, made from work that its `session.start` or
+    one of its `command.run` hooks started (such as threads' follower), runs
+    none of that plugin's `command.run` hooks: only other plugins' hooks see it,
+    with origin kind `plugin`. The engine's types say only the calling hook is
+    skipped. One made from a `turn.complete` hook does run the plugin's own
+    hooks, and so does a command the person types. Checked on 2.1.347. A plugin
+    that must act after a command it runs does so where it awaits the call, as
+    `followOutbox` does after the page's `/reload-plugins`.
   - A transcript message's `ui.render` `requestId` is its row's `uuid`, which
     `$.ui.scroll` takes.
   - `classic.Stop` with `block` continues the turn.
@@ -324,6 +337,8 @@ npx prettier --check .
   It runs the page's Playwright checks in Chromium and Firefox against the web
   fixture, which it serves on a free port and stops, in about half a minute;
   `bin/check` runs it when an `--also` file lists it.
+- A change to a behavior that a live check under `threads/tests/live/` covers
+  extends that check to cover the change, and runs it before release.
 - An optional live check, `python3 -I threads/tests/live/filter_view.py`, runs a
   real Claude Code session on a small model in tmux. It presses threads' rows in
   the band and checks that the main view shows only that thread, that the band

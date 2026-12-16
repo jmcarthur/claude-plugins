@@ -12,6 +12,7 @@ import {
   isStaleDraft,
   versionOf,
   changeThread,
+  heldNote,
   displayText,
   emptyBook,
   linkTags,
@@ -33,11 +34,18 @@ import {
   clearOnItsWay,
   answerMessage,
   answerShape,
+  labelsIn,
+  answerOf,
+  draftHas,
+  withNoteLines,
+  holdsNoteLine,
   answersIn,
   markSent,
   recordReply,
   attachFiles,
   diffFilesPaths,
+  embeddedFiles,
+  sharedMediaLinks,
   settle,
   startTurn,
   stopProblems,
@@ -52,6 +60,7 @@ import {
   unfile,
   readBook,
   ordered,
+  statusless,
   sortedBy,
   entryText,
   blockShown,
@@ -61,11 +70,17 @@ import {
   isOffscreen,
   markRead,
   noteCompaction,
+  recallVerbatim,
+  recallSource,
+  noteRecalled,
+  noteRelayed,
+  forgotten,
   offscreenAt,
   promptsAt,
   type Book,
   type Message,
 } from "./model";
+import answerCases from "../tests/answer-cases.mjs";
 
 const opened = (b: Book, id: string, title = id) =>
   changeThread(b, { id, title, state: "Working on it." }, 1).book;
@@ -693,7 +708,9 @@ test("an open thread other than main that sat idle for three prompts is named in
   expect(idleFor(b, threadOf(b, "rules")!)).toBe(3);
   expect(idleFor(b, threadOf(b, "main")!)).toBeUndefined();
   const context = promptContext(b, "hi");
-  expect(context).toContain("Idle threads: [[rules]] (3 prompts).");
+  expect(context).toContain(
+    "- [[rules]] rules (3 prompts). Status: Working on it.",
+  );
   expect(context).not.toContain("[[other]] (");
   expect(context).not.toContain("[[main]] (");
   // Updating its summary touches it, and a closed thread is never idle.
@@ -718,6 +735,98 @@ const quietPrompts = (book: Book, count: number, from: number) => {
   return b;
 };
 
+test("a thread blocked on a thread and a question shows them as its status, is never idle, and is taken up once both are done", async () => {
+  let b = opened(opened(opened(emptyBook(0), "base"), "gate"), "later");
+  b = ask(b, { thread: "gate", question: "Ship it?" }, 2).book;
+  const blocked = changeThread(
+    b,
+    { id: "later", blockedBy: ["base", "q1"] },
+    3,
+  );
+  expect(blocked.isError).toBeUndefined();
+  b = blocked.book;
+  const later = () => threadOf(b, "later")!;
+  expect(later().state).toBeUndefined();
+  expect(stateOf(b, later())).toBe("Blocked on [[base]], q1");
+  expect(ordered(b).map((t) => t.id)).toEqual([
+    "main",
+    "base",
+    "gate",
+    "later",
+  ]);
+  expect(
+    changeThread(b, { id: "later", state: "Working on it." }, 4).isError,
+  ).toBe(true);
+  b = quietPrompts(b, 10, 0);
+  expect(idleFor(b, later())).toBeUndefined();
+  expect(promptContext(b, "hi")).not.toContain("[[later]] later (");
+  // One blocker done: still blocked on the other.
+  const closed = changeThread(b, { id: "base", close: "Released." }, 20);
+  expect(closed.message).not.toContain("unblocked");
+  b = closed.book;
+  expect(stateOf(b, later())).toBe("Blocked on q1");
+  // The last: the call that settles it says to take the thread up, which has no status now.
+  const settled = settle(b, { question: "q1", answer: "Yes." }, 21);
+  expect(settled.message).toContain(
+    '[[later]] is unblocked (q1 was answered: "Yes."). Take it up now',
+  );
+  b = settled.book;
+  expect(stateOf(b, later())).toBe("");
+  expect(statusless(b).map((t) => t.id)).toContain("later");
+  expect(promptContext(b, "hi")).toContain("Unblocked threads: [[later]]");
+  // Reopening a blocker does not block it again; a change takes it up.
+  b = changeThread(b, { id: "base", reopen: true }, 22).book;
+  expect(stateOf(b, later())).toBe("");
+  b = changeThread(b, { id: "later", state: "Working on it." }, 23).book;
+  expect(promptContext(b, "hi")).not.toContain("Unblocked threads");
+});
+
+test("blocked_by refuses what cannot block the thread, and an empty list unblocks it", async () => {
+  let b = opened(opened(opened(emptyBook(0), "a"), "b"), "done");
+  b = changeThread(b, { id: "done", close: "Released." }, 2).book;
+  b = ask(b, { thread: "a", question: "Ship it?" }, 2).book;
+  const refusal = (id: string, blockedBy: string[], more = {}) =>
+    changeThread(b, { id, blockedBy, ...more }, 3);
+  expect(refusal("a", ["a"]).message).toContain("cannot be blocked on itself");
+  expect(refusal("a", ["q1"]).message).toContain("a question of [[a]] itself");
+  expect(refusal("a", ["done"]).message).toContain("closed already");
+  expect(refusal("a", ["nope"]).message).toContain("No thread [[nope]]");
+  expect(refusal("a", ["q9"]).message).toContain("No question q9");
+  expect(refusal("a", ["b"], { state: "Working on it." }).isError).toBe(true);
+  expect(refusal("a", ["b"], { close: "Done." }).isError).toBe(true);
+  b = changeThread(b, { id: "b", blockedBy: ["a"] }, 4).book;
+  expect(refusal("a", ["b"]).message).toContain("blocked on itself through");
+  const freed = changeThread(
+    b,
+    { id: "b", blockedBy: [], state: "Working on it." },
+    5,
+  );
+  expect(freed.isError).toBeUndefined();
+  expect(stateOf(freed.book, threadOf(freed.book, "b")!)).toBe(
+    "Working on it.",
+  );
+});
+
+test("a closed thread is blocked only as it is reopened, and reopened it cannot close a cycle", async () => {
+  // a waits on b and c; b closes, so a still waits on c.
+  let b = opened(opened(opened(emptyBook(0), "a"), "b"), "c");
+  b = changeThread(b, { id: "a", blockedBy: ["b", "c"] }, 2).book;
+  b = changeThread(b, { id: "b", close: "Done." }, 3).book;
+  expect(stateOf(b, threadOf(b, "a")!)).toBe("Blocked on [[c]]");
+  // Blocking closed b on a would wait for reopening b to make a and b wait on each other.
+  const closed = changeThread(b, { id: "b", blockedBy: ["a"] }, 4);
+  expect(closed.message).toContain("[[b]] is closed");
+  // Reopened in the same call, the walk counts b as open again and finds the cycle.
+  const cycle = changeThread(b, { id: "b", blockedBy: ["a"], reopen: true }, 4);
+  expect(cycle.message).toContain("blocked on itself through");
+  // Reopened and blocked on c, which waits on nothing, it is allowed.
+  const fine = changeThread(b, { id: "b", blockedBy: ["c"], reopen: true }, 4);
+  expect(fine.isError).toBeUndefined();
+  expect(stateOf(fine.book, threadOf(fine.book, "b")!)).toBe(
+    "Blocked on [[c]]",
+  );
+});
+
 test("a thread that waits on the user is never idle: an open question of its own, or one its status names", async () => {
   let b = opened(opened(opened(emptyBook(0), "rules"), "other"), "gate");
   b = ask(b, { thread: "rules", question: "Approve?" }, 2).book;
@@ -733,34 +842,111 @@ test("a thread that waits on the user is never idle: an open question of its own
   expect(idleFor(b, threadOf(b, "gate")!)).toBe(9);
 });
 
-test("an idle thread whose status is set is named again only after a thread closes elsewhere, and the threshold", async () => {
-  let b = opened(opened(opened(emptyBook(0), "rules"), "other"), "done");
-  b = quietPrompts(b, 3, 0);
-  expect(idleFor(b, threadOf(b, "rules")!)).toBe(3);
-  b = changeThread(
-    b,
-    { id: "rules", state: "Holding behind the release." },
-    7,
-  ).book;
-  b = quietPrompts(b, 6, 3);
+test("each review of an idle thread doubles how long it stays quiet, up to a bound, and a tag starts it over", async () => {
+  let b = opened(opened(emptyBook(0), "rules"), "other");
+  let turn = 0;
+  // Prompts until rules is idle again, confirming its status each time it is.
+  const gaps: number[] = [];
+  for (let review = 0; review < 7; review++) {
+    let gap = 0;
+    while (idleFor(b, threadOf(b, "rules")!) === undefined) {
+      b = quietPrompts(b, 1, turn++);
+      gap++;
+    }
+    gaps.push(gap);
+    b = changeThread(
+      b,
+      { id: "rules", state: "Waiting for the release." },
+      3 + turn,
+    ).book;
+  }
+  expect(gaps).toEqual([3, 6, 12, 24, 48, 48, 48]);
+  // Closing another thread does not wake it early.
+  b = opened(b, "done");
+  b = changeThread(b, { id: "done", close: "Released." }, 3 + turn).book;
+  b = quietPrompts(b, 3, turn);
+  turn += 3;
   expect(idleFor(b, threadOf(b, "rules")!)).toBeUndefined();
-  expect(promptContext(b, "hi")).not.toContain("[[rules]] (");
-  b = changeThread(b, { id: "done", close: "Released." }, 20).book;
-  expect(idleFor(b, threadOf(b, "rules")!)).toBe(6);
-  // A tag ends the hold: from then on the plain threshold counts.
-  b = recordReply(startTurn(b, "p9", "u9", 30), "[[rules]]\nmore", "r9", 30);
-  b = changeThread(b, { id: "rules", state: "Holding again." }, 31).book;
-  b = quietPrompts(b, 3, 10);
+  // A tag means work on it goes on: the plain threshold counts again.
+  b = recordReply(
+    startTurn(b, "pt", "ut", 3 + turn),
+    "[[rules]]\nmore",
+    "rt",
+    3 + turn,
+  );
+  b = quietPrompts(b, 3, ++turn);
   expect(idleFor(b, threadOf(b, "rules")!)).toBe(3);
 });
 
-test("the idle line says what needs nothing, and that a thread takes no message saying nothing changed", async () => {
+test("over a long session with many parked threads, each idle line names a few and each thread comes up a bounded number of times", async () => {
+  let b = opened(emptyBook(0), "other");
+  const parked = Array.from({ length: 40 }, (_, i) => `parked-${i}`);
+  for (const id of parked) b = opened(b, id);
+  const named = new Map<string, number>();
+  let longest = 0;
+  for (let turn = 0; turn < 600; turn++) {
+    b = quietPrompts(b, 1, turn);
+    const ids = promptContext(b, "hi")
+      .split("\n")
+      .flatMap((l) => /^- \[\[([^\]]+)\]\] /.exec(l)?.[1] ?? []);
+    longest = Math.max(longest, ids.length);
+    // Claude confirms each thread the line names; now and then a thread's work finishes elsewhere.
+    for (const id of ids) {
+      named.set(id, (named.get(id) ?? 0) + 1);
+      b = changeThread(
+        b,
+        { id, state: "Waiting for the release." },
+        3 + turn,
+      ).book;
+    }
+    if (turn % 50 === 49)
+      b = changeThread(
+        b,
+        { id: parked[(turn / 50) | 0], close: "Done." },
+        3 + turn,
+      ).book;
+  }
+  expect(longest).toBe(5);
+  // Six hundred prompts at one review per 48 at most, plus the doubling before it.
+  for (const count of named.values()) expect(count).toBeLessThanOrEqual(20);
+  expect(named.size).toBe(40);
+});
+
+test("each idle thread the line names shows its title, status and the first line of its summary, cut short; a confirmation leaves its age", async () => {
+  let b = opened(opened(emptyBook(0), "rules", "Rule set"), "other");
+  b = changeThread(
+    b,
+    { id: "rules", summary: `${"Long words. ".repeat(40)}\nSecond line.` },
+    2,
+  ).book;
+  b = quietPrompts(b, 3, 0);
+  const line = promptContext(b, "hi")
+    .split("\n")
+    .find((l) => l.startsWith("- [[rules]]"))!;
+  expect(line).toStartWith(
+    "- [[rules]] Rule set (3 prompts). Status: Working on it. Summary: Long words.",
+  );
+  expect(line).toEndWith("…");
+  expect(line).not.toContain("Second line");
+  const age = threadOf(b, "rules")!.updatedAt;
+  b = changeThread(b, { id: "rules", state: "Working on it." }, 50).book;
+  expect(threadOf(b, "rules")!.updatedAt).toBe(age);
+  expect(idleFor(b, threadOf(b, "rules")!)).toBeUndefined();
+  b = changeThread(
+    b,
+    { id: "rules", state: "Waiting for the release." },
+    60,
+  ).book;
+  expect(threadOf(b, "rules")!.updatedAt).toBe(60);
+});
+
+test("the idle line says how to confirm a status, and that a thread takes no message saying nothing changed", async () => {
   let b = opened(opened(emptyBook(0), "rules"), "other");
   b = quietPrompts(b, 3, 0);
   const line = promptContext(b, "hi")
     .split("\n")
     .find((l) => l.startsWith("Idle threads"))!;
-  expect(line).toContain("status is still accurate needs nothing");
+  expect(line).toContain("set it again unchanged, which confirms it");
   expect(line).toContain(
     "Never write a message in a thread only to say that nothing changed",
   );
@@ -903,6 +1089,69 @@ test("a thread's drafts become one message, a line per answered question, picks 
   ]);
 });
 
+test("a note on an option goes beside it, picked or not, and the card's note after the picks", async () => {
+  let b = opened(emptyBook(0), "shop");
+  b = ask(
+    b,
+    {
+      thread: "shop",
+      question: "Where?",
+      options: ["Market", "Depot", "Corner"],
+    },
+    1,
+  ).book;
+  b = ask(
+    b,
+    {
+      thread: "shop",
+      question: "Done?",
+      options: ["Milk", "Eggs"],
+      kind: "checklist",
+    },
+    1,
+  ).book;
+  const q = (id: string) => b.questions.find((x) => x.id === id)!;
+  expect(
+    answerOf(q("q1"), {
+      picks: ["Market"],
+      note: "by noon",
+      notes: {
+        Market: "no frozen\nfood",
+        Corner: "closed Fridays",
+        Depot: " ",
+        Gone: "an option no longer offered",
+      },
+    }),
+  ).toBe(
+    "Market [note: no frozen food] (by noon); not picked: Corner [note: closed Fridays]",
+  );
+  expect(
+    answerOf(q("q1"), { picks: [], note: "", notes: { Depot: "why not?" } }),
+  ).toBe("not picked: Depot [note: why not?]");
+  expect(
+    draftHas(q("q1"), { picks: [], note: "", notes: { Depot: "why not?" } }),
+  ).toEqual({ picks: false, note: true });
+  expect(
+    draftHas(q("q1"), { picks: [], note: "", notes: { Gone: "x" } }).note,
+  ).toBe(false);
+  const sent = answerMessage(b, "shop", {
+    q2: { picks: ["Milk"], note: "", notes: { Eggs: "sold out" } },
+  })!;
+  expect(sent.text).toBe(
+    "[[shop]] q2: Milk; not checked: Eggs [note: sold out]",
+  );
+  expect(
+    joinPicks(b, "q2: rest tomorrow", {
+      q2: { picks: [], note: "", notes: { Eggs: "sold out" } },
+    }).text,
+  ).toBe("q2: rest tomorrow; not checked: Eggs [note: sold out]");
+  b = markSent(b, sent.answered, 2);
+  expect(answerShape(q("q2"))).toEqual({
+    picks: ["Milk"],
+    notes: { Eggs: "sold out" },
+  });
+});
+
 test("a question is a choice by default, a checklist when asked, and no other kind", async () => {
   const b = opened(emptyBook(0), "db");
   const options = ["JSON", "SQLite"];
@@ -968,8 +1217,8 @@ test("a message of nothing but lines started with a card's ✎ button gives thei
     q3: { picks: [], note: "" },
   };
   expect(notesOnly(b, "q1: SQLite\n\n[[db]] q2:  speed ", drafts)).toEqual({
-    q1: "SQLite",
-    q2: "speed",
+    q1: { note: "SQLite" },
+    q2: { note: "speed" },
   });
   expect(notesOnly(b, "q1: SQLite\nand more", drafts)).toBeUndefined();
   expect(notesOnly(b, "q3: soon", drafts)).toBeUndefined();
@@ -977,6 +1226,40 @@ test("a message of nothing but lines started with a card's ✎ button gives thei
   expect(notesOnly(b, "  ", drafts)).toBeUndefined();
   b = settle(b, { question: "q1", answer: "JSON" }, 5).book;
   expect(notesOnly(b, "q1: again", drafts)).toBeUndefined();
+});
+
+test("a ✎ line on an option gives that option's note, and the draft takes it in place of the old", async () => {
+  let b = opened(emptyBook(0), "db");
+  b = ask(
+    b,
+    { thread: "db", question: "Which?", options: ["JSON", "SQLite"] },
+    2,
+  ).book;
+  const drafts = {
+    q1: {
+      picks: ["JSON"],
+      note: "soon",
+      notes: { JSON: "old", SQLite: "keep" },
+      inPrompt: true as const,
+    },
+  };
+  expect(notesOnly(b, "q1.1: small files\nq1: later", drafts)).toEqual({
+    q1: { note: "later", notes: { JSON: "small files" } },
+  });
+  expect(notesOnly(b, "q1.3: no such option", drafts)).toBeUndefined();
+  expect(notesOnly(b, "q1.1: a\nq1.1: b", drafts)).toBeUndefined();
+  expect(
+    withNoteLines(drafts.q1, { notes: { JSON: "small files", SQLite: " " } }),
+  ).toEqual({
+    picks: ["JSON"],
+    note: "soon",
+    notes: { JSON: "small files" },
+    inPrompt: true,
+  });
+  expect(holdsNoteLine("x\n[[db]] q1.2: y", "q1", 1)).toBe(true);
+  expect(holdsNoteLine("q1.2: y", "q1", 0)).toBe(false);
+  expect(holdsNoteLine("q1.2: y", "q1")).toBe(false);
+  expect(holdsNoteLine("q1: y", "q1")).toBe(true);
 });
 
 test("a choice names one recommended option at most, and is nudged when it names none", async () => {
@@ -1700,10 +1983,94 @@ test("an answer reads back with its picks and note when sent from the pane, and 
   b = startTurn(b, "q2: json and sqlite both", "u2", 7);
   expect(q("q2").sent?.text).toBe("q2: json and sqlite both");
   expect(q("q2").sent?.picks).toBeUndefined();
-  b = settle(b, { question: "q2", answer: "JSON and SQLite" }, 8).book;
+  b = settle(b, { question: "q2", answer: "JSON, SQLite" }, 8).book;
+  expect(answerShape(q("q2"))).toEqual({
+    picks: ["JSON", "SQLite"],
+    answer: "JSON, SQLite",
+  });
+  // Words that name no option as a whole item tick none, unless Claude names the picks.
+  b = settle(b, { question: "q2", retract: "asked again" }, 9).book;
+  b = settle(b, { question: "q2", answer: "JSON and SQLite" }, 10).book;
+  expect(answerShape(q("q2")).picks).toEqual([]);
+  b = settle(
+    b,
+    { question: "q2", answer: "JSON and SQLite", picks: ["sqlite", 1] },
+    11,
+  ).book;
   expect(answerShape(q("q2"))).toEqual({
     picks: ["JSON", "SQLite"],
     answer: "JSON and SQLite",
+  });
+});
+
+test("settle takes the picks of an answer by label or number, and refuses ones the question lacks", () => {
+  let b = opened(emptyBook(0), "db");
+  b = ask(
+    b,
+    {
+      thread: "db",
+      question: "Which?",
+      options: ["Postgres", "Redis (cache)"],
+    },
+    1,
+  ).book;
+  b = ask(b, { thread: "db", question: "Why?" }, 2).book;
+  const q = (id: string) => b.questions.find((x) => x.id === id)!;
+  expect(
+    settle(b, { question: "q1", answer: "x", picks: ["Mongo"] }, 3).isError,
+  ).toBe(true);
+  expect(
+    settle(b, { question: "q1", answer: "x", picks: [1, 2] }, 3).message,
+  ).toContain("at most one");
+  expect(
+    settle(b, { question: "q1", retract: "moot", picks: [1] }, 3).isError,
+  ).toBe(true);
+  expect(
+    settle(b, { question: "q2", answer: "speed", picks: [1] }, 3).isError,
+  ).toBe(true);
+  b = settle(b, { question: "q1", answer: "the cache", picks: [2] }, 3).book;
+  expect(q("q1").picks).toEqual(["Redis (cache)"]);
+  expect(answerShape(q("q1")).picks).toEqual(["Redis (cache)"]);
+  // Settled again with picks, the same answer records them; without, a new answer drops them.
+  b = settle(
+    b,
+    { question: "q1", answer: "the cache", picks: ["postgres"] },
+    4,
+  ).book;
+  expect(q("q1").picks).toEqual(["Postgres"]);
+  b = settle(b, { question: "q1", retract: "moot" }, 5).book;
+  expect(q("q1").picks).toBeUndefined();
+});
+
+test("a message the page built from cards keeps their picks and notes as sent", () => {
+  let b = opened(emptyBook(0), "db");
+  b = ask(
+    b,
+    {
+      thread: "db",
+      question: "Which steps?",
+      kind: "checklist",
+      options: ["Resize, then crop", "Dark mode (beta)", "Sharpen"],
+    },
+    1,
+  ).book;
+  b = noteQueued(
+    b,
+    "[[db]] q1: Resize, then crop, Dark mode (beta) [note: try it]",
+    2,
+    [
+      {
+        id: "q1",
+        picks: ["Resize, then crop", "Dark mode (beta)"],
+        notes: { "Dark mode (beta)": "try it" },
+      },
+    ],
+  );
+  const q1 = b.questions.find((x) => x.id === "q1")!;
+  expect(q1.sent?.picks).toEqual(["Resize, then crop", "Dark mode (beta)"]);
+  expect(answerShape(q1)).toEqual({
+    picks: ["Resize, then crop", "Dark mode (beta)"],
+    notes: { "Dark mode (beta)": "try it" },
   });
 });
 
@@ -2487,6 +2854,52 @@ test("a reply's messages keep the snapshots of the files their own blocks name",
   expect(attachFiles(b, "r9", snaps)).toBe(b);
 });
 
+test("a text's image, video and audio links of the shared folder are the media it embeds; code and plain links are not", () => {
+  const text = [
+    "A chart: ![runs](shared:charts/runs.png) and ![](shared:clips/run%20one.webm).",
+    "Again ![runs](shared:charts/runs.png), and [the report](shared:report/) as a link.",
+    "`![in code](shared:code.png)` and ![elsewhere](https://example.com/x.png)",
+    "```md",
+    "![fenced](shared:fenced.png)",
+    "```",
+    "![after the fence](shared:after.mp3)",
+  ].join("\n");
+  expect(sharedMediaLinks(text)).toEqual([
+    "shared:charts/runs.png",
+    "shared:clips/run%20one.webm",
+    "shared:after.mp3",
+  ]);
+  expect(
+    embeddedFiles(
+      "![a](shared:a.png)\n```diff-files\nold: x.py\nnew: y.py\n```",
+    ),
+  ).toEqual(["x.py", "y.py", "shared:a.png"]);
+});
+
+test("a reply that shows a shared file keeps the copy made when it was recorded, and a later reply showing the changed file keeps its own", () => {
+  let b = opened(emptyBook(0), "plot");
+  const first = { sha: "1".repeat(64), size: 3 };
+  const second = { sha: "2".repeat(64), size: 4 };
+  b = recordReply(
+    startTurn(b, "plot it", "u1", 1),
+    "[[plot]]\n![runs](shared:charts/runs.png)",
+    "r1",
+    2,
+  );
+  b = attachFiles(b, "r1", { "shared:charts/runs.png": first });
+  b = recordReply(
+    startTurn(b, "make it blue", "u2", 3),
+    "[[plot]]\nBlue now: ![runs](shared:charts/runs.png)",
+    "r2",
+    4,
+  );
+  b = attachFiles(b, "r2", { "shared:charts/runs.png": second });
+  const files = (uuid: string) =>
+    b.messages.find((m) => m.uuid === uuid)?.files;
+  expect(files("r1")).toEqual({ "shared:charts/runs.png": first });
+  expect(files("r2")).toEqual({ "shared:charts/runs.png": second });
+});
+
 test("a question keeps the snapshots its context and previews name, and each version its own", () => {
   let b = opened(emptyBook(0), "parser");
   const one = { sha: "1".repeat(64), size: 3 };
@@ -2556,4 +2969,288 @@ test("a link to a shared: address goes to the real path in the shared folder, ou
   expect(
     sharedLinks("[up](shared:../secret) [up2](shared:a/%2E%2E/b)", root),
   ).toBe("[up](shared:../secret) [up2](shared:a/%2E%2E/b)");
+});
+
+// A thread with a few turns of talk, compacted after them with nothing of it kept.
+const compactedPlan = () => {
+  let b = opened(opened(emptyBook(0), "plan"), "other");
+  b = startTurn(b, "[[plan]] Keep it under 100 lines.", "p1", 60_000);
+  b = recordReply(b, "[[plan]]\nFirst step done.", "r1", 120_000);
+  b = startTurn(b, "[[plan]] go on", "p2", 180_000);
+  b = recordReply(b, "[[plan]]\nSecond step done.", "r2", 240_000);
+  b = startTurn(b, "[[other]] something else", "p3", 300_000);
+  b = recordReply(b, "[[other]]\nOther work.", "r3", 360_000);
+  return noteCompaction(b, ["[[other]]\nOther work."]);
+};
+
+test("a verbatim recall gives a thread's own entries as written, the newest up to the size, and says how to page back", () => {
+  const b = compactedPlan();
+  const whole = recallVerbatim(b, "plan", 100_000)!;
+  expect(whole).toStartWith("[[plan]] plan (open: Working on it.)");
+  expect(whole).toContain(
+    "1970-01-01 00:01 User:\n[[plan]] Keep it under 100 lines.",
+  );
+  expect(whole).toContain("Claude:\nSecond step done.");
+  expect(whole).not.toContain("Other work");
+  expect(whole).toEndWith("That is its whole history.");
+  // A small size keeps the newest; the rest is paged back to with before.
+  const newest = recallVerbatim(b, "plan", 60)!;
+  expect(newest).toContain("Second step done.");
+  expect(newest).not.toContain("Keep it under");
+  const before = Number(/before: (\d+)/.exec(newest)![1]);
+  const older = recallVerbatim(b, "plan", 100_000, before)!;
+  expect(older).toContain("Keep it under 100 lines.");
+  expect(older).not.toContain("Second step done.");
+  expect(recallVerbatim(b, "nope", 100)).toBeUndefined();
+});
+
+test("a digest's source is the thread's history oldest first, its oldest entries dropped to fit", () => {
+  const b = compactedPlan();
+  const all = recallSource(b, "plan", 100_000)!;
+  expect(all.indexOf("Keep it under")).toBeLessThan(all.indexOf("Second step"));
+  const cut = recallSource(b, "plan", 60)!;
+  expect(cut).toContain("older entries left out");
+  expect(cut).toContain("Second step done.");
+  expect(cut).not.toContain("Keep it under");
+});
+
+test("a thread the last compaction took out of context is named once the prompt names it, until Claude recalls it or replies under it", () => {
+  let b = compactedPlan();
+  expect(forgotten(b, threadOf(b, "plan")!)).toBe(4);
+  // The compaction kept the latest message of [[other]].
+  expect(forgotten(b, threadOf(b, "other")!)).toBe(0);
+  expect(promptContext(b, "[[other]] more")).not.toContain(
+    "Lost to the last compaction",
+  );
+  expect(promptContext(b, "[[plan]] where were we?")).toContain(
+    "Lost to the last compaction: [[plan]] (4 messages). Before acting on such a thread, catch up with mcp__threads__recall",
+  );
+  // A prompt that does not name it says nothing of it.
+  expect(promptContext(b, "hi")).not.toContain("Lost to");
+  const recalled = noteRecalled(b, "plan");
+  expect(forgotten(recalled, threadOf(recalled, "plan")!)).toBe(0);
+  // A reply under it after the compaction catches it up too, and the next compaction starts over.
+  b = startTurn(b, "[[plan]] where were we?", "p4", 400_000);
+  b = recordReply(b, "[[plan]]\nAt step three.", "r4", 420_000);
+  expect(forgotten(b, threadOf(b, "plan")!)).toBe(0);
+  b = noteCompaction(startTurn(recalled, "[[other]] next", "p5", 500_000), []);
+  expect(forgotten(b, threadOf(b, "plan")!)).toBe(4);
+});
+
+test("a message from elsewhere, filed by quote, goes into the thread's history where it came, marked as from there", () => {
+  let b = opened(opened(emptyBook(0), "plan"), "other");
+  b = startTurn(b, "[[plan]] first", "p1", 60_000);
+  b = noteRelayed(
+    b,
+    "The user approved the plan.",
+    "x1",
+    90_000,
+    "another Claude session",
+  );
+  b = recordReply(b, "[[plan]]\nLater work.", "r1", 120_000);
+  const filed = fileUntagged(b, ["plan"], 130_000, false, "approved the plan");
+  expect(filed.message).toBe(
+    "Filed the message from another Claude session under [[plan]] too.",
+  );
+  b = filed.book;
+  expect(b.relayed).toEqual([]);
+  const texts = historyOf(b, "plan")
+    .filter((x) => x.kind !== "event")
+    .map((x) => (x as { text: string }).text);
+  expect(texts).toEqual([
+    "[[plan]] first",
+    "The user approved the plan.",
+    "Later work.",
+  ]);
+  expect(recallVerbatim(b, "plan", 100_000)).toContain(
+    "From another Claude session (not the user's own words):\nThe user approved the plan.",
+  );
+});
+
+test("recall reads the messages of other threads that name the thread inline, marked with where they are", () => {
+  let b = opened(opened(emptyBook(0), "plan"), "other");
+  b = startTurn(
+    b,
+    "[[other]] while here: [[plan]] must stay under 100 lines",
+    "p1",
+    60_000,
+  );
+  b = recordReply(b, "[[other]]\nNoted.", "r1", 70_000);
+  const text = recallVerbatim(b, "plan", 100_000)!;
+  expect(text).toContain(
+    "User (in [[other]], naming this thread):\n[[other]] while here: [[plan]] must stay under 100 lines",
+  );
+  expect(text).not.toContain("Noted.");
+});
+
+test("a held message's note says to the second when it was sent and came, the last reply before it, what Claude did between that reply and the send, and what Claude did after, the latest 10", () => {
+  const T = Date.UTC(2030, 0, 1, 9, 0);
+  let b = changeThread(
+    emptyBook(T),
+    {
+      id: "db",
+      title: "Cache store",
+      summary: "Where the cache lives.",
+      state: "Asking.",
+    },
+    T,
+  ).book;
+  b = recordReply(
+    b,
+    "[[db]]\nWhich store do you want?\nSay so.",
+    "r1",
+    T + 1_000,
+  );
+  b = ask(b, { thread: "db", question: "Which store?" }, T + 1_500).book;
+  const sent = T + 2_000;
+  // Nothing happened after it was sent: the message is not stale.
+  expect(heldNote(b, sent, T + 3_000)).toBeUndefined();
+  for (let i = 0; i < 12; i++)
+    b = ask(
+      b,
+      { thread: "db", question: `Question ${i}?` },
+      T + 3_000 + i,
+    ).book;
+  b = changeThread(b, { id: "db", close: "Picked SQLite." }, T + 4_000).book;
+  b = recordReply(b, "[[db]]\nDone.", "r2", T + 5_000);
+  const note = heldNote(b, sent, T + 60_000)!;
+  expect(note).toContain(
+    "sent this message from the page at 2030-01-01 09:00:02 UTC, and it reached you at 2030-01-01 09:01:00 UTC, 58 s later",
+  );
+  expect(note).toContain(
+    'The last reply of yours they could have read begins "Which store do you want?" (2030-01-01 09:00:01 UTC). After that reply and before they sent it, you: asked q1 in [[db]].',
+  );
+  expect(note).toContain(
+    "After they sent it, you: 3 earlier things; asked q5 in [[db]]; ",
+  );
+  expect(note).toContain(
+    "asked q13 in [[db]]; closed [[db]]; wrote replies in [[db]].",
+  );
+});
+
+// One list of cases for this reader and the page's copy of it (tests/test_answers.py).
+test("an answer in words names the options that stand in it as whole items", () => {
+  for (const c of answerCases)
+    expect([c.why, labelsIn(c.text, c.labels)]).toEqual([c.why, c.picks]);
+});
+
+test("revise with reopen asks a settled question again, and its version keeps how it was settled", () => {
+  let b = ask(
+    opened(emptyBook(0), "cache"),
+    {
+      thread: "cache",
+      question: "Which store for the cache?",
+      options: ["Memory", "Disk"],
+    },
+    1,
+  ).book;
+  b = noteQueued(b, "q1: Memory", 2);
+  b = startTurn(b, "q1: Memory", "u1", 3);
+  b = settle(
+    b,
+    { question: "q1", answer: "Memory", picks: ["Memory"] },
+    4,
+  ).book;
+  const v2 = {
+    thread: "cache",
+    question: "Which store for the cache?",
+    options: ["Memory", "Disk", "Memory, then disk"],
+    revise: "q1",
+    changed: "Added Memory, then disk.",
+  };
+  // A settled question is revised only with reopen, and reopen only revises a settled one.
+  const refused = ask(b, v2, 5);
+  expect(refused.isError).toBe(true);
+  expect(refused.message).toBe(
+    "q1 is already answered. When the user reconsiders their answer to it, or takes it up again, revise it with reopen: true; when it is a different decision, ask a new question instead.",
+  );
+  expect(
+    ask(b, { thread: "cache", question: "Again?", reopen: true }, 5).message,
+  ).toContain("Give reopen only with revise");
+  const open = ask(
+    opened(emptyBook(0), "cache"),
+    { thread: "cache", question: "Which?" },
+    1,
+  ).book;
+  const early = ask(open, { ...v2, question: "Which, now?", reopen: true }, 2);
+  expect(early.isError).toBe(true);
+  expect(early.message).toContain("q1 is open: revise it without reopen");
+  // Reopened, it waits on the user again as v2, and v1 keeps its answer, picks and what was sent.
+  const reopened = ask(b, { ...v2, reopen: true }, 5);
+  expect(reopened.isError).toBeUndefined();
+  expect(reopened.message).toContain("Reopened q1 in [[cache]] as v2");
+  expect(reopened.message).toContain("keeps the earlier answer under v1");
+  b = reopened.book;
+  const q = b.questions[0];
+  expect(q).toMatchObject({ status: "open", revision: 1, revisedAt: 5 });
+  expect(q.resolution).toBeUndefined();
+  expect(q.picks).toBeUndefined();
+  expect(q.sent).toBeUndefined();
+  expect(q.settledAt).toBeUndefined();
+  expect(q.versions?.[0].settled).toEqual({
+    status: "answered",
+    resolution: "Memory",
+    picks: ["Memory"],
+    sent: { text: "q1: Memory", at: 2 },
+    at: 4,
+  });
+  expect(openQuestions(b).map((x) => x.id)).toEqual(["q1"]);
+  expect(threadOf(b, "cache")?.state).toBeUndefined();
+  // Answered again, then corrected to retracted: only the latest settle's event changes.
+  b = settle(
+    b,
+    { question: "q1", answer: "Memory, then disk", picks: [3] },
+    6,
+  ).book;
+  expect(b.questions[0]).toMatchObject({
+    status: "answered",
+    resolution: "Memory, then disk",
+    picks: ["Memory, then disk"],
+  });
+  b = settle(b, { question: "q1", retract: "Tabled for now" }, 7).book;
+  const settles = historyOf(b, "cache").filter(
+    (e) => e.kind === "event" && /^(Answered|Retracted) q1/.test(entryText(e)),
+  );
+  expect(settles.map(entryText)).toEqual([
+    "Answered q1: Memory",
+    "Retracted q1: Tabled for now",
+  ]);
+  expect(b.questions[0].versions?.[0].settled?.resolution).toBe("Memory");
+  // A retracted question reopens too, and its version keeps the reason.
+  b = ask(
+    b,
+    {
+      ...v2,
+      question: "Which store, now that disk is cheap?",
+      changed: "Asks again.",
+      reopen: true,
+    },
+    8,
+  ).book;
+  expect(b.questions[0].revision).toBe(2);
+  expect(b.questions[0].versions?.[1].settled).toMatchObject({
+    status: "retracted",
+    resolution: "Tabled for now",
+  });
+});
+
+test("a message about a settled question says to reopen it when it changes the answer", () => {
+  let b = ask(
+    opened(emptyBook(0), "cache"),
+    { thread: "cache", question: "Which store?", options: ["Memory", "Disk"] },
+    1,
+  ).book;
+  b = settle(b, { question: "q1", answer: "Memory" }, 2).book;
+  const about = promptContext(b, "[[q1]] Maybe disk after all");
+  expect(about).toContain(
+    'q1 is already answered. Where the message that begins "[[q1]] Maybe disk after all" changes the answer the user gave, or takes it up again, ask it again in place with mcp__threads__ask revise: q1 and reopen: true',
+  );
+  expect(promptContext(b, "q1: Disk")).toContain("reopen: true");
+  // An open question needs no such line.
+  const open = ask(
+    opened(emptyBook(0), "cache"),
+    { thread: "cache", question: "Which store?" },
+    1,
+  ).book;
+  expect(promptContext(open, "[[q1]] Maybe disk")).not.toContain("reopen");
 });

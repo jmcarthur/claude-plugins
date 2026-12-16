@@ -5,7 +5,9 @@
 //
 // The fixture's last reply in the parser thread holds, on the second line of one paragraph, a shared
 // image, a link to a shared file and a question's id; each must draw as an image that loads, a link and
-// a chip. MARKUP_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by default. It
+// a chip. A bare URL draws as a link to itself, without the punctuation after it or a ) it did not
+// open; a URL in code, in a markdown link or in a button's flat text draws no link of its own.
+// MARKUP_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by default. It
 // prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
 
@@ -47,6 +49,56 @@ for (const name of browsers) {
       problems.push(`${name}: no link on the second line`);
     if (!(await para.locator("button.qc").count()))
       problems.push(`${name}: no question chip on the second line`);
+    // Each text, and the links it draws: [href, text] of each.
+    const links = [
+      [
+        "See https://example.com/a_b.",
+        [["https://example.com/a_b", "https://example.com/a_b"]],
+      ],
+      [
+        "(docs at https://example.com/x)",
+        [["https://example.com/x", "https://example.com/x"]],
+      ],
+      [
+        "https://en.example.org/wiki/Foo_(bar), then",
+        [
+          [
+            "https://en.example.org/wiki/Foo_(bar)",
+            "https://en.example.org/wiki/Foo_(bar)",
+          ],
+        ],
+      ],
+      [
+        "<https://example.com/?q=1&r=2>",
+        [["https://example.com/?q=1&r=2", "https://example.com/?q=1&r=2"]],
+      ],
+      [
+        "[the docs](https://example.com/d)",
+        [["https://example.com/d", "the docs"]],
+      ],
+      ["`https://example.com/code`", []],
+      ["ftp://example.com and javascript:alert(1)", []],
+    ];
+    for (const [text, want] of links) {
+      const got = await page.evaluate((t) => {
+        const d = document.createElement("div");
+        d.innerHTML = inline(t);
+        return [...d.querySelectorAll("a")].map((a) => [
+          a.getAttribute("href"),
+          a.textContent,
+        ]);
+      }, text);
+      if (JSON.stringify(got) !== JSON.stringify(want))
+        problems.push(
+          `${name}: ${JSON.stringify(text)} draws links ${JSON.stringify(got)}, not ${JSON.stringify(want)}`,
+        );
+    }
+    if (
+      await page.evaluate(() =>
+        /<a /.test(inlineFlat("see https://example.com")),
+      )
+    )
+      problems.push(`${name}: flat text draws a link`);
   } finally {
     await browser.close();
   }

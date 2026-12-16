@@ -3,9 +3,12 @@ import { MINUTE } from "./time";
 
 export type Config = {
   nudgeTokens: number;
+  urgeTokens: number;
   // undefined detects the lifetime as Claude Code chooses it; 0 keeps nothing warm.
   cacheTtlOverride: number | undefined;
   keepaliveBudget: number;
+  // Whether a fork writes a handoff for compactions that tidy did not start.
+  isEveryCompaction: boolean;
 };
 
 type NumberRange = {
@@ -15,7 +18,8 @@ type NumberRange = {
 };
 
 const NUMBERS = {
-  compactNudgeTokens: { fallback: 300_000, min: 0, isInteger: true },
+  compactNudgeTokens: { fallback: 350_000, min: 0, isInteger: true },
+  handoffUrgeTokens: { fallback: 500_000, min: 0, isInteger: true },
   cacheTtlMinutes: { min: 0 },
   keepaliveBudget: { fallback: 1, min: 0 },
 } satisfies Record<string, NumberRange>;
@@ -59,6 +63,9 @@ function readNumbers(options: PluginOptions): {
   return { numbers: numbers as Numbers, problems };
 }
 
+// A boolean option set off, as Claude Code stores it or as typed.
+const isOff = (given: unknown) => given === false || given === "false";
+
 export function readConfig(options: PluginOptions): {
   config: Config;
   problems: string[];
@@ -68,11 +75,13 @@ export function readConfig(options: PluginOptions): {
     problems,
     config: {
       nudgeTokens: n.compactNudgeTokens,
+      urgeTokens: n.handoffUrgeTokens,
       cacheTtlOverride:
         n.cacheTtlMinutes === undefined
           ? undefined
           : n.cacheTtlMinutes * MINUTE,
       keepaliveBudget: n.keepaliveBudget,
+      isEveryCompaction: !isOff(options.handoffEveryCompaction),
     },
   };
 }

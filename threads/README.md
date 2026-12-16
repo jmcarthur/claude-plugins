@@ -59,48 +59,54 @@ are real. The desktop version is on the left and the phone version on the right.
 **Answering a question.** When Claude needs a decision, it asks you on a card,
 lists the options and marks the one it would pick. You choose one and send it.
 Claude doesn't see your answer until you press Send, so you can change your mind
-or add a note first.
+first, or add a note to the option it's about.
 
 <table><tr>
-<td><img src="../media/threads-tour/2-answer-desktop.gif" width="560" alt="A question card with options; one is picked and sent, and Claude records the answer."></td>
+<td><img src="../media/threads-tour/2-answer-desktop.gif" width="560" alt="A question card with options; one is picked, a note is added to it, and Claude records the answer."></td>
 <td><img src="../media/threads-tour/2-answer-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
 **Reading a fix.** Claude shows its changes as diffs right in the message. When
 one is too cramped, pop it out to read it at full width, wrap the long lines, or
-look at a two-file change side by side or as the whole file.
+look at a two-file change side by side or as the whole file. With the `commands`
+setting on, Claude can also hand you a command, such as the tests for the fix:
+press it, check what runs and where, and its output goes to Claude.
 
 <table><tr>
-<td><img src="../media/threads-tour/3-diffs-desktop.gif" width="560" alt="A diff in a message, popped out, wrapped, then two files side by side and whole."></td>
+<td><img src="../media/threads-tour/3-diffs-desktop.gif" width="560" alt="A diff in a message, popped out, wrapped, then two files side by side and whole; then a test command from Claude's reply is confirmed and run, and its output goes to Claude."></td>
 <td><img src="../media/threads-tour/3-diffs-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
 **Keeping up.** When Claude mentions another thread, the page turns its name
 into a link. Hover over it, or tap it on a phone, to peek at that thread without
-losing your place. To find a thread, start typing in the search box.
+losing your place. A thread that waits on other threads or on a question sits
+under Blocked and names what it waits on, and goes back to work once they are
+done. To find a thread, start typing in the search box.
 
 <table><tr>
-<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; typing in search narrows the list."></td>
+<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; a thread blocked on two others returns to work once they close; typing in search narrows the list."></td>
 <td><img src="../media/threads-tour/4-keeping-up-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
 **Talking it through.** You don't have to answer a question straight away. You
 can ask Claude about it on its card, and when Claude rewords it you can flip
-between the versions. You'll also see a checklist, a question Claude puts on
-hold, and the switch between light and dark.
+between the versions. You'll also see a checklist, a question Claude holds while
+it fixes what you asked, and the switch between light and dark.
 
 <table><tr>
-<td><img src="../media/threads-tour/5-talking-desktop.gif" width="560" alt="The theme switches; the person asks about a question, Claude rewords it, a checklist is ticked and a question goes on hold."></td>
+<td><img src="../media/threads-tour/5-talking-desktop.gif" width="560" alt="The theme switches; the person asks about a question, Claude rewords it, a checklist is ticked, and a question goes on hold while Claude fixes what the person asked."></td>
 <td><img src="../media/threads-tour/5-talking-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
 **Sharing files.** Claude can save files in a folder for you and put pictures
 right in its replies. Press the chart and the page opens a file browser. It
 renders Markdown and shows web pages as source code, so it never runs anything
-in the folder.
+in the folder. You can attach files the same way: press the paper clip by a
+message box, or drop or paste files onto it, and images, videos and sounds show
+in your message.
 
 <table><tr>
-<td><img src="../media/threads-tour/6-sharing-desktop.gif" width="560" alt="A chart in Claude's reply opens the shared folder, where a Markdown summary and a page's source are browsed."></td>
+<td><img src="../media/threads-tour/6-sharing-desktop.gif" width="560" alt="A chart in Claude's reply opens the shared folder, where a Markdown summary and a page's source are browsed; then the person attaches a screenshot to a message, which shows in it."></td>
 <td><img src="../media/threads-tour/6-sharing-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
@@ -142,14 +148,26 @@ to see the numbers as a table.
   text untagged, leaves one of your answers unsettled, or works under a thread
   whose status Claude has not set for a few prompts, threads holds the turn once
   so that Claude can file, settle, or update or confirm the status.
-- A question you put off but still want goes on hold: it stays open for your
-  answer, but no longer counts as waiting on you, so the thread's status says
-  what Claude is doing meanwhile.
+- A question you send back with work for Claude to do first goes on hold: it
+  stays open for your answer, but no longer counts as waiting on you, so the
+  thread's status says what Claude is doing meanwhile. One you only put off
+  keeps waiting on you.
+- A thread that waits on other threads, or on questions in them, can be marked
+  blocked on them. Its status names them, it gets no idle reminders, and it sits
+  in its own group in the list. Once they are done, Claude is told to take the
+  thread up right away.
 
 Threads are saved with the session, so `--resume` brings them back. Resumed
 after a compaction, the conversation no longer holds what came before it; a
 thread's messages from then show in an **Earlier** block at the top of the
 filtered conversation.
+
+Claude catches up on a thread with the `recall` tool, which reads the thread's
+own history instead of the whole transcript. A digest of the thread's decisions,
+your constraints and where it stands is written by a separate model call, so the
+full history never fills Claude's context; Claude can also ask for the messages
+as written. The first time you come back to a thread after a compaction, Claude
+is told to recall it before acting on it.
 
 Tags and references such as `q3` are links that threads handles itself. Where
 Claude Code does not detect hyperlinks in the terminal, as over SSH when
@@ -162,13 +180,21 @@ the environment Claude Code starts in draws them as plain names again.
 Set these in `/config`, or under `pluginConfigs["threads@jmcarthur"].options` in
 `~/.claude/settings.json`.
 
-| Setting  | Default | Meaning                                                                                                  |
-| -------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `band`   | on      | List the threads in the band above the prompt.                                                           |
-| `server` | on      | Run the local server for a browser view of every session's threads, and deliver what it sends to Claude. |
+| Setting    | Default | Meaning                                                                                                      |
+| ---------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `band`     | on      | List the threads in the band above the prompt.                                                               |
+| `server`   | on      | Run the local server for a browser view of every session's threads, and deliver what it sends to Claude.     |
+| `commands` | off     | Let the browser run shell commands in the session's folder, as you, without Claude Code's permission checks. |
 
 With `band` off, the band shows only what the conversation is filtered to, and a
 tag or reference in the conversation is the way to filter it.
+
+With `commands` on, a message in the browser that starts with `!` runs as a
+shell command, and a command Claude writes as `` `! npm test` `` is a link that
+runs it once you confirm. When the command ends, Claude gets its output. The
+**Commands** view shows each command's output as it comes, and stops one. Anyone
+who can open the page can then run commands as you, so turn it on only where
+only you can reach the page.
 
 ## More
 

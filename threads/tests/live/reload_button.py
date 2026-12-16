@@ -1,11 +1,14 @@
 """Checks, in a live Claude Code session that loads the threads plugin, that the page's Reload plugins
 button runs /reload-plugins in the session: once, at once when the session is idle, and only after the
-turn ends when Claude is working.
+turn ends when Claude is working; and that the button's reload clears the page's call to reload once it
+has loaded a newer version of another plugin of threads' marketplace.
 
-It starts Claude Code in tmux with the plugin folder given (threads by default) and asks for a turn
-that opens a thread, since the server lists only sessions with threads. It then posts what the button
-posts, `POST /s/<session>/reload`, to the session's own threads server, and reads the transcript for
-runs of /reload-plugins. Then it asks for a turn that runs `sleep 15` with the Bash tool, posts the
+It copies the plugin folder given (threads by default) into a scratch marketplace beside a second plugin
+of its own, reload-sibling, whose manifest alone it writes, and starts Claude Code in tmux with both. It
+asks for a turn that opens a thread, since the server lists only sessions with threads, then raises
+reload-sibling's version on disk and checks that the session's row says it is behind on reload-sibling.
+It then posts what the button posts, `POST /s/<session>/reload`, to the session's own threads server, and reads the transcript for
+runs of /reload-plugins, and checks that the row no longer says the session is behind. Then it asks for a turn that runs `sleep 15` with the Bash tool, posts the
 reload while the command sleeps, and checks that the reload runs once, after the turn has ended.
 
     python3 -I threads/tests/live/reload_button.py [--plugin DIR] [--model haiku] [--keep]
@@ -13,7 +16,7 @@ reload while the command sleeps, and checks that the reload runs once, after the
 It runs on a tmux server of its own (tmux -L reload-button). --keep leaves the session running for a
 look by eye, `tmux -L reload-button attach`; end it with `tmux -L reload-button kill-server` and remove
 /tmp/reload-button-scratch and the session's transcript folder, projects/-tmp-reload-button-scratch
-under the Claude Code config folder ($CLAUDE_CONFIG_DIR, or ~/.claude). A store the loaded plugin made
+under the Claude Code config folder ($CLAUDE_CONFIG_DIR, or ~/.claude), and /tmp/reload-button-market. A store the loaded plugin made
 is removed when the run ends, unless --keep.
 
 The session runs its threads server on a scratch port, so the run never reaches the server on 7402
@@ -38,6 +41,8 @@ import live_server  # noqa: E402
 
 SESSION = "reload-button"
 SCRATCH = "/tmp/reload-button-scratch"
+MARKET = "/tmp/reload-button-market"
+SIBLING = "reload-sibling"
 CONFIG = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
 TRANSCRIPTS = os.path.join(CONFIG, "projects", "-tmp-reload-button-scratch")
 STORE = os.path.join(CONFIG, "plugins", "store")
@@ -138,9 +143,11 @@ def main():
 
     tmux("kill-server", check=False)
     shutil.rmtree(SCRATCH, ignore_errors=True)
+    shutil.rmtree(MARKET, ignore_errors=True)
     shutil.rmtree(TRANSCRIPTS, ignore_errors=True)
     stored = read_store()
     os.makedirs(SCRATCH)
+    make_market(a.plugin)
     settings = {
         "model": a.model,
         "alwaysThinkingEnabled": False,
@@ -152,10 +159,10 @@ def main():
     with open(os.path.join(SCRATCH, "settings.json"), "w") as f:
         json.dump(settings, f)
     # User settings are left out (--setting-sources project), so no installed plugin loads: only the
-    # folder given by --plugin.
+    # scratch marketplace's two.
     cmd = (
         f"claude --setting-sources project --settings {SCRATCH}/settings.json --model {a.model}"
-        f" --plugin-dir {os.path.abspath(a.plugin)}"
+        f" --plugin-dir {MARKET}/threads --plugin-dir {MARKET}/sibling"
     )
     with live_server.Isolated(keep=a.keep) as isolated:
         tmux("new-session", "-d", "-s", SESSION, "-x", str(WIDTH), "-y", str(HEIGHT), "-c", SCRATCH, *isolated.tmux_env, cmd)
@@ -168,10 +175,46 @@ def main():
             if not a.keep:
                 tmux("kill-server", check=False)
                 shutil.rmtree(SCRATCH, ignore_errors=True)
+                shutil.rmtree(MARKET, ignore_errors=True)
                 shutil.rmtree(TRANSCRIPTS, ignore_errors=True)
                 for name in read_store() - stored:
                     os.remove(os.path.join(STORE, name))
     return code if isolated.problem is None else max(code, 1)
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(value, f)
+
+
+def set_sibling(version):
+    write_json(os.path.join(MARKET, "sibling", ".claude-plugin", "plugin.json"), {"name": SIBLING, "version": version})
+
+
+def make_market(plugin):
+    """A marketplace folder that lists a copy of the threads plugin and reload-sibling, a plugin of a
+    manifest alone. The threads server and hooks compare the plugins of the marketplace their own folder
+    sits in, so the copy is what lets the run raise a sibling's version without touching the plugin's
+    real marketplace."""
+    shutil.copytree(
+        os.path.abspath(plugin),
+        os.path.join(MARKET, "threads"),
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
+    )
+    set_sibling("0.1.0")
+    write_json(
+        os.path.join(MARKET, ".claude-plugin", "marketplace.json"),
+        {
+            "name": "reload-button-market",
+            "owner": {"name": "reload-button"},
+            "plugins": [{"name": "threads", "source": "./threads"}, {"name": SIBLING, "source": "./sibling"}],
+        },
+    )
+
+
+def row(port, session):
+    return live_server.local(port, f"/api/s/{session}") or {}
 
 
 def press(port, session):
@@ -204,6 +247,20 @@ def run(port):
     )
     failures = []
 
+    # A newer sibling on disk puts the session behind on it.
+    found = wait_for(lambda: row(port, session) or None, "the session's row", timeout=30)
+    if found.get("behind"):
+        failures.append(f"FAIL: the session started behind on {found.get('behindPlugins')}")
+    set_sibling("0.2.0")
+    end = time.time() + 30
+    while time.time() < end and row(port, session).get("behindPlugins") != [SIBLING]:
+        time.sleep(1)
+    found = row(port, session)
+    if found.get("behindPlugins") != [SIBLING]:
+        failures.append(f"FAIL: after {SIBLING} went to 0.2.0 on disk the row said behind on {found.get('behindPlugins')!r}")
+    else:
+        print(f"ok: the row says the session is behind on {SIBLING}")
+
     # Idle, the reload runs at once.
     before = len(runs())
     press(port, session)
@@ -220,6 +277,14 @@ def run(port):
         failures.append("FAIL: the reloaded session named no version")
     else:
         print(f"ok: the session names version {left['version']} after the reload")
+    end = time.time() + 30
+    while time.time() < end and row(port, session).get("behind"):
+        time.sleep(1)
+    found = row(port, session)
+    if found.get("behind"):
+        failures.append(f"FAIL: after the page's reload the row still said behind on {found.get('behindPlugins')!r}")
+    else:
+        print("ok: after the page's reload the row no longer says the session is behind")
 
     # Working, the reload waits for the turn's end.
     wait_for(lambda: idle(screen()), "the prompt after the reload")

@@ -66,6 +66,31 @@ const only = args.flatMap((a, i) =>
 const OUT = path.resolve(opt("--out") ?? path.join(HERE, "out"));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The session's folder in the story (script.session.cwd) does not exist on this machine. threads-server
+// runs under this shim, which maps it to the scratch copy of the project wherever the server checks or
+// enters a folder, so that a command the page runs really runs there while the page shows the story's
+// folder. The runner a command starts is a process of its own, so the shim starts it under itself too.
+const SHIM = `
+import os, runpy, subprocess, sys
+fake, real = os.environ["TOUR_CWD"], os.environ["TOUR_PROJECT"]
+def mapped(p):
+    return real + p[len(fake):] if isinstance(p, str) and (p == fake or p.startswith(fake + "/")) else p
+isdir, Popen, run = os.path.isdir, subprocess.Popen, subprocess.run
+os.path.isdir = lambda p: isdir(mapped(p))
+class Mapped(Popen):
+    def __init__(self, *a, cwd=None, **k):
+        super().__init__(*a, cwd=mapped(cwd), **k)
+subprocess.Popen = Mapped
+def run_shimmed(argv, *a, **k):
+    if isinstance(argv, list) and len(argv) > 2 and argv[2] == server:
+        argv = [argv[0], argv[1], "-c", shim, *argv[2:]]
+    return run(argv, *a, **k)
+subprocess.run = run_shimmed
+shim, server = os.environ["TOUR_SHIM"], os.path.abspath(sys.argv[1])
+sys.argv = sys.argv[1:]
+runpy.run_path(server, run_name="__main__")
+`;
 // "90s", "3m", "1h" or milliseconds.
 const msOf = (d) =>
   typeof d === "number"
@@ -88,12 +113,16 @@ async function play(layout) {
   );
   const claude = path.join(scratch, "claude");
   const folder = path.join(scratch, "threads");
+  const S = script.session;
+  const project = path.join(scratch, "work", path.basename(S.cwd));
   const env = {
     ...process.env,
     CLAUDE_CONFIG_DIR: claude,
     THREADS_DIR: folder,
+    TOUR_CWD: S.cwd,
+    TOUR_PROJECT: project,
+    TOUR_SHIM: SHIM,
   };
-  const S = script.session;
   const port = script.port + (layout === "phone" ? 1 : 0);
   const origin = `http://127.0.0.1:${port}`;
 
@@ -135,8 +164,7 @@ async function play(layout) {
       cwd: S.cwd,
     }),
   );
-  // The project's files, for the diff-files blocks Claude writes.
-  const project = path.join(scratch, "work", path.basename(S.cwd));
+  // The project's files, for the diff-files blocks Claude writes and the commands the page runs.
   for (const [p, text] of Object.entries(script.files ?? {})) {
     const at = path.resolve(project, p);
     fs.mkdirSync(path.dirname(at), { recursive: true });
@@ -164,6 +192,8 @@ async function play(layout) {
       data[`drafts:${id}`] = drafts.get(id) ?? {};
     }
     data[`working:${S.id}`] = working;
+    // The session's hooks let the page run commands, as the plugin's commands setting does.
+    data[`commands:${S.id}`] = true;
     fs.mkdirSync(path.dirname(store), { recursive: true });
     fs.writeFileSync(`${store}.tmp`, JSON.stringify(data));
     fs.renameSync(`${store}.tmp`, store);
@@ -230,11 +260,29 @@ async function play(layout) {
       fs.utimesSync(at, new Date(now), new Date(now));
     }
     if (op.thread !== undefined) {
-      const { status, ...rest } = op.thread;
+      const { status, blocked_by, ...rest } = op.thread;
       tool(s, "thread", op.thread, (b) =>
-        M.changeThread(b, { ...rest, state: status }, now),
+        M.changeThread(
+          b,
+          {
+            ...rest,
+            state: status,
+            ...(blocked_by === undefined ? {} : { blockedBy: blocked_by }),
+          },
+          now,
+        ),
       );
     }
+    if (op.file !== undefined)
+      tool(s, "file", op.file, (b) =>
+        M.fileUntagged(
+          b,
+          op.file.threads,
+          now,
+          op.file.prompts ?? false,
+          op.file.quote,
+        ),
+      );
     if (op.ask !== undefined)
       tool(s, "ask", op.ask, (b, row) =>
         M.ask(b, { ...op.ask, row, pending: [] }, now),
@@ -346,7 +394,7 @@ async function play(layout) {
   });
   const server = spawn(
     "python3",
-    ["-I", SERVER, "serve", "--port", String(port)],
+    ["-I", "-c", SHIM, SERVER, "serve", "--port", String(port)],
     { env, stdio: ["ignore", "pipe", "inherit"] },
   );
   servers.add(server);
@@ -668,6 +716,42 @@ async function play(layout) {
       }
       await settle();
       return shot(hold);
+    }
+    if (st.until !== undefined) {
+      // Waits, without moving the story's clock, until what the page or a command it ran sends shows:
+      // a command runs in real time, and its output reaches the outbox when it ends.
+      const target = find(st.until).first();
+      for (let i = 0; i < 200 && !(await target.isVisible()); i++) {
+        await sleep(50);
+        await settle();
+      }
+      await target.waitFor({ state: "visible", timeout: 1000 });
+      return shot(hold);
+    }
+    if (st.attach !== undefined) {
+      // Picks files with the file chooser that the button opens, as a person picks them.
+      const { at } = await reach(st.via);
+      const from = pointer;
+      pointer = at;
+      await page.mouse.move(...at);
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        LAYOUTS[layout].hasTouch
+          ? page.touchscreen.tap(...at)
+          : page.mouse.click(...at),
+      ]);
+      await chooser.setFiles(
+        [st.attach].flat().map((f) => path.resolve(HERE, f)),
+      );
+      for (let i = 0; i < 100; i++) {
+        await settle();
+        if (!(await page.locator(".file.up, .file.uploading").count())) break;
+        await sleep(50);
+      }
+      return shot(hold, {
+        move: from === null ? null : { from, to: at },
+        press: true,
+      });
     }
     if (st.key !== undefined) {
       await page.keyboard.press(st.key);

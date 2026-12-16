@@ -8,11 +8,11 @@ Plugins for Claude Code that keep long sessions on track.
 | [rootcause](rootcause/README.md) | Finds the root causes of a defect before the session fixes it, and shows them as a live graph.     |
 | [runway](runway/README.md)       | Switches subscriptions before a usage limit stops the work, and resumes a session a limit stopped. |
 | [threads](threads/README.md)     | Keeps a session's lines of thought as threads, with their questions, and filters the chat to one.  |
-| [tidy](tidy/README.md)           | Lets the model compact its own context, and keeps the prompt cache warm during background work.    |
+| [tidy](tidy/README.md)           | Lets the model replace its context with a handoff it writes, and keeps the prompt cache warm.      |
 
 Each works alone. With both runway and tidy installed, runway also suggests
-compacting with tidy's tool before a long usage limit, and tidy takes the prompt
-cache as gone after runway switches accounts.
+handing off with tidy's tool before a long usage limit, and tidy takes the
+prompt cache as gone after runway switches accounts.
 
 ## Install
 

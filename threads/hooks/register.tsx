@@ -39,7 +39,11 @@ import {
   joinPicks,
   noteCompaction,
   notesOnly,
+  withNoteLines,
+  holdsNoteLine,
+  noteKey,
   noteQueued,
+  heldNote,
   clearOnItsWay,
   unqueue,
   noteTyped,
@@ -51,6 +55,11 @@ import {
   promptsAt,
   sortedBy,
   stateOf,
+  noteRelayed,
+  relayedNote,
+  recallVerbatim,
+  recallSource,
+  noteRecalled,
   STATUS_MAX,
   CHANGED_MAX,
   MAIN,
@@ -59,7 +68,7 @@ import {
   recordReply,
   dropReplyRow,
   attachFiles,
-  diffFilesPaths,
+  embeddedFiles,
   settle,
   unfile,
   startTurn,
@@ -341,7 +350,40 @@ const TOOL = {
   ask: "mcp__threads__ask",
   settle: "mcp__threads__settle",
   file: "mcp__threads__file",
+  recall: "mcp__threads__recall",
 } as const;
+
+// Recall: the models a digest may be written by and the one that writes it when the caller names none,
+// how long the digest may be, how much of the thread's history it reads, and how much one verbatim
+// recall returns.
+const RECALL_MODELS = ["haiku", "sonnet", "opus"] as const;
+const RECALL_MODEL = "sonnet";
+const DIGEST_WORDS = { least: 50, default: 600, most: 2000 };
+const DIGEST_SOURCE = 500_000;
+const VERBATIM_CHARS = { least: 1000, default: 20_000, most: 100_000 };
+
+// The size a call asked for, kept within bounds; the default when it asked for none.
+const sized = (
+  x: unknown,
+  bounds: { least: number; default: number; most: number },
+) =>
+  typeof x === "number" && Number.isFinite(x)
+    ? Math.min(bounds.most, Math.max(bounds.least, Math.round(x)))
+    : bounds.default;
+
+const digestSystem = (
+  words: number,
+) => `You write a digest of one thread of a Claude Code session, for the Claude that runs the session. It lost the thread's earlier messages when its context was compacted and must act on the thread again. From the thread's history, give in plain text:
+- what the thread is for;
+- the decisions made, and who made them;
+- the user's constraints, preferences and corrections, quoting their words where short: these matter most, since breaking one costs the user most;
+- what was tried and what it showed;
+- what is open or waiting, and where the thread stands.
+Mark each point with the time of the message it comes from, as [MM-DD HH:MM] (UTC). Say only what the history says; leave out what it does not. Say who decided or asked for something only as the history says it; where it does not say, write that who decided is not recorded, never guess. A message marked as from another session or source is not the user's own words, though it may pass on the user's decision; say so when you use it. A message marked as in another thread is from that thread's work. At most ${words} words. When a question is given, answer it from the history first, then give the rest briefly.`;
+
+const RECALL_DESCRIPTION =
+  "Catch up on a thread from its own history: the user's messages filed under it, your reply sections tagged with it, its questions and answers, and its status changes. Not the session's transcript, which holds every thread's tool output. By default a digest written from that history: what it is for, its decisions, the user's constraints and preferences, what was tried, and where it stands, each with the time it comes from; give question to have it answer that first. verbatim: true gives the messages as written instead, newest first up to a size, with before to page further back. Recall a thread before acting on it when its messages are no longer in your context, as after a compaction, which the prompt's context says.";
+
 const OWN_TOOLS: ReadonlySet<string> = new Set(Object.values(TOOL));
 
 // The one statement of what a status holds, used by the method and both tool descriptions.
@@ -359,12 +401,12 @@ This session keeps its lines of thought as threads. The user reads one thread at
 - \`[[main]]\` is the session as a whole: its goal and overall progress. Open a thread with \`mcp__threads__thread\` (a short kebab-case id and a title) whenever a question or a piece of work comes up that can be settled on its own, and file under it the messages of the user's that led to it, from this turn or earlier ones (\`mcp__threads__file\`), so that it holds what it answers. Give it a summary and a status: every open thread but \`[[main]]\` has one. The summary says what the thread is: what it is about or for (the question it answers or the work it does, and why), in a few sentences a reader coming back cold can follow; change it when the thread's scope changes. ${STATUS_RULE} While questions of the thread wait on the user, its status is theirs, derived from them ("Waiting on q3, q6"), and you cannot set it; asking drops the status you set before. Once none waits (the user answered), set its status again in the same step. Keep it current without being asked: update it the moment what is happening changes (you start the next step), so it never says it waits on something already done. The list shows every thread's status and a change is not unread, so a status update is how you report progress: prefer it to a progress message in the thread, and write a message only for what the user needs to read. Subagents and background jobs belong to the thread whose work they do: tag what you say about them with it.
 - Put what a thread needs in that thread. When a question depends on something explained elsewhere (a plan, a diff, findings), tag that explanation with both threads, or restate it under the thread that asks.
 - Each question has a subthread of its own within its thread, named by its id: the question, its answers, and what is said about it. Tag a section about a question with its id beside its thread's tag, such as \`[[parser-errors]] [[q3]]\`, when you ask it, clarify it or discuss it; the user's messages that open with \`q3:\` or \`[[q3]]\` go there by themselves. To add an earlier message, give the id to \`mcp__threads__file\`. A question's id never names a thread.
-- Ask the user every question with \`mcp__threads__ask\`, never with AskUserQuestion, giving the context needed to answer it cold. A question is free text, a choice (pick one option) or a checklist (check any of them): give options for the last two, and kind checklist for a checklist. Mark the option you recommend with recommended: true, one per choice, and say why in its description; leave it off only when you truly have no view. When the user asks about a question instead of answering it, answer them, then revise the question with \`mcp__threads__ask\` (revise: its id), giving the whole question again with what you clarified in its text, context or options, and in changed one line on what this version changes, so that it waits on them again as it should now read.
+- Ask the user every question with \`mcp__threads__ask\`, never with AskUserQuestion, giving the context needed to answer it cold. A question is free text, a choice (pick one option) or a checklist (check any of them): give options for the last two, and kind checklist for a checklist. Mark the option you recommend with recommended: true, one per choice, and say why in its description; leave it off only when you truly have no view. Ask each decision as a question of its own: when the user is to decide two things (which store to order from, and what to do about one item on the list), ask two questions, not one whose options each combine an answer to both, which leaves out the pairs you did not think of. When the user asks about a question instead of answering it, answer them, then revise the question with \`mcp__threads__ask\` (revise: its id), giving the whole question again with what you clarified in its text, context or options, and in changed one line on what this version changes, so that it waits on them again as it should now read. When the user changes the answer they gave to a question you already settled, or takes up a retracted one again, ask it again in place with \`mcp__threads__ask\` (revise: its id, and reopen: true), with what they proposed among its options, rather than asking a new question: the decision keeps one subthread, and the card keeps the earlier answer under its version.
 - When you wait on the user to do things themselves (run a command, log in, review a file, try something out), ask them as a checklist of to-dos under the thread that waits, one option per to-do, saying in each what to do and how. When the user sends the ones done, settle the question with them and, if any are left, ask again at once with the remaining to-dos and any new ones; retract it when nothing is left to do. Ask it under the thread it settles: a decision of its own (which library, whether to approve a plan) gets a thread of its own, opened first, not \`[[main]]\`. Write the question in your reply as well, under its thread's tag, with its id (q3).
 - Whenever a thread waits on the user (a decision, a confirmation, a check, their verdict on an explanation, a look, a reload, a yes: anything that blocks on them), ask it with \`mcp__threads__ask\` in the same step. Only open questions show as waiting on the user (not one on hold), in the list of threads above the prompt, so a wait with no question goes unseen. A thread's status may say it waits on something other than the user ("Awaiting the build"); one that says it waits on the user with no open question holds the turn until you ask or change it, and so does an open thread with no status.
-- Keep the threads current without being asked. When the user answers a question, or the work makes it moot, settle it at once with \`mcp__threads__settle\` (its answer, or a retraction with the reason), and update its thread's status in the same step. A question the user tables or declines is retracted, not answered. One the user defers but still wants kept (later, not now) goes on hold instead, with \`mcp__threads__settle\` and hold: the reason: it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set again; ask it again (revise) when its time comes, which lifts the hold. So does one the user sends back to you with work to do before they can answer it (a change to make, a fix, more to show them): it waits on your work, not on them, so hold it with that work as the reason, and ask it again (revise) with the result once the work is done. When you open a thread for a piece of work, say in its summary what finishes it (merged, released, the user confirms the result). When work finishes (a release, a confirmed result, a closed thread), check every open thread that it finishes, not only the threads this turn is tagged with, and close each with \`mcp__threads__thread\` and its outcome, or update its status with what is left. ${OUTCOME_RULE} Tag the text that reports a thread finishing with that thread too. The prompt's context names threads idle for a few prompts: close each that is done, and update the status of one whose status no longer says what is happening. One whose status is still accurate needs nothing: never write a message in a thread only to say that nothing changed. When your reply works under a thread whose status you have not set for a few prompts, the end of the turn asks you to update it, or to set it again unchanged if it is still accurate.
-- The user may open a message with a thread's tag, or a question's id (\`q3: yes\`), to say what it answers; messages the user sends while the conversation is filtered to a thread open with its tag. A message with neither is filed under \`[[main]]\` alone. When a message of the user's is about other threads as well, file it there too with \`mcp__threads__file\` (prompts: true), where it shows as sent under its own threads. To file an earlier message, or a section of an earlier reply, under another thread, give \`quote\` with words from it.
-- An answer line can name the version of the question it answers, \`q3 (v2): yes\`: v1 as first asked, and one more for each revision. A line with no version answers the latest. When it names a version the question no longer asks, judge whether the answer still holds before you settle the question with it. While the user's answer to a question is on its way, the question cannot be revised: wait for the answer. A message's context may list messages the user sent before it that are still queued behind the turn: read them as coming first, and act on each once.`;
+- Keep the threads current without being asked. When the user answers a question, or the work makes it moot, settle it at once with \`mcp__threads__settle\` (its answer, or a retraction with the reason), and update its thread's status in the same step. A question the user tables or declines is retracted, not answered. One the user defers (later, not now) still waits on them: ask it again at once (revise), as it stands or with what they said in its text, and in changed that it waits for when they can, so that it shows as waiting on them; never put it on hold, which they would not see. Hold only a question that waits on you: one the user sends back to you with work to do before they can answer it (a change to make, a fix, more to show them). Put it on hold with \`mcp__threads__settle\` and hold: that work as the reason; it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set again; ask it again (revise) with the result once the work is done, which lifts the hold. When you open a thread for a piece of work, say in its summary what finishes it (merged, released, the user confirms the result). When work finishes (a release, a confirmed result, a closed thread), check every open thread that it finishes, not only the threads this turn is tagged with, and close each with \`mcp__threads__thread\` and its outcome, or update its status with what is left. ${OUTCOME_RULE} Tag the text that reports a thread finishing with that thread too. The prompt's context names threads idle for a few prompts: close each that is done, and update the status of one whose status no longer says what is happening. For one whose status is still accurate, set it again unchanged, which confirms it and names the thread less often: never write a message in a thread only to say that nothing changed. When a thread cannot go on until other threads close or questions of other threads are settled, block it on them with \`blocked_by\` rather than parking it with a status: it is never named idle while it waits, and once they are done you are told to take it up, then and there. When you come back to a thread whose earlier messages are no longer in your context, as after a compaction, catch up with \`mcp__threads__recall\` before acting on it: it reads the thread's own history, not the transcript, and gives a digest, or the messages as written. When your reply works under a thread whose status you have not set for a few prompts, the end of the turn asks you to update it, or to set it again unchanged if it is still accurate.
+- The user may open a message with a thread's tag, or a question's id (\`q3: yes\`), to say what it answers; messages the user sends while the conversation is filtered to a thread open with its tag. A message with neither is filed under \`[[main]]\` alone. When a message of the user's is about other threads as well, file it there too with \`mcp__threads__file\` (prompts: true), where it shows as sent under its own threads. To file an earlier message, or a section of an earlier reply, under another thread, give \`quote\` with words from it. A message from another Claude session, a subagent's report or a channel is filed nowhere until you file it: when it carries a decision of the user's passed on, a request, or findings a thread needs, file it under that thread the same way, with \`quote\`; it shows there as from where it came, not as the user's.
+- An answer line can name the version of the question it answers, \`q3 (v2): yes\`: v1 as first asked, and one more for each revision. A line with no version answers the latest. When it names a version the question no longer asks, judge whether the answer still holds before you settle the question with it. While the user's answer to a question is on its way, the question cannot be revised: wait for the answer. A message's context may list messages the user sent before it that are still queued behind the turn: read them as coming first, and act on each once. A message the user sent from the page that waited while you went on says when they sent it, the last reply of yours they could have read then and what you did since: read it as answering what they had seen, not what you did after.`;
 
 // How to show a diff, in a section of its own so that a session asked about diffs finds it.
 const DIFFS_ID = "threads:diffs";
@@ -388,7 +430,16 @@ The threads web page draws a \`\`\`mermaid block as a Mermaid diagram (a flowcha
 const SHARED_ID = "threads:shared";
 const sharedSection = (folder: string) => `# Sharing files
 
-The user can browse one folder of this session's in the threads web page: \`${folder}/\`. To show the user files (a report, generated pages or images, logs, a set of outputs), write them there, in subfolders as you like, and link them in a message with a \`shared:\` address relative to that folder: \`[the report](shared:report/)\` for a folder, \`[summary](shared:report/summary.md)\` for a file. The page opens the link in a file browser that shows the folder as it is now (text with line numbers, Markdown rendered, images), and in the terminal the link opens the real path. Nothing outside the folder can be browsed, so copy files there rather than linking elsewhere, and keep out of it what the user should not see in a browser. Shared files are shown, never run: an HTML page shows as its source. Show a picture (a screenshot, a chart, a rendered page, an animation) in the message itself, not as a link to it: write it there and use an image link, \`![a chart of the runs](shared:charts/runs.png)\`, in a reply or a question's context alike. The page draws it at the message's width and a press opens it larger; in the terminal it is a link to the file. A video (MP4, WebM, MOV) shows the same way, \`![the run, recorded](shared:clips/run.webm)\`, as a player in the message. Link a folder or a text file; inline each image or video you mean the user to look at.`;
+The user can browse one folder of this session's in the threads web page: \`${folder}/\`. To show the user files (a report, generated pages or images, logs, a set of outputs), write them there, in subfolders as you like, and link them in a message with a \`shared:\` address relative to that folder: \`[the report](shared:report/)\` for a folder, \`[summary](shared:report/summary.md)\` for a file. The page opens the link in a file browser that shows the folder as it is now (text with line numbers, Markdown rendered, images), and in the terminal the link opens the real path. Nothing outside the folder can be browsed, so copy files there rather than linking elsewhere, and keep out of it what the user should not see in a browser. Shared files are shown, never run: an HTML page shows as its source. Show a picture (a screenshot, a chart, a rendered page, an animation) in the message itself, not as a link to it: write it there and use an image link, \`![a chart of the runs](shared:charts/runs.png)\`, in a reply or a question's context alike. The page draws it at the message's width and a press opens it larger; in the terminal it is a link to the file. A video (MP4, WebM, MOV) shows the same way, \`![the run, recorded](shared:clips/run.webm)\`, as a player in the message. Link a folder or a text file; inline each image or video you mean the user to look at. An image or video in a message keeps the version it had when the message was written, so to show a file you changed, show it again in a new message. The user can attach files to a message in the page as well: each is saved in the folder's \`uploads/\`, and their message links it the same way, as \`![diagram.png](shared:uploads/diagram.png)\` or \`[notes.txt](shared:uploads/notes.txt)\`; read it at that path in the folder.`;
+
+// What the user can run from the web page, when the plugin's commands setting lets them.
+const COMMANDS_ID = "threads:commands";
+const COMMANDS = `# Commands from the web page
+
+The user can run shell commands from the threads web page: a message there that starts with \`!\` runs as a command in this session's folder, and when it ends you get a message from the user with the command, how it ended and its output (whole up to 10,000 characters, else its first and last 5,000 and the path of the whole log, which you can read). Inline code in your text that starts with \`!\` and a space, such as \`\` \`! npm test\` \`\`, draws in the page as a link that runs the command once the user confirms it. Write a command that way when you want the user to run it themselves (one that needs their login, their terminal or their judgement), rather than asking them to type it.`;
+
+// Whether the plugin's commands setting lets the web page run commands in this session.
+let commandsAllowed = false;
 
 // The system prompt's sections this plugin adds, by id; the shared folder's once the session's is known.
 const sectionsFor = (folder: string | undefined): Record<string, string> => ({
@@ -396,6 +447,7 @@ const sectionsFor = (folder: string | undefined): Record<string, string> => ({
   [DIFFS_ID]: DIFFS,
   [DRAWING_ID]: DRAWING,
   ...(folder === undefined ? {} : { [SHARED_ID]: sharedSection(folder) }),
+  ...(commandsAllowed ? { [COMMANDS_ID]: COMMANDS } : {}),
 });
 
 // A line that runs a slash command: a name after the slash, then a space or the end.
@@ -407,13 +459,13 @@ const ASK_REFUSED =
 const THREAD_DESCRIPTION =
   "Open, update or close one thread of this session. A new id needs a title and a status. Set summary to what the thread is, about or for (the question or work, and why), in a few sentences a reader coming back cold can follow, and status: " +
   STATUS_RULE +
-  " The list shows the status, so keep it current as the work moves, in place of progress messages; neither change marks the thread unread. A wait on the user is an open question (ask), which the list counts beside the thread; while one waits, the thread's status is derived from its questions and cannot be set (a question on hold waits on nobody). Setting the status again unchanged confirms it is still accurate. close takes the outcome the thread closes with: " +
+  " The list shows the status, so keep it current as the work moves, in place of progress messages; neither change marks the thread unread. A wait on the user is an open question (ask), which the list counts beside the thread; while one waits, the thread's status is derived from its questions and cannot be set (a question on hold waits on nobody). A thread that cannot go on until other threads close or questions of other threads are settled is blocked on them (blocked_by): its status is derived from them until they are done. Setting the status again unchanged confirms it is still accurate. close takes the outcome the thread closes with: " +
   OUTCOME_RULE +
   " reopen opens a closed thread again.";
 const ASK_DESCRIPTION =
-  "Ask the user a question under a thread. Use this for every question to the user, instead of AskUserQuestion. Give context: what the user needs to answer it cold (the plan, the trade-off, what each option leads to). Give options when the answer is a choice, each with a label, a description of what it means or leads to, and, where seeing it helps, a Markdown preview (a code sketch, a mockup, or a change as a ```diff or ```diff-files block, which the web page draws as a diff), and mark the one you recommend with recommended: true; set kind to choice (pick one, the default) or checklist (pick any: which of these to do, which files to keep, or the user's own to-dos that you wait on, re-asked with what is left after each answer). The user can always add a note or answer in their own words. The question waits where you asked it, in the list of threads, and above the prompt while the conversation is filtered to its thread, and does not block the turn: the answer comes as a later message. Returns the question's id; write the question in your reply too, under the thread's tag, citing the id. With revise: an open question's id, it replaces that question in place instead, after the user asked about it, and changed says in one line what the new version changes.";
+  "Ask the user a question under a thread. Use this for every question to the user, instead of AskUserQuestion. Give context: what the user needs to answer it cold (the plan, the trade-off, what each option leads to). Give options when the answer is a choice, each with a label, a description of what it means or leads to, and, where seeing it helps, a Markdown preview (a code sketch, a mockup, or a change as a ```diff or ```diff-files block, which the web page draws as a diff), and mark the one you recommend with recommended: true. Ask one decision per question: ask two decisions as two questions, never as one whose options combine an answer to each. Set kind to choice (pick one, the default) or checklist (pick any: which of these to do, which files to keep, or the user's own to-dos that you wait on, re-asked with what is left after each answer). The user can always add a note or answer in their own words, and write a note on any option, which reaches you beside it, picked or not: `SQLite [note: one worker for now]; not picked: Redis [note: no new services]`. The question waits where you asked it, in the list of threads, and above the prompt while the conversation is filtered to its thread, and does not block the turn: the answer comes as a later message. Returns the question's id; write the question in your reply too, under the thread's tag, citing the id. With revise: an open question's id, it replaces that question in place instead, after the user asked about it, and changed says in one line what the new version changes. With revise and reopen: true, it asks a settled question again in place, when the user reconsiders their answer to it.";
 const SETTLE_DESCRIPTION =
-  "Settle a question once the user answered it (answer: the answer as they gave it) or once it no longer needs answering (retract: why). Answer only when the reply answers what the question asked. When the user tables or declines it, or says they cannot or will not answer it, retract it with their words as the reason. When they defer it but it still matters (later, not now), or send it back to you with work to do before they can answer it, put it on hold instead (hold: why): it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set; ask it again with revise when its time comes, which lifts the hold. Settle each question as soon as it is answered or moot, without being asked. To correct a question settled the wrong way, settle it again the other way.";
+  "Settle a question once the user answered it (answer: the answer as they gave it, and for a question with options, picks: the options it picks) or once it no longer needs answering (retract: why). Answer only when the reply answers what the question asked. When the user tables or declines it, or says they cannot or will not answer it, retract it with their words as the reason. When they defer it (later, not now), it still waits on them: do not settle it, but ask it again with revise, so that it shows as waiting on them. When they send it back to you with work to do before they can answer it, put it on hold instead (hold: that work): it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set; ask it again with revise once the work is done, which lifts the hold. Settle each question as soon as it is answered or moot, without being asked. To correct a question you settled the wrong way (answered when the user tabled it, or the reverse), settle it again the other way. When the user changes their answer to a settled question, or takes up a retracted one again, ask it again with mcp__threads__ask revise and reopen: true, then settle it with the new answer.";
 const FILE_DESCRIPTION =
   "File this turn's untagged reply text (written before any [[thread]] tag line) under the threads it was about. With prompts: true, file instead the user's message of this turn under these threads as well, for a message that is about them too; it shows there as sent under its own threads. When the turn holds several messages of the user's (sent while it ran), give quote for each one instead. With quote: words from one block of this turn's untagged text, file that block alone; or words from an earlier message of the user's or section of your reply, from any turn, file that one under these threads as well, in its place in their history. A question's id (q3) among the threads files into its subthread, within its thread. With unfile: true and quote, take a message filed there by mistake out of these threads instead; it stays where it was sent or written. Do not repeat the text.";
 
@@ -450,8 +502,8 @@ const keeping: { isStale: boolean; timer?: Timer; sessionId?: string } = {
 let following: { stop?: () => void } | undefined;
 // A follower that ended, or could not start, starts again this much later.
 const FOLLOW_RETRY_MS = 5000;
-// A follower holding a message, which Claude Code refused or which waits for the running turn to end,
-// tries again when a turn of the session ends, or after this long without one.
+// A follower holding a message, which Claude Code refused, tries again when a turn of the session ends,
+// or after this long without one.
 const HELD_RETRY_MS = 60_000;
 // Ends the wait of a follower holding a message, from turn.complete.
 let wakeHeld: (() => void) | undefined;
@@ -460,10 +512,10 @@ const retryHeld = () => {
   wakeHeld = undefined;
   wake?.();
 };
-// Whether a turn of the main conversation runs. The follower hands Claude Code no message meanwhile:
-// Claude Code would run it only once the turn ends, and could no longer give it back, while one the
-// outbox keeps the person can discard.
+// Whether a turn of the main conversation runs, and its id: a message the follower submits meanwhile
+// joins it, and an interrupt the page asks for stops it.
 let turnRuns = false;
+let mainTurn: string | undefined;
 // What most likely made Claude Code refuse a message, for a reason that says the session was stopped:
 // after an interrupt it takes no plugin's message until the person sends one.
 const heldCause = (reason: string) =>
@@ -516,34 +568,90 @@ const noteSubmitted = (
   }).catch((error) => writeFailed($, "note a submitted message", error));
 
 // Submits each message the browser queued for this session as the person's own prompt, applies each
-// read mark and draft made there, and runs a reload of the plugins asked for there, then acks it so it is
-// not delivered again. A message whose submission failed stays queued, and the next follower prints it
-// again; one an earlier module submitted is the engine's already, and is only acked.
+// read mark and draft made there, runs a reload of the plugins and stops the running turn when asked
+// there, then acks each entry so it is not delivered again. A message whose submission failed stays
+// queued, and the next follower prints it again; one an earlier module submitted is the engine's
+// already, and is only acked.
+//
+// A message goes in at once, with `wait: false`: while a turn of the main conversation runs, it joins
+// that turn at its next step, after the tool calls under way. Claude Code 2.1.346 takes the messages
+// typed in the terminal first: at a step end where one waits, it leaves a plugin's message queued, even
+// one queued before it, until a step end with none waiting. Before it submits a message, the follower
+// claims it, after which the page cannot discard it. The submission resolves once the prompt enters,
+// which may take as long as the running tool calls, so the follower does not wait for it: each batch is
+// submitted as it comes, and the follower goes on reading the entries after it (read marks, drafts,
+// discards, an interrupt).
 //
 // $.prompt.submit resolves, not rejects, with `{ drop }` when the prompt does not enter: a hook's
 // refusal, or the engine's own, as after the person interrupts a turn, when Claude Code refuses every
-// plugin's prompt until the person types one of their own. A dropped message is not acked: it stays
-// queued, held, with the reason in the store for the page, and every message after it waits behind it
-// (read marks and drafts still apply). The follower tries again when a turn ends.
-//
-// While a turn of the main conversation runs, a message waits in the outbox the same way, so that the
-// person can discard it from the page until the turn ends; the questions it answers count as on their way
-// meanwhile. Before it submits a message, the follower claims it, after which the page cannot discard it,
-// and gives it back when Claude Code drops it. A message the page discarded first comes back as a
-// `discarded` entry, which takes its answers back.
+// plugin's prompt until the person types one of their own. A dropped message is given back and not
+// acked: it stays queued, held, with the reason in the store for the page, and the messages after it
+// wait behind it (read marks, drafts, discards and interrupts still apply as they come). The follower
+// tries again when a turn ends. A message submitted after the dropped one, before the drop was known, may
+// enter first. A message the page discarded first comes back as a `discarded` entry, which takes its
+// answers back.
+// The pieces of a stream until `stop` resolves, which ends it then, even while the stream waits for its
+// next piece; ending it ends the stream too.
+async function* until<T>(
+  stream: AsyncIterable<T>,
+  stop: Promise<void>,
+): AsyncGenerator<T> {
+  const it = stream[Symbol.asyncIterator]();
+  const stopped = stop.then(() => undefined);
+  try {
+    for (;;) {
+      const r = await Promise.race([it.next(), stopped]);
+      if (r === undefined || r.done) return;
+      yield r.value;
+    }
+  } finally {
+    void it.return?.(undefined as never);
+  }
+}
+
+// The messages the follower submitted, by their text, with the time the person sent each, until the row
+// that brings it in comes: the prompt row of a turn it starts, or the row of the running turn it joins
+// (see recordRow). Its context goes in beside that row, and a message that waited while Claude went on
+// tells Claude so (heldNote).
+const submittedTexts = new Map<string, number | undefined>();
+
+// The submitted message a row brings in: the prompt row's text itself, or one held in the rendering of a
+// row that joined the running turn. It is taken from the map, so that its context goes in once.
+const takeSubmitted = (
+  text: string,
+  isJoined: boolean,
+): { text: string; sent?: number } | undefined => {
+  const found = isJoined
+    ? [...submittedTexts.keys()].find((t) => text.includes(t))
+    : submittedTexts.has(text)
+      ? text
+      : undefined;
+  if (found === undefined) return undefined;
+  const sent = submittedTexts.get(found);
+  submittedTexts.delete(found);
+  return { text: found, sent };
+};
+
 async function followOutbox($: EngineInterface, session: string) {
   const me: NonNullable<typeof following> = {};
   following = me;
   const bin = `${$.plugin.root}/bin/threads-server`;
   const done = new Set<number>();
+  const ack = (...ids: number[]) =>
+    $.process.run(["python3", "-I", bin, "ack", session, ...ids.map(String)]);
   while (following === me) {
-    // Set when a message waits for the running turn to end.
-    let waitsForTurn = false;
+    // Set when the follower ended its stream to try its held messages again.
+    let retrying = false;
+    // The submissions under way, each until its messages entered or were dropped (see flush).
+    const submitting = new Set<Promise<void>>();
+    const settled = () =>
+      Promise.allSettled([...submitting]).then(() => undefined);
     try {
       let printed = "";
-      // Set once a message is dropped, or waits for the turn to end: the messages and commands after it
-      // wait for the next try.
+      // Set once a message is dropped: the messages and the reload after it wait for the next try.
       let holding = false;
+      // A submission that failed, which ends the stream so that the follower starts again.
+      let failure: unknown;
       // The messages claimed and ready, submitted together (see flush).
       const batch: {
         text: string;
@@ -551,46 +659,70 @@ async function followOutbox($: EngineInterface, session: string) {
         giveBack: () => Promise<void>;
       }[] = [];
       // Submits the batch's messages back to back, with no wait between them, so that Claude Code
-      // takes them in one turn, each as its own prompt; a wait for one before the next would give each
-      // a turn of its own. Then acks each that entered, and gives back each that did not.
-      const flush = async () => {
+      // takes them together, each as its own prompt. Each is queued as it is submitted, so batches keep
+      // their order without waiting for the ones before them to enter: a wait for each would let in one
+      // batch per step of the turn. Then acks each that entered, and gives back each that did not. The
+      // follower does not wait for it; what it returns settles once every submission under way has.
+      const flush = (): Promise<void> => {
         const going = batch.splice(0);
-        if (going.length === 0) return;
-        const results = await Promise.allSettled(
-          going.map((g) => $.prompt.submit({ text: g.text, asUser: true })),
+        if (going.length === 0) return settled();
+        const one = (async () => {
+          const results = await Promise.allSettled(
+            going.map((g) =>
+              $.prompt.submit({ text: g.text, asUser: true, wait: false }),
+            ),
+          );
+          for (const [i, g] of going.entries()) {
+            const r = results[i]!;
+            if (r.status === "rejected") {
+              await g.giveBack();
+              failure ??= r.reason;
+              continue;
+            }
+            if (r.value.drop !== undefined) {
+              await g.giveBack();
+              holding = true;
+              await noteHeld($, session, r.value.drop);
+              armRetry();
+              continue;
+            }
+            await noteHeld($, session, undefined);
+            await ack(g.id);
+            await noteSubmitted($, session, g.id, false);
+          }
+          if (failure !== undefined) me.stop?.();
+        })().catch((error) => {
+          failure ??= error;
+          me.stop?.();
+        });
+        const tracked: Promise<void> = one.finally(() =>
+          submitting.delete(tracked),
         );
-        let failure: unknown;
-        for (const [i, g] of going.entries()) {
-          const r = results[i]!;
-          if (r.status === "rejected") {
-            await g.giveBack();
-            failure ??= r.reason;
-            continue;
-          }
-          if (r.value.drop !== undefined) {
-            await g.giveBack();
-            holding = true;
-            await noteHeld($, session, r.value.drop);
-            continue;
-          }
-          await noteHeld($, session, undefined);
-          await $.process.run([
-            "python3",
-            "-I",
-            bin,
-            "ack",
-            session,
-            `${g.id}`,
-          ]);
-          await noteSubmitted($, session, g.id, false);
-        }
-        if (failure !== undefined) throw failure;
+        submitting.add(tracked);
+        return settled();
       };
       const stream = $.process.spawn({
         argv: ["python3", "-I", bin, "follow", session],
       });
       me.stop = () => void stream.return(undefined as never);
-      for await (const piece of stream) {
+      // Once it holds a message, the follower keeps reading the stream, for the entries that need no
+      // turn (read marks, drafts, discards, interrupts) and to note new messages as on their way, until a
+      // turn of the session ends or HELD_RETRY_MS passes: then it ends the stream and follows anew, which
+      // prints the held messages again.
+      let retryArmed = false;
+      let retry = () => {};
+      const retried = new Promise<void>((resolve) => (retry = resolve));
+      const armRetry = () => {
+        if (retryArmed) return;
+        retryArmed = true;
+        const wake = () => {
+          retrying = true;
+          retry();
+        };
+        wakeHeld = wake;
+        $.clock.after(HELD_RETRY_MS, wake);
+      };
+      for await (const piece of until(stream, retried)) {
         if (piece.stream !== "stdout") continue;
         const { messages, rest } = queuedIn(printed + piece.text);
         printed = rest;
@@ -598,13 +730,21 @@ async function followOutbox($: EngineInterface, session: string) {
         const applied: number[] = [];
         for (const m of messages) {
           if (done.has(m.id)) continue;
+          const isInterrupt = m.kind === "command" && m.command === "interrupt";
           if (
             holding &&
             m.kind !== "read" &&
             m.kind !== "draft" &&
-            m.kind !== "discarded"
-          )
+            m.kind !== "discarded" &&
+            !isInterrupt
+          ) {
+            // It waits with the held one, and its answers are on their way meanwhile.
+            if (m.kind === "message")
+              await change($, (b, now) =>
+                noteQueued(b, m.text, now, m.answered),
+              ).catch(() => undefined);
             continue;
+          }
           done.add(m.id);
           if (m.kind === "read") {
             await change($, (b) => markRead(b, m.ids));
@@ -625,6 +765,23 @@ async function followOutbox($: EngineInterface, session: string) {
             applied.push(m.id);
             continue;
           }
+          if (m.kind === "command" && m.command === "interrupt") {
+            // The messages before it are submitted first, without waiting for them to enter: stopped,
+            // the turn lets them start the next one. Acked first, so that it stops the turn once.
+            void flush();
+            await ack(m.id);
+            const turnId = mainTurn;
+            if (turnId !== undefined)
+              await $.turn
+                .abort({ turnId })
+                .catch((error) =>
+                  $.ui.log(
+                    `the page asked to interrupt the turn, which did not stop: ${String(error)}`,
+                    { to: "debug" },
+                  ),
+                );
+            continue;
+          }
           const before = await read($, submitted).catch(() => undefined);
           if (m.kind === "command") {
             // The messages before it go first.
@@ -637,55 +794,32 @@ async function followOutbox($: EngineInterface, session: string) {
             // it runs, and its note stays: a follower of the new module that is printed it before the ack
             // lands only acks it, and never runs it twice.
             if (before?.session === session && before.ids.includes(m.id)) {
-              await $.process.run([
-                "python3",
-                "-I",
-                bin,
-                "ack",
-                session,
-                `${m.id}`,
-              ]);
+              await ack(m.id);
               await noteSubmitted($, session, m.id, false);
               continue;
             }
             await noteSubmitted($, session, m.id, true);
-            await $.process.run([
-              "python3",
-              "-I",
-              bin,
-              "ack",
-              session,
-              `${m.id}`,
-            ]);
-            void $.command
-              .run({ command: m.command })
-              .catch((error) =>
+            await ack(m.id);
+            // Claude Code runs none of this plugin's own command.run hooks for a command it runs (checked
+            // on 2.1.347), so the reload hook below never hears this reload: the versions are named
+            // again here once it has run. A reload that replaced this module never comes back here; the
+            // new module names them as it starts.
+            void $.command.run({ command: m.command }).then(
+              () =>
+                m.command === "reload-plugins"
+                  ? notePluginsAfterReload($)
+                  : undefined,
+              (error) =>
                 $.ui.toast(
                   `threads: the page asked for /${m.command}, which did not run: ${String(error)}`,
                   { timeoutMs: 10_000 },
                 ),
-              );
+            );
             continue;
           }
           if (before?.session === session && before.ids.includes(m.id)) {
-            await $.process.run([
-              "python3",
-              "-I",
-              bin,
-              "ack",
-              session,
-              `${m.id}`,
-            ]);
+            await ack(m.id);
             await noteSubmitted($, session, m.id, false);
-            continue;
-          }
-          if (turnRuns) {
-            done.delete(m.id);
-            holding = true;
-            waitsForTurn = true;
-            await change($, (b, now) => noteQueued(b, m.text, now)).catch(
-              () => undefined,
-            );
             continue;
           }
           const claimed = await $.process.run([
@@ -707,13 +841,16 @@ async function followOutbox($: EngineInterface, session: string) {
                 Object.entries(all).filter(([id]) => !answered.has(id)),
               ),
             );
-          // From here until its prompt row arrives, the answer is on its way.
-          await change($, (b, now) => noteQueued(b, m.text, now)).catch(
-            () => undefined,
-          );
+          // From here until its prompt row arrives, the answer is on its way. Submitted while a turn runs,
+          // the message joins it as a row of its own, which the book knows by the text noted here.
+          await change($, (b, now) => {
+            const queued = noteQueued(b, m.text, now, m.answered);
+            return turnRuns ? noteTyped(queued, m.text) : queued;
+          }).catch(() => undefined);
           await noteSubmitted($, session, m.id, true);
           const giveBack = async () => {
             done.delete(m.id);
+            submittedTexts.delete(m.text);
             await $.process.run([
               "python3",
               "-I",
@@ -727,20 +864,15 @@ async function followOutbox($: EngineInterface, session: string) {
               clearOnItsWay(b, promptRefs(b, m.text).questions),
             ).catch(() => undefined);
           };
+          submittedTexts.set(m.text, m.at);
           batch.push({ text: m.text, id: m.id, giveBack });
         }
-        await flush();
-        if (applied.length > 0)
-          await $.process.run([
-            "python3",
-            "-I",
-            bin,
-            "ack",
-            session,
-            ...applied.map((id) => `${id}`),
-          ]);
-        if (holding) break;
+        void flush();
+        if (applied.length > 0) await ack(...applied);
       }
+      // A new follower is printed what is not acked yet: the submissions under way finish first.
+      await settled();
+      if (failure !== undefined) throw failure;
     } catch (error) {
       $.ui.log(
         `the outbox follower stopped, and starts again: ${String(error)}`,
@@ -748,11 +880,10 @@ async function followOutbox($: EngineInterface, session: string) {
       );
     }
     if (following !== me) return;
-    // The turn ended while the follower held a message for it: it goes now.
-    if (waitsForTurn && !turnRuns && heldFor === undefined) continue;
+    // A turn ended, or the wait passed, while the follower held a message: it tries again now.
+    if (retrying) continue;
     await new Promise<void>((resolve) => {
-      if (heldFor === undefined && !turnRuns)
-        $.clock.after(FOLLOW_RETRY_MS, resolve);
+      if (heldFor === undefined) $.clock.after(FOLLOW_RETRY_MS, resolve);
       else {
         wakeHeld = resolve;
         $.clock.after(HELD_RETRY_MS, resolve);
@@ -799,9 +930,67 @@ async function noteVersion($: EngineInterface) {
     await $.store.set(`version:${session}`, version);
     // These hooks run a reload the page asks for, so the page may offer its button for this session.
     await $.store.set(`reloads:${session}`, true);
+    // These hooks stop the running turn when the page asks, so the page may offer its Interrupt button.
+    await $.store.set(`interrupts:${session}`, true);
+    // Whether the server may run the commands the page asks for in this session.
+    await $.store.set(`commands:${session}`, commandsAllowed);
     versionNotedFor = session;
+    await notePlugins($, session, version);
   } catch (error) {
     writeFailed($, "note the plugin version", error);
+  }
+}
+
+// The versions of the plugins that the session loaded from the marketplace folder this plugin sits in: its
+// own, and each other plugin that marketplace.json lists in a folder beside it, read from its manifest
+// when this module noted its version and again after each /reload-plugins. The local server compares
+// them with the manifests on disk, so that a session can be told to reload when any of them changed. A
+// plugin installed from a cache folder has no marketplace.json beside it, and names its own alone.
+async function notePlugins(
+  $: EngineInterface,
+  session: string,
+  version: string,
+) {
+  const top = `${$.plugin.root}/..`;
+  const versions: Record<string, string> = { [$.plugin.name]: version };
+  const listed = await $.fs
+    .read(`${top}/.claude-plugin/marketplace.json`)
+    .then((text) => (JSON.parse(text) as { plugins?: unknown }).plugins)
+    .catch(() => undefined);
+  if (Array.isArray(listed))
+    await Promise.all(
+      listed.map(async (entry: unknown) => {
+        const { name, source } = (entry ?? {}) as Record<string, unknown>;
+        if (typeof name !== "string" || name === $.plugin.name) return;
+        if (typeof source !== "string" || !isLocalSource(source)) return;
+        const v = await $.fs
+          .read(`${top}/${source.slice(2)}/.claude-plugin/plugin.json`)
+          .then((text) => (JSON.parse(text) as { version?: unknown }).version)
+          .catch(() => undefined);
+        if (typeof v === "string") versions[name] = v;
+      }),
+    );
+  await $.store.set(`plugins:${session}`, versions);
+}
+
+// A marketplace source that names a folder inside the marketplace: `./name`, never above it.
+function isLocalSource(source: string) {
+  return (
+    source.startsWith("./") &&
+    source.length > 2 &&
+    !source.split("/").includes("..")
+  );
+}
+
+// /reload-plugins reloads only the modules that changed, so this one may stay loaded while another plugin
+// of its marketplace reloads: once the command has run, name the versions again.
+async function notePluginsAfterReload($: EngineInterface) {
+  try {
+    const version = await loadedVersion;
+    if (version === undefined) return;
+    await notePlugins($, await sessionIdOf($), version);
+  } catch (error) {
+    writeFailed($, "note the plugin versions", error);
   }
 }
 
@@ -1351,6 +1540,8 @@ async function restore($: EngineInterface) {
         "sections",
         "version",
         "reloads",
+        "interrupts",
+        "commands",
       ])
         await $.store.delete(`${key}:${sid}`);
     else kept[sid] = at;
@@ -1701,7 +1892,10 @@ function questionCard(
       {q.context && <Markdown text={q.context} />}
       {options.length > 0 && (
         <Box marginY={1}>
-          <Text dimColor>{q.multiSelect ? "Check any:" : "Pick one:"}</Text>
+          <Text dimColor>
+            {q.multiSelect ? "Check any" : "Pick one"}; ✎ writes a note on an
+            option:
+          </Text>
         </Box>
       )}
       {options.map((o, i) => {
@@ -1709,18 +1903,37 @@ function questionCard(
         // A blank line under each option parts it from the next, and the last from the note.
         return (
           <Box flexDirection="column" marginBottom={1}>
-            <Button
-              key={`opt:${q.id}:${i}`}
-              plain
-              dimColor={d.none === true}
-              onPress={() => void (d.none ? undefined : pick($, q, o.label))}
-            >
-              {markOf(q, isPicked)} <Text bold={isPicked}>{o.label}</Text>
-              {o.recommended && <Text color="success"> (recommended)</Text>}
-            </Button>
+            <Box flexDirection="row">
+              <Button
+                key={`opt:${q.id}:${i}`}
+                plain
+                dimColor={d.none === true}
+                onPress={() => void (d.none ? undefined : pick($, q, o.label))}
+              >
+                {markOf(q, isPicked)} <Text bold={isPicked}>{o.label}</Text>
+                {o.recommended && <Text color="success"> (recommended)</Text>}
+              </Button>
+              <Text> </Text>
+              <Button
+                key={`onote:${q.id}:${i}`}
+                plain
+                dimColor
+                onPress={() => void answerInPrompt($, q, i)}
+              >
+                ✎
+              </Button>
+            </Box>
             {o.description && (
               <Box paddingLeft={4}>
                 <Text dimColor>{o.description}</Text>
+              </Box>
+            )}
+            {(d.notes?.[o.label] ?? "").trim() !== "" && (
+              <Box paddingLeft={4} flexDirection="row">
+                <Text dimColor>Note: </Text>
+                <Box flexShrink={1}>
+                  <Text>{d.notes?.[o.label]}</Text>
+                </Box>
               </Box>
             )}
           </Box>
@@ -1799,13 +2012,17 @@ const cardFoot = (ui: Ui, q: Question, d: Draft | undefined) => {
 };
 
 // Puts "q1: " in the prompt box for the user's note, with the note the card keeps, on a line below what
-// the box holds, never over it, and not again while a line answers the question. Enter there brings the
-// note back onto the card (notesOnly, in the prompt hook), for the band's Send answers to send with the
-// picks.
-async function answerInPrompt($: EngineInterface, q: Question) {
+// the box holds, never over it, and not again while the box holds that line; for an option i, "q1.2: "
+// and its note. Enter there brings the notes back onto the card (notesOnly, in the prompt hook), for the
+// band's Send answers to send with the picks.
+async function answerInPrompt($: EngineInterface, q: Question, i?: number) {
   const box = await $.prompt.read();
-  const has = answersIn(await look($, book), box.text).includes(q.id);
-  const line = `${q.id}: ${(await look($, drafts))[q.id]?.note ?? ""}`;
+  const has = holdsNoteLine(box.text, q.id, i);
+  const d = (await look($, drafts))[q.id];
+  const label = i === undefined ? undefined : optionsOf(q)[i]?.label;
+  const note =
+    label === undefined ? (d?.note ?? "") : (d?.notes?.[label] ?? "");
+  const line = `${noteKey(q.id, i)}: ${note}`;
   const filled = has
     ? { isFilled: true }
     : box.text.trim() === ""
@@ -1831,6 +2048,13 @@ async function emptyBox($: EngineInterface, text: string) {
   if (box.text.trim() === text.trim()) await $.prompt.fill({ text: "" });
 }
 
+// A draft with its picks about to change: all it holds but the picks, None of the above and the
+// version they were made on, which the change sets anew. Spread, so that a field a draft gains is kept.
+const pickedAnew = (d: Draft) => {
+  const { picks: _, none: __, revision: ___, ...rest } = d;
+  return rest;
+};
+
 async function pick($: EngineInterface, q: Question, label: string) {
   await track($, drafts, (all) => {
     const d = all[q.id] ?? NO_DRAFT;
@@ -1844,13 +2068,7 @@ async function pick($: EngineInterface, q: Question, label: string) {
         : [label];
     return {
       ...all,
-      [q.id]: {
-        picks,
-        note: d.note,
-        ...(d.inPrompt ? { inPrompt: true as const } : {}),
-        ...(d.filled ? { filled: true as const } : {}),
-        ...draftedOn(q),
-      },
+      [q.id]: { ...pickedAnew(d), picks, ...draftedOn(q) },
     };
   });
 }
@@ -1862,11 +2080,9 @@ async function pickNone($: EngineInterface, q: Question) {
     return {
       ...all,
       [q.id]: {
+        ...pickedAnew(d),
         picks: [],
-        note: d.note,
         ...(d.none ? {} : { none: true as const }),
-        ...(d.inPrompt ? { inPrompt: true as const } : {}),
-        ...(d.filled ? { filled: true as const } : {}),
         ...draftedOn(q),
       },
     };
@@ -2041,7 +2257,7 @@ function earlierBlock(
           {x.id === unreadFrom && unreadLine(ui)}
           {x.kind === "event" ? (
             <Text dimColor>· {entryText(x)}</Text>
-          ) : x.kind === "prompt" ? (
+          ) : x.kind !== "reply" ? (
             <Box flexDirection="row">
               <Box width={2} flexShrink={0}>
                 <Text dimColor>❯</Text>
@@ -2124,6 +2340,25 @@ const isPersons = (origin: { kind: string; asUser?: true }) =>
   origin.kind === "sdk" ||
   (origin.kind === "plugin" && origin.asUser === true);
 
+// Where a prompt came from, in words, when it is a message from elsewhere that a thread may need: another
+// Claude session's, a subagent's report, a relay, a channel's. Undefined for the person's own, a
+// notification, a schedule, or anything else.
+const relayedFrom = (origin: {
+  kind: string;
+  server?: string;
+}): string | undefined =>
+  origin.kind === "peer" || origin.kind === "peer-send-message"
+    ? "another Claude session"
+    : origin.kind === "projects-relay"
+      ? "a relayed delivery"
+      : origin.kind === "coordinator"
+        ? "a coordinating session"
+        : origin.kind === "observer"
+          ? "an observer agent"
+          : origin.kind === "channel"
+            ? `the ${origin.server ?? "MCP"} channel`
+            : undefined;
+
 // Whether a prompt is one this plugin submitted: a message the browser queued.
 const isOwn = (
   $: EngineInterface,
@@ -2150,7 +2385,18 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
   // The prompt row holds the text as typed: the context a hook attaches is a row of its own.
   if (e.door === "prompt" && m.type === "user" && !m.isMeta) {
     const text = isPersons(e.origin) ? textOf(m.content) : undefined;
-    await change($, (b, now) => startTurn(b, text, e.uuid, now));
+    const source = relayedFrom(e.origin);
+    await change($, (b, now) =>
+      source === undefined
+        ? startTurn(b, text, e.uuid, now)
+        : noteRelayed(
+            startTurn(b, text, e.uuid, now),
+            textOf(m.content),
+            e.uuid,
+            now,
+            source,
+          ),
+    );
   } else if (m.type === "attachment" && m.name === "queued_command") {
     const rendered = textOf(m.content);
     await change($, (b, now) => joinTurn(b, rendered, e.uuid, now));
@@ -2160,7 +2406,7 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
     await change($, (b, now) => recordReply(b, text, e.uuid, now));
     if (e.uuid !== undefined)
       lastReply = { uuid: e.uuid, at: await $.clock.now() };
-    const paths = diffFilesPaths(text);
+    const paths = embeddedFiles(text);
     if (paths.length > 0 && e.uuid !== undefined) {
       const files = await snapFiles($, paths);
       const uuid = e.uuid;
@@ -2169,8 +2415,10 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
   }
 }
 
-// Copies the files that diff-files blocks name (threads-server snap), so that their diff keeps showing
-// what it showed when Claude wrote it; by path, as written. A failed copy leaves the block without one.
+// Copies the files a message embeds (threads-server snap): the files its diff-files blocks name, so that
+// a diff keeps showing what it showed when Claude wrote it, and the shared files its image, video and audio
+// links show (shared:<path>), so that each keeps the version it showed; by path, as written. A file with
+// no copy shows as it is now.
 async function snapFiles(
   $: EngineInterface,
   paths: string[],
@@ -2194,12 +2442,9 @@ async function snapFiles(
       ),
     ) as Record<string, FileSnap>;
   } catch (error) {
-    $.ui.log(
-      `copying the files of a diff-files block failed: ${String(error)}`,
-      {
-        to: "debug",
-      },
-    );
+    $.ui.log(`copying the files a message embeds failed: ${String(error)}`, {
+      to: "debug",
+    });
     return {};
   }
 }
@@ -2487,6 +2732,7 @@ async function listView(
 export const register: Register = (on, options) => {
   // The band above the prompt shows unless the user turns it off: off, it draws nothing.
   const showsBand = options.band !== false;
+  commandsAllowed = options.commands === true;
   on("session.start", async ($, e, next) => {
     const result = await next(e);
     await restore($);
@@ -2555,6 +2801,12 @@ export const register: Register = (on, options) => {
               type: "boolean",
               description: "Open a closed thread again.",
             },
+            blocked_by: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                'The threads (by id, such as parser) and questions of other threads (such as q12) that this thread cannot go on without. While any is open, its status is derived from them ("Blocked on [[parser]], q12"), and it is never named idle; once the last is closed or settled, you are told to take it up. An empty list unblocks it. A closed thread is blocked only with reopen: true in the same call.',
+            },
           },
           ["id"],
         ),
@@ -2614,7 +2866,12 @@ export const register: Register = (on, options) => {
             revise: {
               type: "string",
               description:
-                "The id of an open question to replace in place, keeping its id, once you clarified it: give the whole question again as it should now read.",
+                "The id of an open question to replace in place, keeping its id, once you clarified it: give the whole question again as it should now read. A settled question takes reopen: true as well.",
+            },
+            reopen: {
+              type: "boolean",
+              description:
+                "With revise: true asks a settled (answered or retracted) question again, when the user reconsiders the answer they gave or takes it up again. Its card keeps the version it replaces, with that version's answer. False, the default, revises only an open question.",
             },
             changed: {
               type: "string",
@@ -2642,12 +2899,18 @@ export const register: Register = (on, options) => {
             retract: {
               type: "string",
               description:
-                "Why the question no longer needs an answer: it is moot, or the user tabled, declined or deferred it (their words).",
+                "Why the question no longer needs an answer: it is moot, or the user tabled or declined it (their words).",
+            },
+            picks: {
+              type: "array",
+              items: { type: ["string", "integer"] },
+              description:
+                "With answer, for a question with options: the options the answer picks, by label or 1-based number. The page ticks them on the settled card.",
             },
             hold: {
               type: "string",
               description:
-                'Why the question is not expected to be answered yet, though it still matters ("Until the user is at a terminal"): it stays open and the user can answer it, but it waits on nobody, so the thread\'s status is yours to set. Asking it again (revise) lifts the hold.',
+                'The work of yours the question waits on, when the user sent it back to you with work to do before they can answer it ("Until the fix is released"): it stays open and the user can answer it, but it waits on nobody, so the thread\'s status is yours to set. Asking it again (revise) lifts the hold. Never hold a question the user deferred: it still waits on them.',
             },
           },
           ["question"],
@@ -2683,12 +2946,63 @@ export const register: Register = (on, options) => {
           ["threads"],
         ),
       }),
+      $.tool.register({
+        name: "recall",
+        description: RECALL_DESCRIPTION,
+        isDeferred: false,
+        inputSchema: object(
+          {
+            thread: {
+              type: "string",
+              description: "The id of the thread, open or closed.",
+            },
+            question: {
+              type: "string",
+              description:
+                "What you need to know of it, for the digest to answer first.",
+            },
+            model: {
+              type: "string",
+              enum: [...RECALL_MODELS],
+              description:
+                "The model that writes the digest: haiku for a quick fact, sonnet (the default) to pick a thread back up, opus for a long thread where missing a decision or a constraint of the user's would cost most.",
+            },
+            words: {
+              type: "number",
+              description: `How many words the digest may take, from ${DIGEST_WORDS.least} to ${DIGEST_WORDS.most}; ${DIGEST_WORDS.default} when not given. Fewer for a quick fact, more to pick a long thread back up.`,
+            },
+            chars: {
+              type: "number",
+              description: `With verbatim: how many characters to give, from ${VERBATIM_CHARS.least} to ${VERBATIM_CHARS.most.toLocaleString("en")}; ${VERBATIM_CHARS.default.toLocaleString("en")} when not given.`,
+            },
+            verbatim: {
+              type: "boolean",
+              description:
+                "Give its messages and events as written, newest first, in place of a digest.",
+            },
+            before: {
+              type: "number",
+              description:
+                "With verbatim: the entry a previous recall said to page back from.",
+            },
+          },
+          ["thread"],
+        ),
+      }),
       $.command.register({
         name: "threads",
         description: "Hide or show the threads band above the prompt",
         immediate: true,
       }),
     ]);
+    return result;
+  });
+
+  // A /reload-plugins the person runs. The one the page asks for never reaches this hook, and
+  // followOutbox names the versions after it.
+  on("command.run", { command: "reload-plugins" }, async ($, e, next) => {
+    const result = await next(e);
+    await notePluginsAfterReload($);
     return result;
   });
 
@@ -2735,6 +3049,9 @@ export const register: Register = (on, options) => {
           state: str(x.status),
           close: str(x.close),
           reopen: x.reopen === true,
+          blockedBy: Array.isArray(x.blocked_by)
+            ? x.blocked_by.filter((y): y is string => typeof y === "string")
+            : undefined,
         },
         now,
       ),
@@ -2760,7 +3077,7 @@ export const register: Register = (on, options) => {
           : undefined,
     );
     const paths = [str(input.context), ...previews].flatMap((t) =>
-      t === undefined ? [] : diffFilesPaths(t),
+      t === undefined ? [] : embeddedFiles(t),
     );
     const files = paths.length > 0 ? await snapFiles($, paths) : {};
     return modelTool($, e, (x, b, now) =>
@@ -2773,6 +3090,7 @@ export const register: Register = (on, options) => {
           options: Array.isArray(x.options) ? x.options : undefined,
           kind: str(x.kind),
           revise: str(x.revise),
+          reopen: x.reopen === true,
           changed: str(x.changed),
           row: str(x.tool_use_id),
           pending,
@@ -2792,6 +3110,12 @@ export const register: Register = (on, options) => {
           answer: str(x.answer),
           retract: str(x.retract),
           hold: str(x.hold),
+          picks: Array.isArray(x.picks)
+            ? x.picks.filter(
+                (p): p is string | number =>
+                  typeof p === "string" || typeof p === "number",
+              )
+            : undefined,
         },
         now,
       ),
@@ -2813,6 +3137,46 @@ export const register: Register = (on, options) => {
         : unfile(b, ids, quote, now, x.prompts === true);
     }),
   ).catch(failed);
+
+  // A recall reads the thread's own history; a digest is written by a model call of the plugin's, so the
+  // history never enters the session's context. Either way the thread counts as caught up since the
+  // latest compaction. A subagent may recall too.
+  on("tool.call", { tool: TOOL.recall }, async ($, e) => {
+    const x = e as Record<string, unknown>;
+    const id = str(x.thread) ?? "";
+    const b = await look($, book);
+    if (x.verbatim === true) {
+      const before = typeof x.before === "number" ? x.before : undefined;
+      const text = recallVerbatim(
+        b,
+        id,
+        sized(x.chars, VERBATIM_CHARS),
+        before,
+      );
+      if (text === undefined) return { deny: `No thread [[${id}]].` };
+      await change($, (b2) => noteRecalled(b2, id));
+      return { result: text };
+    }
+    const source = recallSource(b, id, DIGEST_SOURCE);
+    if (source === undefined) return { deny: `No thread [[${id}]].` };
+    const question = str(x.question);
+    const model = RECALL_MODELS.find((m) => m === x.model) ?? RECALL_MODEL;
+    const words = sized(x.words, DIGEST_WORDS);
+    const r = await $.model.complete({
+      model,
+      system: digestSystem(words),
+      prompt: `${question === undefined ? "" : `Question: ${question}\n\n`}The thread's history, oldest first:\n\n${source}`,
+      maxTokens: Math.ceil(words * 2.5),
+    });
+    if (!r.isAnswered)
+      return {
+        deny: `The digest could not be written (${r.reason}). Recall with verbatim: true for the messages as written.`,
+      };
+    await change($, (b2) => noteRecalled(b2, id));
+    return {
+      result: `Digest of [[${id}]], written from its history by ${r.model ?? model}; recall with verbatim: true for exact words.\n\n${r.text}`,
+    };
+  }).catch(failed);
 
   // AskUserQuestion stays out of the model's way: listed behind ToolSearch, its description says to ask
   // with mcp__threads__ask, and a call in the main session is refused with the same words.
@@ -2863,12 +3227,15 @@ export const register: Register = (on, options) => {
       await track($, drafts, (all) => ({
         ...all,
         ...Object.fromEntries(
-          Object.entries(notes).map(([id, note]) => {
+          Object.entries(notes).map(([id, lines]) => {
             const { inPrompt: _, revision: __, ...d } = all[id] ?? NO_DRAFT;
             const q = questionOf(b, id);
             return [
               id,
-              { ...d, note, ...(q === undefined ? {} : draftedOn(q)) },
+              {
+                ...withNoteLines(d, lines),
+                ...(q === undefined ? {} : draftedOn(q)),
+              },
             ];
           }),
         ),
@@ -2929,7 +3296,12 @@ export const register: Register = (on, options) => {
         ...(e.context ?? []),
         ...(isPersons(e.origin)
           ? await personsContext($, b, e.text)
-          : [promptContext(b, e.text, false)]),
+          : [
+              promptContext(b, e.text, false),
+              ...[relayedFrom(e.origin)].flatMap((from) =>
+                from === undefined ? [] : [relayedNote(from)],
+              ),
+            ]),
       ],
     });
   }).catch(($, e, next) => hookFailed($, "reading a prompt", e, next));
@@ -2938,6 +3310,7 @@ export const register: Register = (on, options) => {
     const started = await next(e);
     if (e.agentId === undefined) {
       turnRuns = true;
+      mainTurn = e.turnId;
       await noteWorking($, true);
     }
     return started;
@@ -2946,6 +3319,7 @@ export const register: Register = (on, options) => {
     const done = await next(e);
     if (e.agentId === undefined) {
       turnRuns = false;
+      mainTurn = undefined;
       await noteWorking($, false);
       retryHeld();
     }
@@ -2954,6 +3328,7 @@ export const register: Register = (on, options) => {
 
   on("session.end", async ($, e, next) => {
     turnRuns = false;
+    mainTurn = undefined;
     await noteWorking($, false);
     await noteBackground($, []);
     await save($);
@@ -2987,23 +3362,41 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined) return result;
     // A message from the browser: the context a typed prompt gets from the prompt.submit hook goes in
     // as a row of its own, which the request of its turn carries. It is read from the book as the
-    // prompt found it, before the row starts a turn there.
+    // prompt found it, before the row starts a turn there. A message that joined the running turn comes
+    // as a row of the engine's rendering, which holds its text.
     const m = e.message;
-    const context =
+    const isPrompt =
       e.door === "prompt" &&
       m.type === "user" &&
       !m.isMeta &&
-      isOwn($, e.origin)
-        ? await look($, book)
-            .then((b) => personsContext($, b, textOf(m.content)))
+      isOwn($, e.origin);
+    const isJoined = m.type === "attachment" && m.name === "queued_command";
+    const own =
+      isPrompt || isJoined
+        ? (takeSubmitted(textOf(m.content), isJoined) ??
+          (isPrompt ? { text: textOf(m.content) } : undefined))
+        : undefined;
+    const context =
+      own === undefined
+        ? []
+        : await look($, book)
+            .then(async (b) => {
+              const held =
+                own.sent === undefined
+                  ? undefined
+                  : heldNote(b, own.sent, await $.clock.now());
+              return [
+                ...(await personsContext($, b, own.text)),
+                ...(held === undefined ? [] : [`[threads] ${held}`]),
+              ];
+            })
             .catch((error) => {
               $.ui.log(
                 `the message ${e.uuid} goes without its threads context: ${String(error)}`,
                 { to: "debug" },
               );
               return [];
-            })
-        : [];
+            });
     // The row is stored by now: a failure here costs the book this row, never the row itself.
     try {
       await recordRow($, e);

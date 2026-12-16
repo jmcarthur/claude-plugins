@@ -1,19 +1,31 @@
 {
   "name": "tidy",
-  "version": "0.3.4",
-  "description": "Gives the model a tool to compact its own context, suggests compacting at boundaries, and keeps the prompt cache warm while background work runs.",
+  "version": "0.6.0",
+  "description": "Gives the model a tool to replace its context with a handoff it writes, has a fork of the session write one for every other compaction, an agent that looks up what a handoff left out, and a skill that says how to write one; asks the model to hand off at boundaries and at every turn's end past a size limit, and keeps the prompt cache warm while background work runs.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "compactNudgeTokens": {
       "type": "number",
-      "title": "Compaction reminder size",
-      "description": "Tidy suggests compacting at a boundary (after recorded work, or as a wait starts) when the context is at least this many tokens. 0 turns suggestions off. Autocompact still handles overflow.",
-      "default": 300000
+      "title": "Handoff reminder size",
+      "description": "Tidy suggests handing off at a boundary (after recorded work, or as a wait starts) when the context is at least this many tokens, at most once every 30 minutes. 0 turns suggestions off.",
+      "default": 350000
+    },
+    "handoffUrgeTokens": {
+      "type": "number",
+      "title": "Handoff limit",
+      "description": "Past this many tokens of context, tidy tells the model to hand off at the end of every turn, and once in the turn that crosses it. With Claude Code's autocompaction off, this is what keeps the context from filling. 0 turns it off.",
+      "default": 500000
     },
     "cacheTtlMinutes": {
       "type": "number",
       "title": "Cache lifetime",
       "description": "Prompt-cache lifetime in minutes, overriding the one tidy detects. Leave empty to detect it as Claude Code chooses it; set 5 if you usually draw extra usage, which drops the cache to five minutes. Tidy keeps a waiting session's cache warm by reading it just before this lifetime ends. 0 turns keep-alive off."
+    },
+    "handoffEveryCompaction": {
+      "type": "boolean",
+      "title": "Handoff for every compaction",
+      "description": "When on, a compaction that tidy did not start (a typed /compact, Claude Code's autocompaction, including one prepared ahead of time or while the session is idle, or another plugin's) gets a handoff that a fork of the session writes, in place of Claude Code's summary. If the fork fails, Claude Code's summary is used.",
+      "default": true
     },
     "keepaliveBudget": {
       "type": "number",

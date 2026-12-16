@@ -7,6 +7,7 @@ import type {
   Message,
   Question,
   QuestionOption,
+  QuestionSettled,
   QuestionVersion,
   RowIndex,
   Piece,
@@ -27,6 +28,7 @@ export type {
   Question,
   Piece,
   QuestionOption,
+  QuestionSettled,
   QuestionVersion,
   Thread,
   ThreadEvent,
@@ -41,6 +43,15 @@ export const MAIN = "main";
 // context each prompt carries, and an open question on such a thread is called stale, so that the
 // session closes or retracts what is done (see idleFor and isStale).
 const STALE_PROMPTS = 3;
+// How many of the latest messages from elsewhere the book keeps for Claude to file.
+const RELAYED_KEPT = 300;
+// Each review of an idle thread (its status set while it is idle) doubles how long it then stays quiet,
+// up to MAX_QUIET_PROMPTS; a tag starts it over. One prompt's context names at most IDLE_SHOWN idle
+// threads, those quiet longest first, so that the line stays one Claude acts on.
+const MAX_QUIET_PROMPTS = 48;
+const IDLE_SHOWN = 5;
+// Each idle thread the line names shows the first line of its summary, cut to this many characters.
+const IDLE_SUMMARY = 300;
 // One entry's text, and one thread's history, are kept to these, so a long session's state stays small.
 const MAX_ENTRY = 20_000;
 const MAX_ENTRIES = 1000;
@@ -59,6 +70,22 @@ const PROMPT_REF = new RegExp(
 // A line answering a question by its id, after any tags: the tags and id, with the version it answers
 // when it names one (`q3 (v2):`), the id, and the answer.
 const ANSWER = `^([ \\t]*(?:\\[\\[${TAG_ID}\\]\\][ \\t]*)*(q\\d+)(?:[ \\t]*\\(v\\d+\\))?[ \\t]*:)(.*)$`;
+// A line holding a note on one option of a question, after any tags: `q3.2: too slow` for q3's second
+// option; the id, the option's number, and the note.
+const OPTION_NOTE = `^[ \\t]*(?:\\[\\[${TAG_ID}\\]\\][ \\t]*)*(q\\d+)\\.(\\d+)[ \\t]*:(.*)$`;
+
+// The line a card's ✎ button starts in the prompt box for a note: on the question, `q3: `, or on its
+// option i (from 0), `q3.2: `.
+export const noteKey = (id: string, option?: number) =>
+  option === undefined ? id : `${id}.${option + 1}`;
+
+// Whether the prompt box holds a line for a question's note, or for one of its option's.
+export const holdsNoteLine = (text: string, id: string, option?: number) =>
+  option === undefined
+    ? [...text.matchAll(new RegExp(ANSWER, "gm"))].some((m) => m[2] === id)
+    : [...text.matchAll(new RegExp(OPTION_NOTE, "gm"))].some(
+        (m) => m[1] === id && Number(m[2]) === option + 1,
+      );
 
 // What a model tool answers. `note` goes to the model alone, after the message: for a routine
 // refusal that the user need not see as an error.
@@ -165,7 +192,7 @@ const typedEvent = (x: {
 type Copy =
   | StoredEvent
   | (Omit<StoredMessage, "from"> & {
-      kind: "prompt" | "reply";
+      kind: "prompt" | "reply" | "relayed";
       from?: string[];
     });
 
@@ -351,6 +378,7 @@ const keptOnceBook = (stored: StoredBook): KeptOnce => {
       // nothing picked: only a checklist sent with none checked is that, with its own words.
       ...(q.sent?.picks?.length === 0 &&
       q.sent.note === undefined &&
+      q.sent.notes === undefined &&
       q.sent.text !== "none checked"
         ? { sent: { text: q.sent.text, at: q.sent.at } }
         : {}),
@@ -564,7 +592,12 @@ export const joinPicks = (
     const d = drafts[m[2]];
     if (q?.status !== "open" || d === undefined || used.includes(q.id))
       return line;
-    if (d.picks.length === 0 && d.none !== true) return line;
+    if (
+      d.picks.length === 0 &&
+      d.none !== true &&
+      optionNotes(q, d).length === 0
+    )
+      return line;
     const answer = answerOf(q, { ...d, note: m[3].trim() });
     if (answer === undefined) return line;
     used.push(q.id);
@@ -573,42 +606,94 @@ export const joinPicks = (
   return { text: lines.join("\n"), used };
 };
 
-// The notes of a message that holds nothing but lines the user started with a card's ✎ button, one per
-// open question, by question: they go back onto their cards, to send with Send answer; undefined when
-// the message holds anything else, which goes to Claude as typed.
+// The notes of a message that holds nothing but lines the user started with a card's ✎ buttons, by
+// question: the note on the question (`q3: …`) and those on its options (`q3.2: …`, by the option's
+// label), each line at most once and only for an open question: they go back onto their cards, to send
+// with Send answer; undefined when the message holds anything else, which goes to Claude as typed.
+export type NoteLines = { note?: string; notes?: Record<string, string> };
 export const notesOnly = (
   book: Book,
   text: string,
   drafts: Record<string, Draft>,
-): Record<string, string> | undefined => {
+): Record<string, NoteLines> | undefined => {
   const lines = text.split("\n").filter((line) => line.trim() !== "");
-  const notes: Record<string, string> = {};
+  const out: Record<string, NoteLines> = {};
+  const seen = new Set<string>();
   for (const line of lines) {
-    const m = new RegExp(ANSWER).exec(line);
-    if (m === null) return undefined;
-    const id = m[2];
-    if (
-      questionOf(book, id)?.status !== "open" ||
-      drafts[id]?.inPrompt !== true ||
-      id in notes
-    )
-      return undefined;
-    notes[id] = m[3].trim();
+    const a = new RegExp(ANSWER).exec(line);
+    const o = a === null ? new RegExp(OPTION_NOTE).exec(line) : null;
+    const id = a?.[2] ?? o?.[1];
+    if (id === undefined) return undefined;
+    const q = questionOf(book, id);
+    if (q?.status !== "open" || drafts[id]?.inPrompt !== true) return undefined;
+    const key = a !== null ? id : `${id}.${o![2]}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    const x = (out[id] ??= {});
+    if (a !== null) x.note = a[3].trim();
+    else {
+      const label = optionsOf(q)[Number(o![2]) - 1]?.label;
+      if (label === undefined) return undefined;
+      x.notes = { ...x.notes, [label]: o![3].trim() };
+    }
   }
-  return lines.length === 0 ? undefined : notes;
+  return lines.length === 0 ? undefined : out;
+};
+
+// A draft with the notes of a prompt's ✎ lines in place: a note line given replaces the note, and an
+// option's line its note, an empty one taking it away.
+export const withNoteLines = (d: Draft, lines: NoteLines): Draft => {
+  const notes = Object.fromEntries(
+    Object.entries({ ...d.notes, ...lines.notes }).filter(
+      ([, n]) => n.trim() !== "",
+    ),
+  );
+  const { notes: _, ...rest } = d;
+  return {
+    ...rest,
+    note: lines.note ?? d.note,
+    ...(Object.keys(notes).length === 0 ? {} : { notes }),
+  };
 };
 
 export const optionsOf = (q: Question): QuestionOption[] => q.options ?? [];
 
-// A draft's answer as one line's text: the picks, then the note; undefined when it says nothing.
+const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ");
+
+// The notes a draft holds on the question's options, each as one line, in the options' order; a note
+// on a label the question no longer offers, or of only white space, is none.
+export const optionNotes = (
+  q: Question,
+  d: Pick<Draft, "notes"> | undefined,
+): [string, string][] =>
+  optionsOf(q).flatMap((o): [string, string][] => {
+    const note = oneLine(d?.notes?.[o.label] ?? "");
+    return note === "" ? [] : [[o.label, note]];
+  });
+
+// A draft's answer as one line's text: the picks, each with its note as `[note: …]`, then the note in
+// parentheses, then the options not picked that have a note; undefined when it says nothing.
+// "Market [note: no frozen food] (by noon); not picked: Corner [note: closed Fridays]".
 export const answerOf = (q: Question, d: Draft | undefined) => {
   if (d === undefined) return undefined;
   const labels = new Set(optionsOf(q).map((o) => o.label));
-  const checked = d.picks.filter((p) => labels.has(p)).join(", ");
+  const notes = new Map(optionNotes(q, d));
+  const withNote = (label: string) => {
+    const note = notes.get(label);
+    return note === undefined ? label : `${label} [note: ${note}]`;
+  };
+  const picked = d.picks.filter((p) => labels.has(p));
   const picks =
-    checked || (q.multiSelect && d.none === true ? "none checked" : "");
-  const note = d.note.trim().replace(/\s*\n\s*/g, " ");
-  const text = picks && note ? `${picks} (${note})` : picks || note;
+    picked.map(withNote).join(", ") ||
+    (q.multiSelect && d.none === true ? "none checked" : "");
+  const note = oneLine(d.note);
+  const head = picks && note ? `${picks} (${note})` : picks || note;
+  const others = [...notes.keys()].filter((l) => !picked.includes(l));
+  const tail =
+    others.length === 0
+      ? ""
+      : `${q.multiSelect ? "not checked" : "not picked"}: ${others.map(withNote).join(", ")}`;
+  const text = head && tail ? `${head}; ${tail}` : head || tail;
   return text === "" ? undefined : text;
 };
 
@@ -629,7 +714,7 @@ export const draftHas = (q: Question, d: Draft | undefined) => {
   const labels = new Set(optionsOf(q).map((o) => o.label));
   return {
     picks: (d?.picks.some((p) => labels.has(p)) ?? false) || d?.none === true,
-    note: (d?.note.trim() ?? "") !== "",
+    note: (d?.note.trim() ?? "") !== "" || optionNotes(q, d).length > 0,
   };
 };
 
@@ -648,6 +733,7 @@ export const answerMessage = (
     if (text === undefined || d === undefined) return [];
     const labels = new Set(optionsOf(q).map((o) => o.label));
     const note = d.note.trim();
+    const notes = optionNotes(q, d);
     const stamp = q.revision ? ` (${versionOf(d.revision)})` : "";
     lines.push(`${q.id}${stamp}: ${text}`);
     return [
@@ -656,6 +742,7 @@ export const answerMessage = (
         text,
         picks: d.picks.filter((p) => labels.has(p)),
         ...(note === "" ? {} : { note }),
+        ...(notes.length === 0 ? {} : { notes: Object.fromEntries(notes) }),
       },
     ];
   });
@@ -669,9 +756,24 @@ export const answerMessage = (
   };
 };
 
-// An answer as sent: from a card with the picks and note it was made of, or typed at the prompt
-// with neither.
-type Sent = { id: string; text: string; picks?: string[]; note?: string };
+// What the page sends along with a message it built from cards: each answered question's picks and
+// notes, by its id.
+export type Card = {
+  id: string;
+  picks: string[];
+  note?: string;
+  notes?: Record<string, string>;
+};
+
+// An answer as sent: from a card with the picks and notes it was made of, or typed at the prompt
+// with none.
+type Sent = {
+  id: string;
+  text: string;
+  picks?: string[];
+  note?: string;
+  notes?: Record<string, string>;
+};
 
 export const markSent = (book: Book, answered: Sent[], now: number): Book => ({
   ...book,
@@ -685,29 +787,105 @@ export const markSent = (book: Book, answered: Sent[], now: number): Book => ({
             at: now,
             ...(a.picks === undefined ? {} : { picks: a.picks }),
             ...(a.note === undefined ? {} : { note: a.note }),
+            ...(a.notes === undefined ? {} : { notes: a.notes }),
           },
         }
       : q;
   }),
 });
 
-// How an answered question reads back: the options picked, and the words beside them. A sent record
-// with picks keeps its picks and note; any other shows the options its answer names, and the answer as
-// Claude settled it.
+// The options an answer in words names, in the options' order: each label that stands as a whole item
+// of the answer as a card writes one (answerOf), at its start or after ", ", and is followed by its end,
+// ", ", a note " [note: …]" or " (…)". Longer labels are tried first, so a label that holds a comma
+// ("Resize, then crop") is read whole. The answer stops at its "; not checked:" or "; not picked:" tail.
+// Words that only contain a label ("Nobody asked for that" holds "No") name none. Case is ignored.
+// The page holds a copy (labelsIn in web/index.html); tests/answer-cases.mjs checks both.
+export const labelsIn = (text: string, labels: readonly string[]): string[] => {
+  const said = text.toLowerCase();
+  const tail = /; not (?:checked|picked):/.exec(said);
+  const head = tail === null ? said : said.slice(0, tail.index);
+  const byLength = [...new Set(labels)]
+    .map((l) => [l, l.toLowerCase()] as const)
+    .filter(([, l]) => l !== "")
+    .sort((a, b) => b[1].length - a[1].length);
+  const ends = (at: number) =>
+    at === head.length ||
+    head.startsWith(", ", at) ||
+    head.startsWith(" [note:", at) ||
+    head.startsWith(" (", at);
+  // Past a bracketed group that opens at `at`: `[…]` or `(…)`, nested ones counted; -1 when it never
+  // closes.
+  const past = (at: number) => {
+    let depth = 0;
+    for (let i = at; i < head.length; i++) {
+      const c = head[i];
+      if (c === "(" || c === "[") depth++;
+      else if (c === ")" || c === "]") {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+    }
+    return -1;
+  };
+  // The next item's start after `at`: past ", " outside brackets, or -1 when there is none.
+  const nextItem = (at: number) => {
+    let depth = 0;
+    for (let i = at; i < head.length; i++) {
+      const c = head[i];
+      if (c === "(" || c === "[") depth++;
+      else if (c === ")" || c === "]") depth = Math.max(0, depth - 1);
+      else if (depth === 0 && head.startsWith(", ", i)) return i + 2;
+    }
+    return -1;
+  };
+  const found = new Set<string>();
+  let at = 0;
+  while (at >= 0 && at < head.length) {
+    const hit = byLength.find(
+      ([, l]) => head.startsWith(l, at) && ends(at + l.length),
+    );
+    if (hit === undefined) {
+      at = nextItem(at);
+      continue;
+    }
+    found.add(hit[0]);
+    at += hit[1].length;
+    // Its notes, each a bracketed group after a space.
+    while (head.startsWith(" [", at) || head.startsWith(" (", at)) {
+      const end = past(at + 1);
+      if (end < 0) return labels.filter((l) => found.has(l));
+      at = end;
+    }
+    at = head.startsWith(", ", at) ? at + 2 : nextItem(at);
+  }
+  return labels.filter((l) => found.has(l));
+};
+
+// How an answered question reads back: the options picked, and the words beside them. The picks Claude
+// gave when it settled come first, then those of a sent record that has them, which keeps its note;
+// any other shows the options its answer names, and the answer as Claude settled it.
 export const answerShape = (
   q: Question,
-): { picks: string[]; note?: string; answer?: string } => {
+): {
+  picks: string[];
+  note?: string;
+  notes?: Record<string, string>;
+  answer?: string;
+} => {
   const sent = q.sent;
   if (sent?.picks !== undefined)
     return {
-      picks: sent.picks,
+      picks: q.picks ?? sent.picks,
       ...(sent.note === undefined ? {} : { note: sent.note }),
+      ...(sent.notes === undefined ? {} : { notes: sent.notes }),
     };
-  const said = (q.resolution ?? "").toLowerCase();
   return {
-    picks: optionsOf(q)
-      .map((o) => o.label)
-      .filter((l) => said.includes(l.toLowerCase())),
+    picks:
+      q.picks ??
+      labelsIn(
+        q.resolution ?? "",
+        optionsOf(q).map((o) => o.label),
+      ),
     ...(q.resolution === undefined ? {} : { answer: q.resolution }),
   };
 };
@@ -895,9 +1073,10 @@ export const firstUnreadOf = (book: Book, f: Filter): Message | undefined => {
   );
 };
 
-// The messages of the user's that a prompt row holds: one, or several queued into one row.
+// The messages a prompt row holds: the user's, one or several queued into one row, or one from elsewhere
+// that Claude filed.
 export const promptsAt = (book: Book, uuid: string): Message[] =>
-  book.messages.filter((m) => m.kind === "prompt" && m.uuid === uuid);
+  book.messages.filter((m) => m.kind !== "reply" && m.uuid === uuid);
 
 // The entries from before the latest compaction that the main view no longer draws: a process that
 // starts on a compacted session draws only the compacted transcript, while the process that compacted
@@ -1052,19 +1231,23 @@ const namesOpenQuestion = (book: Book, t: Thread) =>
 
 const finishedTurn = (book: Book) => book.finishedTurn ?? -1;
 
+// How many prompts a thread goes without a tag or a change before it is idle: STALE_PROMPTS, doubled for
+// each review since its last tag, up to MAX_QUIET_PROMPTS.
+const quietFor = (t: Thread) =>
+  Math.min(STALE_PROMPTS * 2 ** (t.reviews ?? 0), MAX_QUIET_PROMPTS);
+
 // How many prompts an open thread other than main has gone without a tag or a change, when that makes it
 // idle; undefined when it does not. Idleness catches a thread whose work finished elsewhere and that
 // nobody closed. A thread that waits on the user (an open question of its own, or one its status names)
-// is not such a thread, and one whose status was set while it was idle is named again only after a
-// thread closes or a question is settled, which may have finished it.
+// is not such a thread, nor is one blocked on open threads or questions, which is taken up when they are
+// done (unblock). Each review stretches the time before the thread is idle again (quietFor),
+// so a thread parked for long is looked at now and then, not on every prompt.
 export const idleFor = (book: Book, t: Thread): number | undefined => {
   const n = idleTurns(book, t);
-  if (t.status !== "open" || t.id === MAIN || n < STALE_PROMPTS)
-    return undefined;
+  if (t.status !== "open" || t.id === MAIN || n < quietFor(t)) return undefined;
   if (waitingOn(book, t.id).length > 0 || namesOpenQuestion(book, t))
     return undefined;
-  if (t.heldAt !== undefined && finishedTurn(book) <= t.heldAt)
-    return undefined;
+  if (blockersOf(book, t).length > 0) return undefined;
   return n;
 };
 
@@ -1078,22 +1261,31 @@ export const isStale = (book: Book, q: Question) => {
     q.status === "open" &&
     q.hold === undefined &&
     t !== undefined &&
+    blockersOf(book, t).length === 0 &&
     idleTurns(book, t) >= STALE_PROMPTS &&
     finishedTurn(book) >= t.touchedTurn
   );
 };
 
-// A thread's group in the list: main, then the open threads, then the closed ones.
-const rank = (t: Thread) => (t.id === MAIN ? 0 : t.status === "open" ? 1 : 2);
+// A thread's group in the list: main, then the open threads, the blocked ones, and the closed ones.
+const rank = (book: Book, t: Thread) =>
+  t.id === MAIN
+    ? 0
+    : t.status !== "open"
+      ? 3
+      : blockersOf(book, t).length > 0
+        ? 2
+        : 1;
 
-// Main first, then the open threads and the closed ones, each in the order they were opened: activity
-// never moves a row, so the list holds still under the person's pointer, and a new thread comes last.
+// Main first, then the open threads, the blocked ones and the closed ones, each in the order they were
+// opened: work on a thread never moves its row, so the list holds still under the person's pointer, and
+// a new thread comes last. Blocking, unblocking or closing moves it to its group.
 export const ordered = (book: Book): Thread[] =>
   [...book.threads].sort(
-    (a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt,
+    (a, b) => rank(book, a) - rank(book, b) || a.createdAt - b.createdAt,
   );
 
-// The threads sorted by a list column, ascending or descending: main first, then open, then closed, and
+// The threads sorted by a list column, ascending or descending: main first, then open, blocked, closed, and
 // within each the column's order, ties in the order they were opened. Age ascends from the newest.
 export const sortedBy = (
   book: Book,
@@ -1118,7 +1310,7 @@ export const sortedBy = (
   };
   return [...base].sort(
     (a, b) =>
-      rank(a) - rank(b) ||
+      rank(book, a) - rank(book, b) ||
       (sort.desc ? -cmp(a, b) : cmp(a, b)) ||
       a.createdAt - b.createdAt,
   );
@@ -1156,10 +1348,9 @@ const withThread = (
   threads: book.threads.map((t) => (t.id === id ? change(t) : t)),
 });
 
-// A thread changed now, and tagged or changed this turn: whatever held it from being named idle is
-// over.
+// A thread changed now, and tagged or changed this turn: work on it goes on, so its reviews start over.
 const touched = (book: Book, id: string, now: number): Book =>
-  withThread(book, id, ({ heldAt: _, ...t }) => ({
+  withThread(book, id, ({ reviews: _, unblocked: __, ...t }) => ({
     ...t,
     updatedAt: now,
     touchedTurn: book.turn.n,
@@ -1201,9 +1392,10 @@ const trimmed = (book: Book, ids: string[]): Book => {
   return isCut ? pruned(b) : b;
 };
 
-// The book without the settled questions that no event of its thread's history names any more: a
-// settled question is drawn only from its events, as its card where it was answered or retracted. An
-// open question stays whatever its history holds; ids are never reused, as `nextQuestion` only grows.
+// The book without the settled questions that no event of its thread's history names any more. A
+// question kept after its asked event was cut is drawn where it was asked (`askedAt`) among the entries
+// left, before them all when it is older. An open question stays whatever its history holds; ids are
+// never reused, as `nextQuestion` only grows.
 const pruned = (book: Book): Book => {
   const shown = new Set(
     book.threads.flatMap((t) =>
@@ -1405,10 +1597,143 @@ export const startTurn = (
   return b;
 };
 
+// A message that came from elsewhere (another Claude session, a subagent's report, a channel): kept, with
+// the entry id it takes now, for Claude to file under the threads it is about. The latest RELAYED_KEPT.
+export const noteRelayed = (
+  book: Book,
+  text: string,
+  uuid: string | undefined,
+  now: number,
+  source: string,
+): Book => {
+  const said = text.trim();
+  if (said === "") return book;
+  const r = {
+    id: book.nextEntry,
+    text: clip(said),
+    at: now,
+    ...(uuid === undefined ? {} : { uuid }),
+    source,
+  };
+  return {
+    ...book,
+    nextEntry: book.nextEntry + 1,
+    relayed: [...(book.relayed ?? []), r].slice(-RELAYED_KEPT),
+  };
+};
+
+// What a message from elsewhere carries in its context: whose it is, and to file it where it belongs.
+export const relayedNote = (source: string) =>
+  `This message came from ${source}, not from the user. If it carries a decision, request or report that a thread needs (a decision of the user's passed on, a subagent's findings), file it under that thread with mcp__threads__file and quote: words from it, so the thread's history and recall hold it, marked as from ${source}.`;
+
+// At most this many of the things Claude did after a held message was sent are named in its note.
+const HELD_SHOWN = 10;
+
+// What a thread's event says Claude did, in a few words; undefined for one that changes nothing the
+// user's message could have counted on (a status, a summary, a title, a note).
+const didWhat = (t: Thread, x: ThreadEvent): string | undefined => {
+  switch (x.event) {
+    case "opened":
+      return `opened [[${t.id}]]`;
+    case "reopened":
+    case "reopened-by-ask":
+      return `reopened [[${t.id}]]`;
+    case "closed":
+      return `closed [[${t.id}]]`;
+    case "asked":
+      return `asked ${x.question} in [[${t.id}]]`;
+    case "revised":
+      return `revised ${x.question}`;
+    case "answered":
+      return `settled ${x.question} with an answer`;
+    case "retracted":
+      return `retracted ${x.question}`;
+    case "held":
+      return `put ${x.question} on hold`;
+    default:
+      return undefined;
+  }
+};
+
+// A time as a held message's note gives it, in UTC to the second.
+const heldTime = (at: number) =>
+  `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+
+// How long a message waited, in seconds, or minutes and seconds.
+const waited = (ms: number) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 120 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+};
+
+// The latest HELD_SHOWN of things Claude did, saying how many came before them.
+const latest = (did: string[]) => {
+  const cut = did.length - HELD_SHOWN;
+  return [
+    ...(cut > 0 ? [`${cut} earlier ${cut === 1 ? "thing" : "things"}`] : []),
+    ...did.slice(-HELD_SHOWN),
+  ];
+};
+
+// What a message from the page carries in its context when it reached Claude after things Claude did
+// since the user sent it (it waited for a turn to end): when it was sent and when it came, to the second;
+// the last reply the user could have read when they sent it, and what Claude did between that reply and
+// the send, such as asking the question the message answers; and what Claude did after, each list the
+// latest HELD_SHOWN. Undefined when Claude did nothing after: the message is not stale.
+export const heldNote = (
+  book: Book,
+  sent: number,
+  now: number,
+): string | undefined => {
+  const acts = book.threads
+    .flatMap((t) =>
+      t.events.flatMap((x) => {
+        const what = didWhat(t, x);
+        return what === undefined ? [] : [{ id: x.id, at: x.at, what }];
+      }),
+    )
+    .sort((a, b) => a.id - b.id);
+  const did = acts.filter((x) => x.at > sent).map((x) => x.what);
+  const replies = book.messages.filter((m) => m.kind === "reply");
+  const wrote = [
+    ...new Set(replies.filter((m) => m.at > sent).flatMap((m) => m.home)),
+  ];
+  if (did.length === 0 && wrote.length === 0) return undefined;
+  const seen = replies.filter((m) => m.at <= sent).at(-1);
+  const since = acts
+    .filter((x) => x.at <= sent && (seen === undefined || x.at > seen.at))
+    .map((x) => x.what);
+  const after = [
+    ...latest(did),
+    ...(wrote.length > 0
+      ? [`wrote replies in ${wrote.map((id) => `[[${id}]]`).join(", ")}`]
+      : []),
+  ];
+  return [
+    `The user sent this message from the page at ${heldTime(sent)}, and it reached you at ${heldTime(now)}, ${waited(now - sent)} later: it answers what they had seen by then, not what you did after.`,
+    ...(seen === undefined
+      ? []
+      : [
+          `The last reply of yours they could have read begins "${clipLine(seen.text.trim().split("\n", 1)[0], 80)}" (${heldTime(seen.at)}).`,
+        ]),
+    ...(since.length === 0
+      ? []
+      : [
+          `${seen === undefined ? "Before" : "After that reply and before"} they sent it, you: ${latest(since).join("; ")}.`,
+        ]),
+    `After they sent it, you: ${after.join("; ")}.`,
+  ].join(" ");
+};
+
 // A message from the browser that the plugin holds until Claude can take it: the open questions it
 // answers count as answered and on their way, so that Claude does not revise them meanwhile. Their
-// answers are marked sent as a row that starts a turn would mark them.
-export const noteQueued = (book: Book, text: string, now: number): Book => {
+// answers are marked sent as a row that starts a turn would mark them, with the picks and notes of the
+// cards the page built them from, when it sent those along.
+export const noteQueued = (
+  book: Book,
+  text: string,
+  now: number,
+  cards: readonly Card[] = [],
+): Book => {
   const ids = promptRefs(book, text).questions.filter(
     (id) => questionOf(book, id)?.status === "open",
   );
@@ -1418,7 +1743,12 @@ export const noteQueued = (book: Book, text: string, now: number): Book => {
     book,
     ids
       .filter((id) => questionOf(book, id)?.sent === undefined)
-      .map((id) => ({ id, text: reply })),
+      .map((id) => {
+        const card = cards.find((c) => c.id === id);
+        return card === undefined
+          ? { id, text: reply }
+          : { ...card, text: reply };
+      }),
     now,
   );
   return {
@@ -1496,6 +1826,8 @@ export const joinTurn = (
     turn: { ...book.turn, typed: left.length > 0 ? left : undefined },
   };
   const named = promptRefs(b, text);
+  // The row of an answer the browser queued has come: it is no longer on its way.
+  b = clearOnItsWay(b, named.questions);
   const refs = named.threads;
   const to = refs.length > 0 ? refs : [MAIN];
   const id = b.nextEntry;
@@ -1525,21 +1857,51 @@ export const diffFilesPaths = (text: string): string[] => {
   return found;
 };
 
-// The snapshots of the files that the texts' diff-files blocks name, or undefined for none.
+// The shared files that a text's image, video and audio links show, each once, in order, as
+// `shared:<path>` with the path as written: `![words](shared:<path>)` outside code, as the page draws it.
+export const sharedMediaLinks = (text: string): string[] => {
+  const found: string[] = [];
+  const lines = text.split(/\r?\n/);
+  let fence: RegExp | undefined;
+  for (const line of lines) {
+    if (fence !== undefined) {
+      if (fence.test(line)) fence = undefined;
+      continue;
+    }
+    const open = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      fence = new RegExp(`^\\s*${open[1][0]}{${open[1].length},}\\s*$`);
+      continue;
+    }
+    const prose = line.replace(/(`+)[^`]*?\1/g, "");
+    for (const m of prose.matchAll(/!\[[^\]\n]*\]\(shared:([^)\s]*)\)/g)) {
+      const link = `shared:${m[1]}`;
+      if (m[1] !== "" && !found.includes(link)) found.push(link);
+    }
+  }
+  return found;
+};
+
+// Every file a text embeds, which a message keeps as it was when recorded: the paths its diff-files
+// blocks name, then the shared files its media links show.
+export const embeddedFiles = (text: string): string[] => [
+  ...diffFilesPaths(text),
+  ...sharedMediaLinks(text),
+];
+
+// The snapshots of the files that the texts embed, or undefined for none.
 export const filesOf = (
   texts: (string | undefined)[],
   files: Record<string, FileSnap>,
 ): Record<string, FileSnap> | undefined => {
-  const named = texts.flatMap((t) =>
-    t === undefined ? [] : diffFilesPaths(t),
-  );
+  const named = texts.flatMap((t) => (t === undefined ? [] : embeddedFiles(t)));
   const kept = Object.fromEntries(
     Object.entries(files).filter(([path]) => named.includes(path)),
   );
   return Object.keys(kept).length > 0 ? kept : undefined;
 };
 
-// Gives each message of the transcript row uuid the snapshots of the files its diff-files blocks name.
+// Gives each message of the transcript row uuid the snapshots of the files it embeds.
 export const attachFiles = (
   book: Book,
   uuid: string,
@@ -1757,6 +2119,32 @@ const findQuoted = (
   const matches = book.messages.filter(
     (m) => (!prompts || m.kind === "prompt") && squash(m.text).includes(words),
   );
+  // A message from elsewhere that no thread holds yet: as a message, at the place it came.
+  if (matches.length === 0 && !prompts) {
+    const from = (book.relayed ?? []).filter((r) =>
+      squash(r.text).includes(words),
+    );
+    if (from.length === 1) {
+      const r = from[0];
+      return {
+        entry: {
+          id: r.id,
+          kind: "relayed",
+          text: r.text,
+          at: r.at,
+          ...(r.uuid === undefined ? {} : { uuid: r.uuid }),
+          source: r.source,
+          threads: [],
+          home: [],
+          read: true,
+        },
+      };
+    }
+    if (from.length > 1)
+      return {
+        refusal: `${from.length} messages from elsewhere hold "${quote}". Quote more of the one you mean.`,
+      };
+  }
   if (matches.length === 0)
     return {
       refusal: `No ${prompts ? "message of the user's" : "message or reply section"} in any thread holds "${quote}". Quote its words exactly as they were written.`,
@@ -1775,7 +2163,11 @@ const findQuoted = (
 };
 
 const whoOf = (x: Message) =>
-  x.kind === "prompt" ? "the user's message" : "that section of your reply";
+  x.kind === "prompt"
+    ? "the user's message"
+    : x.kind === "relayed"
+      ? `the message from ${x.source ?? "elsewhere"}`
+      : "that section of your reply";
 
 // Files an earlier message of the user's, or a section of Claude's reply, under more threads: the one
 // whose text holds the quoted words. It goes where its time puts it in each thread's history, shown as
@@ -1790,7 +2182,16 @@ const fileEarlier = (
   const hit = findQuoted(book, quote, prompts);
   if ("refusal" in hit) return { book, isError: true, message: hit.refusal };
   const { entry } = hit;
-  const out = fileAgain(book, ids, entry.id, now);
+  // A message from elsewhere goes into the book's messages at its place, once a thread takes it.
+  const placed =
+    messageOf(book, entry.id) === undefined
+      ? {
+          ...book,
+          messages: [...book.messages, entry].sort((x, y) => x.id - y.id),
+          relayed: (book.relayed ?? []).filter((r) => r.id !== entry.id),
+        }
+      : book;
+  const out = fileAgain(placed, ids, entry.id, now);
   if (out.to.length === 0)
     return { book, message: `Those threads hold ${whoOf(entry)} already.` };
   return {
@@ -1941,26 +2342,138 @@ export type ThreadArgs = {
   state?: string;
   close?: string;
   reopen?: boolean;
+  // The threads and questions it is blocked on; an empty list unblocks it.
+  blockedBy?: string[];
 };
 
+const isQuestionId = (id: string) => /^q\d+$/.test(id);
+
+// The ids in a thread's blocked_by that are still open: threads not closed, questions not settled.
+export const blockersOf = (book: Book, t: Thread): string[] =>
+  (t.blockedBy ?? []).filter((id) =>
+    isQuestionId(id)
+      ? questionOf(book, id)?.status === "open"
+      : threadOf(book, id)?.status === "open",
+  );
+
+// A blocker as a status or a message names it: a question by its id, a thread by its tag.
+const blockerRef = (id: string) => (isQuestionId(id) ? id : `[[${id}]]`);
+
+// The first that fits in a status of "<verb> on a, b and n more", from as many names as fit down to one.
+const namedStatus = (verb: string, names: string[]): string => {
+  for (let n = names.length; n > 1; n--) {
+    const more = names.length - n;
+    const text = `${verb} on ${names.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+    if (text.length <= STATUS_MAX) return text;
+  }
+  return names.length === 1
+    ? `${verb} on ${names[0]}`
+    : `${verb} on ${names[0]} and ${names.length - 1} more`;
+};
+
+// Why blocked_by cannot be what a call gives for thread `id`; undefined when it can. Each blocker is an
+// open thread other than this one, or an open question of another thread, and no thread ends up
+// blocked on itself through others. The thread is open, or reopened by the same call: blocked while
+// closed, it would be blocked on threads the walk below skips as closed, and reopening it could then
+// make a cycle that nothing unblocks.
+const blockedByProblem = (
+  book: Book,
+  id: string,
+  blockedBy: string[],
+  args: ThreadArgs,
+): string | undefined => {
+  if (blockedBy.length === 0) return undefined;
+  if (id === MAIN)
+    return "[[main]] is the session itself and is never blocked.";
+  if (args.close !== undefined)
+    return "Give close or blocked_by, not both: a closed thread is blocked on nothing.";
+  if (args.state !== undefined)
+    return "Give status or blocked_by, not both: while it is blocked, its status names what blocks it.";
+  if (threadOf(book, id)?.status === "closed" && !args.reopen)
+    return `[[${id}]] is closed: reopen it in the same call (reopen: true) to block it.`;
+  for (const x of blockedBy) {
+    if (isQuestionId(x)) {
+      const q = questionOf(book, x);
+      if (q === undefined) return `No question ${x}.`;
+      if (q.status !== "open") return `${x} is ${q.status} already.`;
+      if (q.thread === id)
+        return `${x} is a question of [[${id}]] itself, whose status already waits on it.`;
+    } else {
+      if (x === id) return `[[${id}]] cannot be blocked on itself.`;
+      const t = threadOf(book, x);
+      if (t === undefined) return `No thread [[${x}]].`;
+      if (t.status !== "open") return `[[${x}]] is closed already.`;
+    }
+  }
+  // A thread reached from the new blockers through the threads they are blocked on. A blocker that is
+  // this thread counts though it is closed now, since the call reopens it.
+  const seen = new Set<string>();
+  const queue = blockedBy.filter((x) => !isQuestionId(x));
+  while (queue.length > 0) {
+    const x = queue.pop()!;
+    if (x === id)
+      return `[[${id}]] would be blocked on itself through the threads it waits on.`;
+    if (seen.has(x)) continue;
+    seen.add(x);
+    const t = threadOf(book, x);
+    if (t !== undefined)
+      queue.push(
+        ...(t.blockedBy ?? []).filter(
+          (y) =>
+            !isQuestionId(y) &&
+            (y === id || threadOf(book, y)?.status === "open"),
+        ),
+      );
+  }
+  return undefined;
+};
+
+// A thread closed or a question settled (`done`): each open thread it was the last open blocker of is
+// unblocked, with no status, and noted with `how`, so that Claude takes it up now. The note is for the
+// result of the call that finished it.
+const unblock = (
+  book: Book,
+  done: string,
+  how: string,
+): { book: Book; note: string } => {
+  const freed = book.threads.filter(
+    (t) =>
+      t.status === "open" &&
+      (t.blockedBy ?? []).includes(done) &&
+      blockersOf(book, t).length === 0,
+  );
+  let b = book;
+  for (const t of freed)
+    b = withThread(b, t.id, ({ blockedBy: _, ...rest }) => ({
+      ...rest,
+      unblocked: how,
+    }));
+  return {
+    book: b,
+    note: freed
+      .map((t) => ` [[${t.id}]] is unblocked (${how}). ${TAKE_UP}`)
+      .join(""),
+  };
+};
+
+const TAKE_UP =
+  "Take it up now: work out what it needs next, then set its status with mcp__threads__thread, or close it.";
+
 // The status of an open thread with questions waiting on the user: theirs, not Claude's, as in
-// "Waiting on q3, q6"; undefined when none waits (a question on hold does not). It names as many as fit
-// in a status.
+// "Waiting on q3, q6"; undefined when none waits (a question on hold does not). Else, while threads or
+// questions it is blocked on are open, it names them: "Blocked on [[parser]], q12". It names as many as
+// fit in a status.
 export const derivedStatus = (book: Book, t: Thread): string | undefined => {
   if (t.id === MAIN || t.status !== "open") return undefined;
   // An answer on its way from the browser has not reached Claude yet, so its question still waits.
   const ids = openQuestions(book, t.id)
     .filter((q) => (q.sent === undefined && q.hold === undefined) || q.onItsWay)
     .map((q) => q.id);
-  if (ids.length === 0) return undefined;
-  for (let n = ids.length; n > 1; n--) {
-    const more = ids.length - n;
-    const text = `Waiting on ${ids.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
-    if (text.length <= STATUS_MAX) return text;
-  }
-  return ids.length === 1
-    ? `Waiting on ${ids[0]}`
-    : `Waiting on ${ids[0]} and ${ids.length - 1} more`;
+  if (ids.length > 0) return namedStatus("Waiting", ids);
+  const blockers = blockersOf(book, t);
+  return blockers.length > 0
+    ? namedStatus("Blocked", blockers.map(blockerRef))
+    : undefined;
 };
 
 // A thread's status as drawn: main has none, even a stored one, a closed thread's is its outcome, and
@@ -2065,14 +2578,23 @@ export const changeThread = (
   if (problem !== undefined) return fail(problem);
   // While questions wait on the user, the status is theirs; a thread closing takes its outcome instead.
   const derived =
-    existing === undefined ? undefined : derivedStatus(book, existing);
+    existing === undefined
+      ? undefined
+      : derivedStatus(
+          book,
+          args.blockedBy === undefined
+            ? existing
+            : { ...existing, blockedBy: args.blockedBy },
+        );
   if (
     args.state !== undefined &&
     derived !== undefined &&
     args.close === undefined
   )
     return fail(
-      `[[${id}]] has questions waiting on the user, so its status is theirs: "${derived}". Set a status once they are answered; leave status out to change the rest.`,
+      derived.startsWith("Blocked")
+        ? `[[${id}]] is blocked, so its status is "${derived}". It is yours to set again once what blocks it is done, or once you unblock it with blocked_by: [].`
+        : `[[${id}]] has questions waiting on the user, so its status is theirs: "${derived}". Set a status once they are answered; leave status out to change the rest.`,
     );
 
   if (args.close !== undefined && id === MAIN)
@@ -2082,10 +2604,19 @@ export const changeThread = (
   const longOutcome =
     args.close === undefined ? undefined : lengthProblem("outcome", args.close);
   if (longOutcome !== undefined) return fail(longOutcome);
+  const blockedBy =
+    args.blockedBy === undefined
+      ? undefined
+      : [...new Set(args.blockedBy.map((x) => x.trim()).filter(Boolean))];
+  if (blockedBy !== undefined) {
+    const blockProblem = blockedByProblem(book, id, blockedBy, args);
+    if (blockProblem !== undefined) return fail(blockProblem);
+  }
   let b = existing === undefined ? ensure(book, [id], now) : book;
   const events: NewEvent[] = [];
-  b = withThread(b, id, (t) => {
-    let next: Thread = { ...t, updatedAt: now, touchedTurn: b.turn.n };
+  b = withThread(b, id, ({ unblocked: _, ...t }) => {
+    // Any change takes up a thread that was unblocked.
+    let next: Thread = { ...t, touchedTurn: b.turn.n };
     if (args.title?.trim()) {
       if (existing !== undefined && t.title !== args.title.trim())
         events.push({ event: "renamed", detail: args.title.trim() });
@@ -2107,24 +2638,46 @@ export const changeThread = (
         state: state === "" ? undefined : state,
         stateTurn: b.turn.n,
       };
-      // A status set for an idle thread answers the reminder until something finishes.
+      // A status set or confirmed for an idle thread reviews it: it then stays quiet for longer.
       if (existing !== undefined && idleFor(book, existing) !== undefined)
-        next = { ...next, heldAt: finishedTurn(book) };
+        next = { ...next, reviews: (t.reviews ?? 0) + 1 };
+    }
+    if (blockedBy !== undefined) {
+      const { blockedBy: _, unblocked: __, ...rest } = next;
+      next = rest;
+      // Blocking takes the place of the status Claude set, as a question waiting on the user does.
+      if (blockedBy.length > 0) {
+        next = { ...next, blockedBy, state: undefined };
+        events.push({
+          event: "status",
+          detail: namedStatus("Blocked", blockedBy.map(blockerRef)),
+        });
+      }
     }
     if (args.reopen && t.status === "closed") {
-      const { heldAt: _, ...reopened } = next;
+      const { reviews: _, ...reopened } = next;
       next = { ...reopened, status: "open", outcome: undefined };
       events.push({ event: "reopened" });
     }
     if (args.close !== undefined) {
-      next = { ...next, status: "closed", outcome: args.close.trim() };
+      const { blockedBy: _, unblocked: __, ...rest } = next;
+      next = { ...rest, status: "closed", outcome: args.close.trim() };
       events.push({ event: "closed", detail: args.close.trim() });
     }
     if (existing === undefined) events.unshift({ event: "opened" });
-    return next;
+    // Its age in the list is the time of its latest change: a status confirmed unchanged leaves it.
+    return events.length > 0 ? { ...next, updatedAt: now } : next;
   });
   b = addEvents(b, id, events, now);
-  if (args.close !== undefined) b = { ...b, finishedTurn: b.turn.n };
+  let unblockedNote = "";
+  if (args.close !== undefined) {
+    b = { ...b, finishedTurn: b.turn.n };
+    ({ book: b, note: unblockedNote } = unblock(
+      b,
+      id,
+      `[[${id}]] closed with "${args.close.trim()}"`,
+    ));
+  }
   let message =
     existing === undefined
       ? `Opened [[${id}]].`
@@ -2141,7 +2694,13 @@ export const changeThread = (
     const left = openQuestions(b, id);
     if (left.length > 0)
       message += ` It still has open questions (${left.map((q) => q.id).join(", ")}): settle them.`;
+    message += unblockedNote;
   }
+  if (blockedBy !== undefined)
+    message +=
+      blockedBy.length > 0
+        ? ` Its status is "${namedStatus("Blocked", blockedBy.map(blockerRef))}" until they are done; then you are told to take it up.`
+        : ` It is no longer blocked: set its status now, to what is happening on it, or close it.`;
   // A status change may bring a verb into use or end one's use: the verbs' color slots follow.
   b = {
     ...b,
@@ -2158,8 +2717,11 @@ export type AskArgs = {
   options?: unknown[];
   // `checklist` lets the user pick any of the options; `choice`, the default, one.
   kind?: string;
-  // The id of an open question this one replaces in place, as clarified.
+  // The id of a question this one replaces in place, as clarified: an open one, or, with reopen, a
+  // settled one, which asks it again.
   revise?: string;
+  // With revise: the question is settled, and the user reconsidered their answer or took it up again.
+  reopen?: boolean;
   // The tool call's id, under which its transcript row draws.
   row?: string;
   // The questions whose answers the user sent and Claude has not seen yet: none of them is revised.
@@ -2193,16 +2755,33 @@ const optionArg = (o: unknown): QuestionOption | undefined => {
   };
 };
 
-// What a version of a question asked, as kept once a revision replaces it.
-const versionAsked = (q: Question): QuestionVersion => ({
-  text: q.text,
-  ...(q.context === undefined ? {} : { context: q.context }),
-  ...(q.options === undefined ? {} : { options: q.options }),
-  ...(q.multiSelect ? { multiSelect: q.multiSelect } : {}),
-  at: q.revisedAt ?? q.askedAt,
-  ...(q.changed === undefined ? {} : { changed: q.changed }),
-  ...(q.files === undefined ? {} : { files: q.files }),
-});
+// What a settled question came to, as its version keeps it once the question is reopened.
+const settledOf = (q: Question): QuestionSettled | undefined =>
+  q.status === "open"
+    ? undefined
+    : {
+        status: q.status,
+        ...(q.resolution === undefined ? {} : { resolution: q.resolution }),
+        ...(q.picks === undefined ? {} : { picks: q.picks }),
+        ...(q.sent === undefined ? {} : { sent: q.sent }),
+        ...(q.settledAt === undefined ? {} : { at: q.settledAt }),
+      };
+
+// What a version of a question asked, as kept once a revision replaces it, and how it was settled when
+// the revision reopened it.
+const versionAsked = (q: Question): QuestionVersion => {
+  const settled = settledOf(q);
+  return {
+    text: q.text,
+    ...(q.context === undefined ? {} : { context: q.context }),
+    ...(q.options === undefined ? {} : { options: q.options }),
+    ...(q.multiSelect ? { multiSelect: q.multiSelect } : {}),
+    at: q.revisedAt ?? q.askedAt,
+    ...(q.changed === undefined ? {} : { changed: q.changed }),
+    ...(q.files === undefined ? {} : { files: q.files }),
+    ...(settled === undefined ? {} : { settled }),
+  };
+};
 
 export const ask = (book: Book, args: AskArgs, now: number): Outcome => {
   const fail = (message: string): Outcome => ({ book, isError: true, message });
@@ -2221,11 +2800,19 @@ export const ask = (book: Book, args: AskArgs, now: number): Outcome => {
   )
     return fail("kind is choice (pick one) or checklist (pick any).");
   const old = questionOf(book, args.revise);
+  if (args.reopen === true && args.revise === undefined)
+    return fail(
+      "Give reopen only with revise: the id of the settled question to ask again.",
+    );
   if (args.revise !== undefined) {
     if (old === undefined) return fail(`No question ${args.revise}.`);
-    if (old.status !== "open")
+    if (old.status !== "open" && args.reopen !== true)
       return fail(
-        `${old.id} is already ${old.status}: ask a new question instead.`,
+        `${old.id} is already ${old.status}. When the user reconsiders their answer to it, or takes it up again, revise it with reopen: true; when it is a different decision, ask a new question instead.`,
+      );
+    if (old.status === "open" && args.reopen === true)
+      return fail(
+        `${old.id} is open: revise it without reopen, which is only for a settled question.`,
       );
     if (old.thread !== args.thread)
       return fail(`${old.id} is in [[${old.thread}]], not [[${args.thread}]].`);
@@ -2288,9 +2875,10 @@ export const ask = (book: Book, args: AskArgs, now: number): Outcome => {
           questions: book.questions.map((x) => (x.id === id ? q : x)),
         };
   b = ensure(b, [args.thread], now, true);
+  const reopened = old !== undefined && old.status !== "open";
   // While the question waits, the thread's status is the user's: the one Claude set before is dropped,
   // and Claude sets a new one once nothing waits.
-  if (old === undefined && args.thread !== MAIN)
+  if ((old === undefined || reopened) && args.thread !== MAIN)
     b = withThread(b, args.thread, (x) => ({ ...x, state: undefined }));
   const event = old === undefined ? "asked" : "revised";
   // A choice with no recommendation leaves the user to weigh it alone: say so, so the next ask names one.
@@ -2309,7 +2897,9 @@ export const ask = (book: Book, args: AskArgs, now: number): Outcome => {
     message:
       old === undefined
         ? `Asked ${id} in [[${args.thread}]]. Write the question in your reply too, under that thread's tag and its own, as the tag line \`[[${args.thread}]] [[${id}]]\`, citing ${id}. Tag what you say about it later with [[${id}]] too, so its subthread holds it.${nudge}`
-        : `Revised ${id} in [[${args.thread}]] (${versionOf(q.revision)}); it waits on the user again, and its card says what changed.${nudge}`,
+        : reopened
+          ? `Reopened ${id} in [[${args.thread}]] as ${versionOf(q.revision)}; it waits on the user again, and its card keeps the earlier ${old.status === "answered" ? "answer" : "retraction"} under ${versionOf(old.revision)}.${nudge}`
+          : `Revised ${id} in [[${args.thread}]] (${versionOf(q.revision)}); it waits on the user again, and its card says what changed.${nudge}`,
   };
 };
 
@@ -2318,6 +2908,32 @@ export type SettleArgs = {
   answer?: string;
   retract?: string;
   hold?: string;
+  // With an answer to a choice or checklist: the options it picks, by label or 1-based number.
+  picks?: (string | number)[];
+};
+
+// The options a settle names as picked, by label (case ignored) or 1-based number, as labels in the
+// options' order; a string naming none of them.
+const picksOf = (
+  q: Question,
+  picks: readonly (string | number)[],
+): string[] | string => {
+  const labels = optionsOf(q).map((o) => o.label);
+  if (labels.length === 0) return `${q.id} has no options to pick.`;
+  const found = new Set<string>();
+  for (const p of picks) {
+    const n =
+      typeof p === "number" ? p : /^\d+$/.test(p.trim()) ? Number(p) : NaN;
+    const label = Number.isInteger(n)
+      ? labels[n - 1]
+      : labels.find((l) => l.toLowerCase() === String(p).trim().toLowerCase());
+    if (label === undefined)
+      return `${q.id} has no option ${JSON.stringify(p)}. Its options: ${labels.map((l, i) => `${i + 1}. ${l}`).join("; ")}.`;
+    found.add(label);
+  }
+  if (q.multiSelect !== true && found.size > 1)
+    return `${q.id} is a choice: give at most one pick.`;
+  return labels.filter((l) => found.has(l));
 };
 
 // What a thread's status needs once a question of it is settled or put on hold: a thread left with
@@ -2387,39 +3003,66 @@ export const settle = (book: Book, args: SettleArgs, now: number): Outcome => {
   const hold = args.hold?.trim();
   if ([answer, retract, hold].filter(Boolean).length !== 1)
     return fail("Give one of answer, retract or hold, with its text.");
+  if (args.picks !== undefined && !answer)
+    return fail("Give picks only with an answer.");
   if (hold) return holdQuestion(book, q, hold, now);
+  const picked = args.picks === undefined ? undefined : picksOf(q, args.picks);
+  if (typeof picked === "string") return fail(picked);
   const status = answer ? "answered" : "retracted";
   const resolution = (answer ?? retract) as string;
-  if (q.status === status)
-    return { book, message: `${q.id} was already ${q.status}.` };
-  // Settled the other way before: the settle was a mistake, so its event reads as the new one.
+  // The picks given, or none: an answer settled again without them no longer names the old ones.
+  const withPicks = (x: Question): Question => {
+    const { picks: _, ...rest } = x;
+    return picked === undefined ? rest : { ...rest, picks: picked };
+  };
+  if (q.status === status) {
+    if (picked === undefined || picked.join("\n") === q.picks?.join("\n"))
+      return { book, message: `${q.id} was already ${q.status}.` };
+    return {
+      book: {
+        ...book,
+        questions: book.questions.map((x) =>
+          x.id === q.id ? withPicks(x) : x,
+        ),
+      },
+      message: `${q.id} was already ${q.status}; its picks are recorded.`,
+    };
+  }
+  // Settled the other way before: the settle was a mistake, so its event reads as the new one. Only the
+  // latest settle's event changes: a settle of a version before a reopen stands.
   if (q.status !== "open")
     return {
       book: withThread(
         {
           ...book,
           questions: book.questions.map((x) =>
-            x.id === q.id ? { ...x, status, resolution } : x,
+            x.id === q.id ? withPicks({ ...x, status, resolution }) : x,
           ),
         },
         q.thread,
-        (t) => ({
-          ...t,
-          updatedAt: now,
-          events: t.events.map((e) =>
-            e.question === q.id &&
-            (e.event === "answered" || e.event === "retracted")
-              ? { ...e, event: status, detail: resolution }
-              : e,
-          ),
-        }),
+        (t) => {
+          const last = t.events.findLastIndex(
+            (e) =>
+              e.question === q.id &&
+              (e.event === "answered" || e.event === "retracted"),
+          );
+          return {
+            ...t,
+            updatedAt: now,
+            events: t.events.map((e, i) =>
+              i === last ? { ...e, event: status, detail: resolution } : e,
+            ),
+          };
+        },
       ),
       message: `${q.id} was ${q.status}; now ${status}.`,
     };
   let b: Book = {
     ...book,
     questions: book.questions.map((x) =>
-      x.id === q.id ? { ...x, status, resolution, settledAt: now } : x,
+      x.id === q.id
+        ? withPicks({ ...x, status, resolution, settledAt: now })
+        : x,
     ),
     finishedTurn: book.turn.n,
   };
@@ -2437,7 +3080,128 @@ export const settle = (book: Book, args: SettleArgs, now: number): Outcome => {
     ],
     now,
   );
-  return { book: b, message: `${q.id} ${status}.${statusAfter(b, q)}` };
+  const { book: unblockedBook, note } = unblock(
+    b,
+    q.id,
+    `${q.id} was ${status}: "${resolution}"`,
+  );
+  return {
+    book: unblockedBook,
+    message: `${q.id} ${status}.${statusAfter(b, q)}${note}`,
+  };
+};
+
+// ---- Recall: a thread's own history, for catching up on it without the session's transcript.
+
+// A time as recall gives it, in UTC to the minute.
+const recallTime = (at: number) =>
+  new Date(at).toISOString().slice(0, 16).replace("T", " ");
+
+// One entry of a thread's history as recall gives it: who wrote a message and when, or what happened.
+const recallLine = (x: Entry, thread: string): string => {
+  const time = recallTime(x.at);
+  if (x.kind === "event")
+    return `${time} (${x.event}${x.question === undefined ? "" : ` ${x.question}`}${x.detail === undefined ? "" : `: ${x.detail}`})`;
+  const sub = x.sub?.length ? ` [${x.sub.join(", ")}]` : "";
+  // A message of another thread that names this one says where it is.
+  const where = x.threads.includes(thread)
+    ? ""
+    : ` (in ${tagList(x.threads.length > 0 ? x.threads : x.home)}, naming this thread)`;
+  const who =
+    x.kind === "prompt"
+      ? "User"
+      : x.kind === "relayed"
+        ? `From ${x.source ?? "elsewhere"} (not the user's own words)`
+        : "Claude";
+  return `${time} ${who}${where}${sub}:\n${x.text}`;
+};
+
+// What a recall opens with: the thread's title, state and summary.
+const recallHead = (book: Book, t: Thread) =>
+  `[[${t.id}]] ${t.title} (${t.status === "open" ? `open: ${stateOf(book, t) || "no status"}` : `closed: ${t.outcome ?? ""}`})\nSummary: ${t.summary || "none"}`;
+
+// A thread's history for recall: its own entries, and the messages in other threads that name it inline,
+// in the order they came.
+const recallEntries = (book: Book, id: string): Entry[] => {
+  const tag = `[[${id}]]`;
+  const mentions = book.messages.filter(
+    (m) => !m.threads.includes(id) && m.text.includes(tag),
+  );
+  return [...historyOf(book, id), ...mentions].sort((x, y) => x.id - y.id);
+};
+
+// A thread's own messages and events as written, newest first until `limit` characters, shown oldest
+// first; `before` an entry id pages further back. Undefined for no such thread.
+export const recallVerbatim = (
+  book: Book,
+  id: string,
+  limit: number,
+  before?: number,
+): string | undefined => {
+  const t = threadOf(book, id);
+  if (t === undefined) return undefined;
+  const all = recallEntries(book, id).filter(
+    (x) => before === undefined || x.id < before,
+  );
+  const shown: string[] = [];
+  let size = 0;
+  let oldest: number | undefined;
+  for (let i = all.length - 1; i >= 0; i--) {
+    const line = recallLine(all[i], id);
+    if (shown.length > 0 && size + line.length > limit) break;
+    shown.unshift(line.length > limit ? `${line.slice(0, limit)}…` : line);
+    size += line.length;
+    oldest = all[i].id;
+  }
+  const left = all.length - shown.length;
+  return [
+    recallHead(book, t),
+    shown.length === 0 ? "Nothing in its history here." : shown.join("\n\n"),
+    left > 0
+      ? `${left} older ${left === 1 ? "entry" : "entries"} left out: recall again with before: ${oldest} for them.`
+      : "That is its whole history.",
+  ].join("\n\n");
+};
+
+// The thread's history for a digest: the head, then its entries oldest first, the oldest dropped to stay
+// within `limit` characters. Undefined for no such thread.
+export const recallSource = (
+  book: Book,
+  id: string,
+  limit: number,
+): string | undefined => {
+  const t = threadOf(book, id);
+  if (t === undefined) return undefined;
+  const lines = recallEntries(book, id).map((x) => recallLine(x, id));
+  let size = 0;
+  let from = lines.length;
+  while (from > 0 && size + lines[from - 1].length <= limit)
+    size += lines[--from].length;
+  return [
+    recallHead(book, t),
+    ...(from > 0 ? [`(${from} older entries left out)`] : []),
+    ...lines.slice(from),
+  ].join("\n\n");
+};
+
+// The thread caught up since the latest compaction: no nudge to recall it until the next.
+export const noteRecalled = (book: Book, id: string): Book =>
+  book.compacted === undefined
+    ? book
+    : withThread(book, id, (t) => ({ ...t, recalled: book.compacted!.before }));
+
+// How many of a thread's messages the latest compaction dropped from Claude's context, when Claude has
+// not caught up on it since: 0 when the compaction kept its latest message, Claude replied under it or
+// recalled it since, or it held nothing before the compaction.
+export const forgotten = (book: Book, t: Thread): number => {
+  const c = book.compacted;
+  if (c === undefined || (t.recalled ?? -1) >= c.before) return 0;
+  const messages = historyOf(book, t.id).filter((x) => x.kind !== "event");
+  const earlier = messages.filter((m) => m.id < c.before);
+  if (earlier.length === 0 || c.kept.includes(earlier[earlier.length - 1].id))
+    return 0;
+  if (messages.some((m) => m.id >= c.before && m.kind === "reply")) return 0;
+  return earlier.filter((m) => !c.kept.includes(m.id)).length;
 };
 
 // What the model reads beside each of the user's prompts: the open threads and the questions waiting on
@@ -2451,13 +3215,43 @@ export const promptContext = (
   const lines = [
     `[threads] Open threads: ${open.map((t) => `[[${t.id}]] ${t.title}`).join("; ")}.`,
   ];
-  const idle = open.flatMap((t) => {
-    const n = idleFor(book, t);
-    return n === undefined ? [] : [`[[${t.id}]] (${n} prompts)`];
-  });
+  const idle = open
+    .flatMap((t) => {
+      const n = idleFor(book, t);
+      return n === undefined ? [] : [{ t, n }];
+    })
+    .sort((a, b) => b.n - a.n)
+    .slice(0, IDLE_SHOWN)
+    .map(({ t, n }) => {
+      // What it waits for is in its status and summary, which a compaction may have dropped.
+      const first = (t.summary ?? "").split("\n")[0].trim();
+      const summary =
+        first.length > IDLE_SUMMARY
+          ? `${first.slice(0, IDLE_SUMMARY - 1)}…`
+          : first;
+      return `- [[${t.id}]] ${t.title} (${n} prompts). Status: ${t.state ?? "none"}${summary ? ` Summary: ${summary}` : ""}`;
+    });
   if (idle.length > 0)
     lines.push(
-      `Idle threads: ${idle.join(", ")}. If the work of one is done, here or under another thread, close it with its outcome. If its status no longer says what is happening on it, update the status. One whose status is still accurate needs nothing. Never write a message in a thread only to say that nothing changed.`,
+      "Idle threads: if the work of one is done, here or under another thread, close it with its outcome. If its status no longer says what is happening on it, update the status. If it is still accurate, set it again unchanged, which confirms it, and the thread is named less often. Never write a message in a thread only to say that nothing changed.",
+      ...idle,
+    );
+  const freed = open.filter((t) => t.unblocked !== undefined);
+  if (freed.length > 0)
+    lines.push(
+      `Unblocked threads: ${freed.map((t) => `[[${t.id}]] (${t.unblocked})`).join("; ")}. ${TAKE_UP}`,
+    );
+  // The threads the prompt names whose messages the latest compaction took out of Claude's context.
+  const lost = [...new Set(promptRefs(book, prompt).threads)].flatMap((id) => {
+    const t = threadOf(book, id);
+    const n = t === undefined ? 0 : forgotten(book, t);
+    return n > 0
+      ? [`[[${id}]] (${n} ${n === 1 ? "message" : "messages"})`]
+      : [];
+  });
+  if (lost.length > 0)
+    lines.push(
+      `Lost to the last compaction: ${lost.join(", ")}. Before acting on such a thread, catch up with mcp__threads__recall: a digest of what it decided and where it stands, or verbatim: true for exact words.`,
     );
   const waiting = openQuestions(book);
   const refs = promptRefs(book, prompt);
@@ -2498,6 +3292,15 @@ export const promptContext = (
   if (refs.questions.length > 0)
     lines.push(
       `${named} answers ${refs.questions.join(", ")}, each on its line: settle each with that answer, unless the answer asks for more. An answer may be one the user proposed rather than one of the options. Where it asks about the question instead, or proposes something you need to work out with them first, answer it, then revise the question with mcp__threads__ask revise: ${refs.questions.join(" or ")}, so that it says what you clarified, with their proposal among its options, and waits on the user again.`,
+    );
+  // A message about a question already settled may change the answer the user gave to it.
+  const settled = [...refs.subs, ...refs.questions].filter(
+    (id, i, all) =>
+      all.indexOf(id) === i && questionOf(book, id)?.status !== "open",
+  );
+  if (settled.length > 0)
+    lines.push(
+      `${settled.map((id) => `${id} is already ${questionOf(book, id)!.status}`).join(", and ")}. Where ${named.replace(/^The/, "the")} changes the answer the user gave, or takes ${settled.length > 1 ? "one" : "it"} up again, ask it again in place with mcp__threads__ask revise: ${settled.join(" or ")} and reopen: true, with what they proposed among its options, then settle it once they answer.`,
     );
   lines.push(
     "Before you go on, settle (mcp__threads__settle) each question this message answers or makes moot, and close (mcp__threads__thread) each thread that is done; when there is none, go on.",
@@ -2577,7 +3380,7 @@ export const stopProblems = (book: Book): string | undefined => {
       return `- ${q.id} in [[${q.thread}]]: “${clipLine(line, 80)}”`;
     });
     problems.push(
-      `The user replied to ${replied.length === 1 ? "this question" : "these questions"}, and you neither settled nor revised ${replied.length === 1 ? "it" : "them"}:\n${listed.join("\n")}\nA question with a reply no longer shows as waiting on the user. Settle each the reply answers (mcp__threads__settle with its answer, or a retraction with their words if they tabled or deferred it). Where they asked about it or asked for something instead of answering, answer them and revise it with mcp__threads__ask revise: its id, so it waits on them again.`,
+      `The user replied to ${replied.length === 1 ? "this question" : "these questions"}, and you neither settled nor revised ${replied.length === 1 ? "it" : "them"}:\n${listed.join("\n")}\nA question with a reply no longer shows as waiting on the user. Settle each the reply answers (mcp__threads__settle with its answer, or a retraction with their words if they tabled it). Where they deferred it, asked about it or asked for something instead of answering, answer them and revise it with mcp__threads__ask revise: its id, so it waits on them again.`,
     );
   }
   const bare = statusless(book);

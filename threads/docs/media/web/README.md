@@ -72,6 +72,11 @@ the state it reaches shows, and a step without one shows no frame of its own.
 - `{ key }` presses a key, such as `"n"` or `"Control+A"`.
 - `{ back: true }` presses the browser's Back.
 - `{ select, value }` picks an option of a `<select>`.
+- `{ attach, via }` presses the button `via` and picks the file `attach` (a path
+  relative to this folder, or a list of them) in the file chooser it opens, then
+  waits until the upload ends.
+- `{ until }` waits, without moving the story's clock, until the selector shows,
+  such as the message a command the page ran sends when it ends.
 - `{ scroll, block }` scrolls the panes holding the element until it is at the
   view's `"start"`, `"center"` or `"end"`; with `inline` (`"start"` or `"end"`)
   it scrolls them sideways too.
@@ -80,8 +85,8 @@ the state it reaches shows, and a step without one shows no frame of its own.
   an arrow to that element. It shows for its `hold`, or long enough to read: 1.2
   seconds and 0.3 more per word, at least 2.
 - `{ claude: [...] }` applies Claude's work, one operation or a list: `reply`
-  (text with tag lines), `thread`, `ask` and `settle` (the arguments of the
-  model's tools), `working` (whether a turn runs), `wait` (story time that
+  (text with tag lines), `thread`, `ask`, `settle` and `file` (the arguments of
+  the model's tools), `working` (whether a turn runs), `wait` (story time that
   passes, such as `"3m"`), `says` (a message from the person typed elsewhere),
   `share` (files, by their path in the session's shared folder, with their
   text).
@@ -98,3 +103,8 @@ A message the page sends starts a turn and marks Claude working; the next
 `claude` step answers it. The session's files for a ` ```diff-files ` block are
 in the script's `files`, written into a scratch copy of the project before the
 run.
+
+The session lets the page run commands, as the plugin's `commands` setting does,
+and a command runs for real in that scratch copy. The server runs under a shim
+that maps the session's folder in the story (`cwd`, which does not exist) to the
+scratch copy, so the page shows the story's folder.

@@ -3,26 +3,36 @@
 #
 #   NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh
 #
-# It serves the fixture on a free port, runs type_check, align_check, markup_check and focus_check against it,
-# and stops the fixture when they end. Each check's browsers come from its own variable, as when it
+# It serves the fixture on a free port, runs type_check, align_check, markup_check, focus_check, upload_check, discard_check, answers_check, compaction_check, reopen_check, order_check and morph_check against it,
+# then serves a second fixture in its live mode (--live) for live_check, and stops each fixture when its checks end. Each check's browsers come from its own variable, as when it
 # runs alone. Exits 1 when any check fails.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 -I "$here/serve.py" --port "$port" >/dev/null &
-fixture=$!
+fixture=
 trap 'kill "$fixture" 2>/dev/null; wait "$fixture" 2>/dev/null' EXIT
 trap 'exit 1' INT TERM
-base=http://127.0.0.1:$port
-tries=0
-until python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "$base/api/version" 2>/dev/null; do
-  tries=$((tries + 1))
-  [ "$tries" -lt 100 ] || { echo "check: the fixture did not start on port $port" >&2; exit 1; }
-  sleep 0.2
-done
+# Serves the fixture with the options given on a free port, and sets base to its address.
+serve() {
+  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -I "$here/serve.py" --port "$port" "$@" >/dev/null &
+  fixture=$!
+  base=http://127.0.0.1:$port
+  tries=0
+  until python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "$base/api/version" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "check: the fixture did not start on port $port" >&2; exit 1; }
+    sleep 0.2
+  done
+}
 status=0
-for check in type align markup focus; do
+serve
+for check in type align markup focus upload discard answers compaction reopen order morph; do
   echo "== ${check}_check"
   node "$here/${check}_check.mjs" "$base" || status=1
 done
+kill "$fixture" 2>/dev/null
+wait "$fixture" 2>/dev/null
+serve --live
+echo "== live_check"
+node "$here/live_check.mjs" "$base" || status=1
 exit "$status"

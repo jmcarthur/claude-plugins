@@ -20,7 +20,7 @@ type Ran = { exitCode: number; stdout?: string; stderr?: string };
 type Setup = {
   rateLimits?: SessionRateLimit[];
   contextTokens?: number;
-  // The tools the model can call; tidy's compact tool by default.
+  // The tools the model can call; tidy's handoff tool by default.
   tools?: string[];
   files?: Record<string, { text?: string }>;
   settings?: Record<string, unknown>;
@@ -107,7 +107,7 @@ function world(on: On, setup: Setup = {}) {
     "tool.list",
     async () =>
       ({
-        value: (setup.tools ?? ["mcp__tidy__compact"]).map((name) => ({
+        value: (setup.tools ?? ["mcp__tidy__handoff"]).map((name) => ({
           name,
           description: "",
           mcp: true,
@@ -368,9 +368,9 @@ test("valid settings start the session without a toast", async ($, on) => {
   expect(seen.toasts).toEqual([]);
 });
 
-// ---- Compaction before a limit ----
+// ---- Handing off before a limit ----
 
-test("a large context facing a limit wait longer than the cache gets one note to compact", async ($, on) => {
+test("a large context facing a limit wait longer than the cache gets one note to hand off", async ($, on) => {
   const { clock } = world(on, {
     rateLimits: nearLimit,
     contextTokens: 300_000,
@@ -392,14 +392,14 @@ test("a large context facing a limit wait longer than the cache gets one note to
   );
   expect(note).toContain("Runway is not switching accounts");
   expect(note).toContain("The context is 300k tokens");
-  expect(note).toContain("call mcp__tidy__compact");
+  expect(note).toContain("hand off with mcp__tidy__handoff");
   expect(note).not.toContain("will stop");
   await clock.advance(5 * MINUTE);
   await $.session.measure(usage(nearLimit, 300_000));
   expect(await contextOf($)).not.toContain("Usage windows at 95%");
 });
 
-test("the note to compact reads the context and rate limits that session.measure passes", async ($, on) => {
+test("the note to hand off reads the context and rate limits that session.measure passes", async ($, on) => {
   world(on, { rateLimits: steady, contextTokens: 100_000 });
   on("tool.call", async () => ({ result: "ok" }));
   await $.session.start(START);
@@ -420,7 +420,7 @@ test("a measured context below the threshold reads no burn samples", async ($, o
   expect(storeReads.length).toBe(before);
 });
 
-test("a small context gets no note to compact before a limit", async ($, on) => {
+test("a small context gets no note to hand off before a limit", async ($, on) => {
   world(on, { rateLimits: nearLimit });
   on("tool.call", async () => ({ result: "ok" }));
   await $.session.start(START);
@@ -434,7 +434,7 @@ test("a small context gets no note to compact before a limit", async ($, on) => 
   expect(await contextOf($)).not.toContain("Usage windows at 95%");
 });
 
-test("no note to compact before a limit while tidy's compact tool is not loaded, and one once it is", async ($, on) => {
+test("no note to hand off before a limit while tidy's handoff tool is not loaded, and one once it is", async ($, on) => {
   const tools: string[] = [];
   const { files } = world(on, {
     rateLimits: nearLimit,
@@ -453,13 +453,13 @@ test("no note to compact before a limit while tidy's compact tool is not loaded,
   await $.session.measure(usage(nearLimit, 300_000));
   expect(await contextOf($)).not.toContain("Usage windows at 95%");
   expect(eventsOf(files, "limit-note")).toEqual([]);
-  tools.push("mcp__tidy__compact");
+  tools.push("mcp__tidy__handoff");
   await $.session.measure(usage(nearLimit, 300_000));
   expect(await contextOf($)).toContain("Usage windows at 95%");
 });
 
 test(
-  "compactBeforeLimitTokens 0 gives no note to compact before a limit",
+  "compactBeforeLimitTokens 0 gives no note to hand off before a limit",
   { options: { compactBeforeLimitTokens: 0 } },
   async ($, on) => {
     world(on, { rateLimits: nearLimit, contextTokens: 300_000 });
@@ -470,7 +470,7 @@ test(
   },
 );
 
-test("no note to compact before a limit while another account can take the work", async ($, on) => {
+test("no note to hand off before a limit while another account can take the work", async ($, on) => {
   const { clock } = cswapWorld(
     on,
     { 1: { pct: 97, resetsIn: 2 * HOUR }, 2: { pct: 10, resetsIn: 3 * HOUR } },

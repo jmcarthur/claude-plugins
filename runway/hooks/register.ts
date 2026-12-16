@@ -26,7 +26,7 @@ import {
   type Pool,
 } from "./accounts";
 import {
-  compactBeforeLimitNote,
+  handOffBeforeLimitNote,
   longLimitWait,
   NEAR_LIMIT,
   type LimitReading,
@@ -65,9 +65,9 @@ import {
   type SwitchPlan,
 } from "./switching";
 
-// The compact tool that the tidy plugin registers. Runway suggests compacting
+// The handoff tool that the tidy plugin registers. Runway suggests handing off
 // before a limit only while it is loaded: the model cannot run /compact itself.
-const TIDY_COMPACT_TOOL = "mcp__tidy__compact";
+const TIDY_HANDOFF_TOOL = "mcp__tidy__handoff";
 const SAMPLE_SPACING = 2 * MINUTE;
 const SAMPLE_HISTORY = 6 * HOUR;
 const BURN_HORIZON = 45 * MINUTE;
@@ -291,7 +291,7 @@ async function restore($: EngineInterface, s: State, sessionId: string) {
   if (value?.sessionId === sessionId) Object.assign(s, value as Partial<State>);
 }
 
-// ---- Compaction before a limit ----
+// ---- Handing off before a limit ----
 
 type Sourced = Pick<LimitReading, "source" | "readAt">;
 type LiveUsage = {
@@ -347,11 +347,11 @@ async function liveUsage(
   return five || seven || fromCswap ? { five, seven, scoped } : undefined;
 }
 
-// Whether tidy's compact tool is loaded in this session: the note to compact
-// names it, and without it the model has no way to compact.
-async function hasCompactTool($: EngineInterface): Promise<boolean> {
+// Whether tidy's handoff tool is loaded in this session: the note to hand off
+// names it, and without it the model has no way to replace its context.
+async function hasHandoffTool($: EngineInterface): Promise<boolean> {
   try {
-    return (await $.tool.list()).some((t) => t.name === TIDY_COMPACT_TOOL);
+    return (await $.tool.list()).some((t) => t.name === TIDY_HANDOFF_TOOL);
   } catch {
     return false;
   }
@@ -360,7 +360,7 @@ async function hasCompactTool($: EngineInterface): Promise<boolean> {
 // Notes once per window that usage windows near their limit reset after the
 // prompt cache expires, while no other account can take the work. The note
 // gives the readings; the session judges whether they stop its work. It comes
-// only while tidy's compact tool is loaded, and is asked again once it is. It
+// only while tidy's handoff tool is loaded, and is asked again once it is. It
 // reads the context and rate limits that session.measure passes, and the
 // burns only once a note is due.
 async function checkLimitWait(
@@ -403,7 +403,7 @@ async function checkLimitWait(
   ];
   const due = longLimitWait(readings({}), now, recovery?.at);
   if (!due || due.resetsAt === s.compactNotedFor) return;
-  if (!(await hasCompactTool($))) return;
+  if (!(await hasHandoffTool($))) return;
   const account = s.accounts.find((a) => a.isActive);
   const burn = burnsOf(s, await storedSamples($, now), now);
   const wait = longLimitWait(readings(burn), now, recovery?.at)!;
@@ -426,7 +426,7 @@ async function checkLimitWait(
   note(
     $,
     s,
-    compactBeforeLimitNote(
+    handOffBeforeLimitNote(
       context,
       wait,
       now,
@@ -435,7 +435,7 @@ async function checkLimitWait(
         canSwitch: canSwitch(s),
         recovery: recovery && { account: recovery.account, at: recovery.at },
       },
-      TIDY_COMPACT_TOOL,
+      TIDY_HANDOFF_TOOL,
     ),
   );
 }

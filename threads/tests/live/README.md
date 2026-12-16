@@ -167,9 +167,10 @@ executable, and `SEND_CHECK_SHOTS` a folder for a screenshot of each state.
 fixture, in Chromium and in Firefox, which lay out and scroll differently. In
 every message box, on a desktop and on a phone, it presses Shift-Enter between
 two words and Enter at the start of the text, and checks that both new lines
-stay. With an option picked, it types a note over many lines and checks after
-every key that the caret's line is in view of every scroller around it. It
-prints what failed and exits 1, or prints `ok`:
+stay; it types a command (`! echo hi`) key by key and deletes it, and checks
+that the box keeps the focus and every key. With an option picked, it types a
+note over many lines and checks after every key that the caret's line is in view
+of every scroller around it. It prints what failed and exits 1, or prints `ok`:
 
 ```
 python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
@@ -214,10 +215,39 @@ the ring's color must show on all four sides, not covered by what sits next to
 the box. It prints what failed and exits 1, or prints `ok`.
 `FOCUS_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS` does.
 
-`web-fixture/check.sh` runs `type_check`, `align_check`, `markup_check` and
-`focus_check` against a fixture of its own on a free port, stops the fixture
-when they end, and exits 1 when any fails. Run it before sending a change to the
-page, or list it in a `bin/check --also` file:
+`web-fixture/upload_check.mjs` checks attached files: a file picked with the
+thread box's attach button uploads, Send queues the words with an image link to
+it, and the queued message draws the image; a file pasted into a question's
+discussion box attaches there and leaves the focus in the box; one dropped on
+the whole conversation attaches to its box, and × takes it off. It prints what
+failed and exits 1, or prints `ok`. `UPLOAD_CHECK_BROWSERS` lists the browsers
+to run, `chromium` by default.
+
+`web-fixture/discard_check.mjs` checks taking back an answer: an option picked
+on a card and sent locks the card while the answer waits, and Discard on the
+waiting message unlocks it with the option still picked. It prints what failed
+and exits 1, or prints `ok`. `DISCARD_CHECK_BROWSERS` lists the browsers to run,
+`chromium` by default.
+
+`web-fixture/morph_check.mjs` checks the morph that merges each redraw into the
+page: in a scratch element, lists of unkeyed nodes before and after a keyed node
+are dropped, added and changed while the keyed node's input holds the focus, and
+the keyed node must never be moved and its input must keep the focus.
+`MORPH_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS` does.
+
+`web-fixture/live_check.mjs` runs against the fixture's live mode
+(`serve.py --live`), in which the db-choice thread loses its oldest reply from
+before q3 and gains a new one every 0.7 seconds, as a thread at its history
+bound does. At desktop width it types key by key into q3's discussion box, its
+answer note and an option's note while the updates arrive, and fails when a box
+loses the focus, a key is lost, the card moves on screen, or too few updates
+arrived. `LIVE_CHECK_BROWSERS` lists the browsers to run, as
+`TYPE_CHECK_BROWSERS` does.
+
+`web-fixture/check.sh` runs every check above but `send_check` against a fixture
+of its own on a free port, and `live_check` against a second one in live mode,
+stops each fixture when its checks end, and exits 1 when any fails. Run it
+before sending a change to the page, or list it in a `bin/check --also` file:
 
 ```
 NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh
@@ -228,9 +258,13 @@ NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh
 An optional check, run by hand, that the web page's **Reload plugins** button
 runs `/reload-plugins` in a live Claude Code session that loads the threads
 plugin: once, at once while the session is idle, and only after the turn ends
-while Claude works. It posts what the button posts to the session's own scratch
-threads server and reads the session's transcript for runs of the command.
-Checked against Claude Code 2.1.332.
+while Claude works; and that once the reload has loaded a newer version of
+another plugin of threads' marketplace, the session's row no longer says it is
+behind. It loads a copy of threads from a scratch marketplace beside a second
+plugin, `reload-sibling`, raises that plugin's version on disk, and checks that
+the row names it as behind. It posts what the button posts to the session's own
+scratch threads server, reads the session's transcript for runs of the command,
+and reads the row again. Checked against Claude Code 2.1.348.
 
 It needs `tmux` and a working `claude` on the `PATH`, and spends a few turns of
 a small model. From the repository root:
@@ -242,4 +276,5 @@ python3 -I threads/tests/live/reload_button.py [--plugin DIR] [--model MODEL] [-
 `--plugin DIR` defaults to the threads folder that holds this script. It exits 0
 when each reload ran once and when it should, 1 when something else happened,
 and 2 when the run itself failed. Its scratch folder, transcript and store go as
-`midturn_command.py`'s do, under the names `reload-button`.
+`midturn_command.py`'s do, under the names `reload-button`, and so does its
+scratch marketplace, `/tmp/reload-button-market`.

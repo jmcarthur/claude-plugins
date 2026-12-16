@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Serve the web page against invented sessions, to look at it without a real Claude Code session.
 
-  python3 -I threads/tests/live/web-fixture/serve.py [--port 7499] [--keep DIR] [--large]
+  python3 -I threads/tests/live/web-fixture/serve.py [--port 7499] [--keep DIR] [--large] [--live]
 
 It builds a scratch Claude Code folder holding three invented sessions (the first has every kind of thread and
 question card; the other two only need to appear on the entry page), runs `threads-server serve` on the port
@@ -11,6 +11,10 @@ when interrupted. The times are relative to now, so the ages look right whenever
 --large makes the first session a long, busy one: a book of a few megabytes (LARGE_THREADS threads of
 invented filler) and a transcript of tens of megabytes, which grows by a row every APPEND_SECONDS while it
 serves, as a working session's does. send_check.mjs, beside this file, times the page against it.
+
+--live gives the db-choice thread LIVE_PAD older replies before its question q3, and every LIVE_SECONDS
+while it serves cuts the oldest of them and appends a new reply, as a thread at its history bound loses its
+oldest entry with each new one. live_check.mjs, beside this file, types on q3's card against it.
 """
 import argparse
 import hashlib
@@ -42,7 +46,9 @@ def ago(minutes):
 # Two versions of one file for the diff-files block, as the hooks would have copied them: by sha256.
 OLD_FILE = ''.join(f'def step_{i}(rows):\n    return [r for r in rows if r]\n\n' for i in range(30))
 NEW_FILE = OLD_FILE.replace('def step_4(rows):\n    return [r for r in rows if r]', 'def step_4(rows, strict=False):\n    if strict:\n        rows = [r.strip() for r in rows]\n    return [r for r in rows if r]').replace('def step_22(rows):\n    return [r for r in rows if r]\n\n', '')
-SNAPS = {hashlib.sha256(t.encode()).hexdigest(): t for t in (OLD_FILE, NEW_FILE)}
+# The chart as an earlier message showed it, before the shared file changed: that message keeps this copy.
+OLD_CHART = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="140" viewBox="0 0 320 140"><rect width="320" height="140" fill="#fbfaf6"/><g fill="#c8642d"><rect x="30" y="70" width="40" height="50"/><rect x="130" y="60" width="40" height="60"/><rect x="230" y="40" width="40" height="80"/></g></svg>\n'
+SNAPS = {hashlib.sha256(t.encode()).hexdigest(): t for t in (OLD_FILE, NEW_FILE, OLD_CHART)}
 
 
 def snap(text):
@@ -61,7 +67,7 @@ class Entries:
         return n
 
 
-def build():
+def build(live=False):
     ids = Entries()
     threads, messages, questions = {}, [], {}
 
@@ -112,6 +118,9 @@ def build():
     # ---- db-choice: a choice on its third version, an unsent pick from the first, a free-text question
     db = thread('db-choice', 'Database for the job queue', 180, 'Pick the store behind the new job queue. Done when one is chosen and the migration plan is written.')
     event('db-choice', 'opened', 180)
+    if live:
+        for i in range(LIVE_PAD):
+            message('reply', 179.5 - i / 1000, f'Earlier note {i}: the queue read its batch and found nothing to retry.', ['db-choice'], uuid=f'u-pad-{i}', read=True)
     message('reply', 178, 'The queue needs at-least-once delivery and has to survive a restart. Three stores fit what the repo already uses.', ['db-choice'], uuid='u-dbc-1', read=True)
     event('db-choice', 'renamed', 174, 'Database for the job queue')
     event('db-choice', 'summary', 174, db['summary'])
@@ -172,6 +181,15 @@ def build():
     event('publish', 'asked', 70, 'Which dist-tag should it publish under?', 'q10', read=True)
     question('q10', 'publish', 'Which dist-tag should it publish under?', 70, onItsWay=True, sent={'text': 'next', 'at': ago(1), 'picks': ['next']},
              options=[{'label': 'latest', 'description': 'What `npm install` picks by default.'}, {'label': 'next', 'description': 'Opt-in testing channel.', 'recommended': True}])
+    # ---- announce: blocked on a thread and on a question of another thread
+    announce = thread('announce', 'Announce v2.4', 75, 'Post the release announcement. Done when it is on the blog.')
+    announce['blockedBy'] = ['publish', 'q4']
+    event('announce', 'opened', 75, read=True)
+    event('announce', 'status', 74, 'Blocked on [[publish]], q4', read=True)
+    relayed = message('relayed', 73, 'The release manager says the announcement waits for the registry mirror to catch up, about an hour after publishing.', ['announce'], read=True)
+    relayed['source'] = 'another Claude session'
+    relayed['home'] = []
+    relayed['filedAt'] = {'announce': ago(72)}
     # ---- parser: Claude is working; an unread reply; a retracted question
     event('parser', 'opened', 120)
     message('reply', 110, 'Reproduced: a quoted field with a line break becomes two rows.', ['parser'], uuid='u-pa-1', read=True)
@@ -231,9 +249,13 @@ def build():
     m = message('reply', 14, 'Here is the follow-up against the upstream checkout, with the whole file behind it:\n\n```diff-files\nold: ../upstream/src/csv/steps.py\nnew: src/csv/steps.py\n```\n\nAnd a file only this checkout has:\n\n```diff-files\nold: ../upstream/src/csv/new.py\nnew: src/csv/steps.py\n```', ['parser'], uuid='u-pa-4')
     m['files'] = {'../upstream/src/csv/steps.py': snap(OLD_FILE), 'src/csv/steps.py': snap(NEW_FILE), '../upstream/src/csv/new.py': {'missing': True}}
     message('reply', 13, 'I put a report of the benchmark runs in [the shared folder](shared:bench/): [the summary](shared:bench/summary.md) has the table, and the raw timings are in [timings.csv](shared:bench/data/timings.csv).', ['parser'], uuid='u-pa-5')
-    message('reply', 12, 'The chart from those runs:\n\n![Run times before and after the fix](shared:bench/chart.svg)\n\nHow the tokenizer now treats a line break:\n\n```mermaid\nflowchart LR\n  A[read a character] --> B{inside quotes?}\n  B -- yes --> C[add it to the field]\n  B -- no --> D{line break?}\n  D -- yes --> E[end the row]\n  D -- no --> C\n```\n\nEach number is the median of $n = 3$ runs, so the slowdown on quoted files is\n\n$$\\frac{61 - 58}{58} \\approx 5.2\\%$$\n\nA test machine costs $5 and a day of CI $10, so this changes nothing there.', ['parser'], uuid='u-pa-6')
+    m = message('reply', 12, 'The chart from those runs:\n\n![Run times before and after the fix](shared:bench/chart.svg)\n\nHow the tokenizer now treats a line break:\n\n```mermaid\nflowchart LR\n  A[read a character] --> B{inside quotes?}\n  B -- yes --> C[add it to the field]\n  B -- no --> D{line break?}\n  D -- yes --> E[end the row]\n  D -- no --> C\n```\n\nEach number is the median of $n = 3$ runs, so the slowdown on quoted files is\n\n$$\\frac{61 - 58}{58} \\approx 5.2\\%$$\n\nA test machine costs $5 and a day of CI $10, so this changes nothing there.', ['parser'], uuid='u-pa-6')
+    m['files'] = {'shared:bench/chart.svg': snap(OLD_CHART)}
     message('reply', 11, 'Run time by file size, before and after the fix:\n\n```chart\nkind: line\ntitle: Parse time by file size\ny: ms\nMB, before, after\n1, 12, 11\n2, 25, 21\n4, 61, 40\n8, 150, 79\n16, 410, 161\n```\n\nThe failures per suite this week:\n\n```chart\nsuite, failures\nunit, 3\nintegration, 11\nend to end, 7\n```\n\nAnd quoted against plain files:\n\n```chart\nfile, plain, quoted\nsmall.csv, 12, 14\nwide.csv, 58, 61\nlong.csv, 140, 152\n```', ['parser'], uuid='u-pa-9')
-    message('reply', 11, 'A recording of the benchmark as it ran:\n\n![The benchmark running](shared:bench/run.webm)', ['parser'], uuid='u-pa-7')
+    message('reply', 11, 'To see the slowdown on your machine, run `! python3 bench.py --rows 100000` and compare it with `! python3 bench.py --rows 100000 --quoted`.', ['parser'], uuid='u-pa-10')
+    m = message('reply', 11, 'A recording of the benchmark as it ran:\n\n![The benchmark running](shared:bench/run.webm)', ['parser'], uuid='u-pa-7')
+    # Not in the folder when it was recorded: the message shows the file as the folder holds it now.
+    m['files'] = {'shared:bench/run.webm': {'missing': True}}
     message('reply', 10, 'The chart once more, for the notes beside it:\n![Run times](shared:bench/chart.svg) is drawn from [the summary](shared:bench/summary.md), and q3 still decides where the jobs go.', ['parser'], uuid='u-pa-8')
     message('reply', 12, 'Tests pass locally. Running the whole suite once more before I call it done.', ['parser'], uuid='u-pa-3')
     event('parser', 'status', 12, 'Testing the fix')
@@ -259,18 +281,74 @@ def build():
     event('auth-refactor', 'answered', 300, 'By route group', 'q9', read=True)
     message('reply', 60, 'Merged: the auth middleware is now two files, one per route group.', ['auth-refactor'], uuid='u-ar-1')
     event('auth-refactor', 'closed', 59, 'Merged in #212')
+    # ---- thumbnails: settled checklists whose labels hold a comma and a parenthesised group, one read
+    # from its answer's words and one from the picks Claude named when it settled
+    thread('thumbnails', 'Thumbnail pipeline', 400, status='closed', outcome='Shipped the new pipeline')
+    event('thumbnails', 'opened', 400, read=True)
+    steps = [{'label': 'Resize, then crop'}, {'label': 'Dark mode (beta)'}, {'label': 'Sharpen'}, {'label': 'Stabilize'}]
+    worded = 'Resize, then crop, Dark mode (beta) [note: try it first], Sharpen (by Friday, if possible)'
+    event('thumbnails', 'asked', 390, 'Which steps should the pipeline run?', 'q13', read=True)
+    question('q13', 'thumbnails', 'Which steps should the pipeline run?', 390, multiSelect=True, options=steps, status='answered', resolution=worded,
+             sent={'text': f'[[thumbnails]] q13: {worded}', 'at': ago(380)})
+    event('thumbnails', 'answered', 380, worded, 'q13', read=True)
+    event('thumbnails', 'asked', 370, 'Which steps run on old uploads too?', 'q14', read=True)
+    question('q14', 'thumbnails', 'Which steps run on old uploads too?', 370, multiSelect=True, options=steps, status='answered',
+             resolution='the first two', picks=['Resize, then crop', 'Dark mode (beta)'])
+    event('thumbnails', 'answered', 360, 'the first two', 'q14', read=True)
+    # q15: answered, reopened when the person reconsidered, and answered again; v1 keeps its own answer.
+    sizes = [{'label': '128 px'}, {'label': '256 px'}]
+    event('thumbnails', 'asked', 358, 'Which size should a thumbnail be?', 'q15', read=True)
+    event('thumbnails', 'answered', 357, '256 px', 'q15', read=True)
+    event('thumbnails', 'revised', 355, 'Reopened: added 512 px for high-density screens.', 'q15', read=True)
+    question('q15', 'thumbnails', 'Which size should a thumbnail be, now that 512 px is on the table?', 358, options=[*sizes, {'label': '512 px'}],
+             status='answered', resolution='512 px', picks=['512 px'], settledAt=ago(353), revision=1, revisedAt=ago(355),
+             changed='Reopened: added 512 px for high-density screens.',
+             sent={'text': '[[thumbnails]] q15: 512 px', 'at': ago(354), 'picks': ['512 px']},
+             versions=[{'text': 'Which size should a thumbnail be?', 'options': sizes, 'at': ago(358),
+                        'settled': {'status': 'answered', 'resolution': '256 px', 'picks': ['256 px'],
+                                    'sent': {'text': '[[thumbnails]] q15: 256 px', 'at': ago(357), 'picks': ['256 px']}, 'at': ago(357)}}])
+    event('thumbnails', 'answered', 353, '512 px', 'q15', read=True)
+    event('thumbnails', 'closed', 350, 'Shipped the new pipeline', read=True)
+    # ---- log-rotation: a long thread whose history kept only its latest entries, which cut q16's asked
+    # event and kept its answer, as the book does past its limit; there is no opened event either.
+    thread('log-rotation', 'Log rotation for the worker', 820, status='closed', outcome='Rotated daily, kept 14 days')
+    question('q16', 'log-rotation', 'How long should rotated logs be kept?', 820, options=[{'label': '7 days'}, {'label': '14 days'}],
+             status='answered', resolution='14 days', picks=['14 days'], settledAt=ago(610))
+    event('log-rotation', 'answered', 610, '14 days', 'q16', read=True)
+    message('reply', 600, 'Set the worker to rotate its log daily and keep 14 files.', ['log-rotation'], uuid='u-log-1', read=True)
+    message('reply', 590, 'The disk alert now has two weeks of headroom.', ['log-rotation'], uuid='u-log-2', read=True)
+    event('log-rotation', 'closed', 585, 'Rotated daily, kept 14 days', read=True)
     for id, title, outcome, mins in [('docs-typos', 'Typos in the API docs', 'Fixed 9 typos', 700), ('old-lint', 'Lint rules for tests', 'Released as v2.3.1', 900),
                                       ('cache-bug', 'Cache never expires', 'Removed the stale entry path', 1200), ('logo', 'New logo in the footer', 'Waited out: dropped', 1500)]:
         thread(id, title, mins, status='closed', outcome=outcome)
         event(id, 'opened', mins, read=True)
         # One closing left unread: two closed threads with news, which can be marked read together.
         event(id, 'closed', mins - 5, outcome, read=id != 'cache-bug')
+    # A question asked in [[main]] itself, which has no status to derive: it waits on the user all the same.
+    # Its entry comes after the entries from before it, as a real book's ids follow time.
+    event('main', 'asked', 45, 'Should I restart the dev server on its old port?', 'q12')
+    question('q12', 'main', 'Should I restart the dev server on its old port?', 45)
     for t in threads.values():
         t['events'].sort(key=lambda e: e['id'])
     # every thread's `read` flags: the closed ones read; main has none
     book = {'threads': list(threads.values()), 'messages': messages, 'questions': list(questions.values()), 'nextEntry': ids.next, 'nextQuestion': 12, 'turn': {'n': 12}}
     drafts = {'q3': {'picks': ['SQLite'], 'note': 'only one worker for now'}}
     return book, drafts
+
+
+# What two compactions left in Claude's context: Claude Code's own summary, and a handoff that a plugin's
+# session.compact hook put in its place. Both invented.
+SUMMARY_TEXT = (
+    'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n'
+    'Summary:\n1. Primary Request and Intent:\n   The user asked to choose a database for the job queue and to fix the CSV parser.\n\n'
+    '2. Key Technical Concepts:\n   - At-least-once delivery\n   - Quoted newlines in CSV fields\n'
+)
+HANDOFF_TEXT = (
+    '[handoff] Your context was replaced by a handoff that you wrote, in place of a compaction summary.\n\n'
+    '# Handoff 1\n\n## Goal\n\nChoose the store behind the job queue, and fix the CSV parser that drops quoted newlines.\n\n'
+    '## Decisions\n\n- D1 (user) The queue must survive a restart.\n- D2 (user) Postgres, since the importer already keeps its jobs there.\n\n'
+    '## Next steps\n\n1. Write the migration plan for the `jobs` table.\n2. Run `npm test` again once the parser fix is in.\n'
+)
 
 
 def transcript(book):
@@ -301,18 +379,25 @@ def transcript(book):
             by_uuid.setdefault(m['uuid'], []).append(m)
     events = sorted(((m['at'], m) for m in book['messages']), key=lambda x: x[0])
     done = set()
-    extra = [(ago(125), 'tools'), (ago(52), 'aside'), (ago(45), 'notice')]
+    extra = [(ago(150), 'summary'), (ago(125), 'tools'), (ago(100), 'handoff'), (ago(52), 'aside'), (ago(45), 'notice')]
     for at, m in events:
         for e in [e for e in extra if e[0] <= at and e not in done]:
             done.add(e)
             if e[1] == 'tools':
                 assistant(e[0], 'u-tools-1', tool('t4', 'Bash', description='ran the test suite twice', command='npm test'), tool('t5', 'Read', file_path='.github/workflows/ci.yml'), tool('t6', 'Bash', description='started git bisect', command='git bisect start'))
+            elif e[1] in ('summary', 'handoff'):
+                trigger = 'auto' if e[1] == 'summary' else 'manual'
+                rows.append({'type': 'system', 'subtype': 'compact_boundary', 'timestamp': iso(e[0]), 'compactMetadata': {'trigger': trigger, 'preTokens': 180000}})
+                more = {'isCompactSummary': True, 'isVisibleInTranscriptOnly': True} if e[1] == 'summary' else {}
+                user(e[0], SUMMARY_TEXT if e[1] == 'summary' else HANDOFF_TEXT, **more)
             elif e[1] == 'aside':
                 assistant(e[0], 'u-aside-1', text('Quick aside: the lockfile was stale, so I refreshed it.'))
             else:
                 rows.append({'type': 'user', 'origin': {'kind': 'task-notification'}, 'timestamp': iso(e[0]), 'message': {'role': 'user', 'content': '<task-notification>Background task finished: npm test, exit 0</task-notification>'}})
         if m['kind'] == 'prompt':
             user(at, m['text'])
+        elif m['kind'] == 'relayed':
+            rows.append({'type': 'user', 'origin': {'kind': 'peer'}, 'timestamp': iso(at), 'message': {'role': 'user', 'content': m['text']}})
         elif m['uuid'] not in done:
             done.add(m['uuid'])
             group = by_uuid[m['uuid']]
@@ -328,8 +413,13 @@ def write(claude, name, session, cwd, running, working, book, drafts, rows, minu
     if version:
         data[f'version:{session}'] = version
         data[f'reloads:{session}'] = True
+        # Its hooks let the page run commands, as the plugin's commands setting does.
+        data[f'commands:{session}'] = True
+        # Its hooks stop its running turn when the page asks.
+        data[f'interrupts:{session}'] = True
     (store / f'threads_{session[:8]}.json').write_text(json.dumps(data))
-    rows = [r for r in rows if r.get('type') not in ('custom-title', 'system')]
+    # The head goes first; a compaction's boundary row stays where it came.
+    rows = [r for r in rows if r.get('type') not in ('custom-title', 'system') or r.get('subtype') == 'compact_boundary']
     head = [{'type': 'system', 'cwd': cwd}] + ([{'type': 'custom-title', 'customTitle': name}] if name else [])
     (claude / 'projects' / 'p' / f'{session}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in head + rows))
     if running:
@@ -369,6 +459,32 @@ def padding(count):
              'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': f'Batch note {i}. {FILLER}'}]}} for i in range(count)]
 
 
+# --live: the older replies db-choice starts with, and how often one goes and a new reply comes.
+LIVE_PAD, LIVE_SECONDS = 400, 0.7
+
+
+def update_forever(path, stop):
+    """Cuts db-choice's oldest padded reply and appends a new one every LIVE_SECONDS (see --live)."""
+    n = 0
+    while not stop.wait(LIVE_SECONDS):
+        n += 1
+        data = json.loads(path.read_text())
+        book = data[f'book:{A}']
+        padded = [m for m in book['messages'] if m.get('uuid', '').startswith('u-pad-')]
+        if padded:
+            book['messages'].remove(min(padded, key=lambda m: m['id']))
+        at = int(time.time() * 1000)
+        book['messages'].append({'id': book['nextEntry'], 'kind': 'reply', 'text': f'Live update {n}: one more batch read.', 'at': at,
+                                 'threads': ['db-choice'], 'home': ['db-choice'], 'uuid': f'u-live-{n}', 'read': True})
+        book['nextEntry'] += 1
+        for t in book['threads']:
+            if t['id'] == 'db-choice':
+                t['updatedAt'] = at
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, path)
+
+
 def append_forever(path, stop):
     """Grows a transcript by a row every APPEND_SECONDS, as a session at work does."""
     n = 0
@@ -400,6 +516,8 @@ def main():
     p.add_argument('--port', type=int, default=7499)
     p.add_argument('--keep', help='build the folder here and leave it, instead of a scratch folder')
     p.add_argument('--large', action='store_true', help='make the first session long and busy (see above)')
+    p.add_argument('--live', action='store_true', help='cut and append a reply in db-choice while it serves (see above)')
+    p.add_argument('--runnable', action='store_true', help="give the first session a real scratch folder, so that commands sent from the page run there")
     args = p.parse_args()
     if args.port == 7402:
         sys.exit('7402 serves real sessions: pick another port')
@@ -408,7 +526,7 @@ def main():
     claude, own = base / 'claude', base / 'threads'
     for d in ('plugins/store', 'sessions', 'projects/p'):
         (claude / d).mkdir(parents=True, exist_ok=True)
-    book, drafts = build()
+    book, drafts = build(args.live)
     if args.large:
         enlarge(book)
     (own / 'files' / A).mkdir(parents=True, exist_ok=True)
@@ -426,10 +544,34 @@ def main():
                         '-c:v', 'libvpx-vp9', '-b:v', '200k', '-pix_fmt', 'yuv420p', str(clip)], check=False)
     # A log past the size the page shows without asking.
     (own / 'shared' / A / 'bench' / 'data' / 'run.log').write_text(''.join(f'run {i:06d} parsed 1000 rows in {3 + i % 7} ms\n' for i in range(40000)))
-    write(claude, 'acme-api', A, '/work/acme-api', True, True, book, drafts, (padding(PAD_ROWS) if args.large else []) + transcript(book), 5, os.getpid(), VERSION)
+    # Commands the page ran: one that passed, one that failed, and one that has not ended (no runner, so it shows
+    # as running until it is stopped, which does nothing here).
+    now = int(time.time() * 1000)
+    runs = [
+        {'id': 1, 'command': 'pytest tests/test_tokenizer.py -q', 'thread': 'parser', 'cwd': '/work/acme-api', 'at': now - 600_000, 'ended': now - 588_000,
+         'code': 0, 'size': 0, 'cut': False, 'message': 901},
+        {'id': 2, 'command': 'npm run lint', 'thread': None, 'cwd': '/work/acme-api', 'at': now - 300_000, 'ended': now - 296_000,
+         'code': 1, 'size': 0, 'cut': False, 'message': 902},
+        {'id': 3, 'command': 'python3 bench.py --rows 1000000', 'thread': 'parser', 'cwd': '/work/acme-api', 'at': now - 40_000},
+    ]
+    logs = {1: '........................................ [100%]\n40 passed in 1.21s\n',
+            2: 'src/csv/steps.py:14:1: unused import os\nsrc/csv/steps.py:52:80: line too long (91 > 79)\n2 problems\n',
+            3: ''.join(f'run {i:03d}: {1000 + 37 * i} rows/s\n' for i in range(60))}
+    for id, text in logs.items():
+        (own / 'shared' / A / 'commands').mkdir(parents=True, exist_ok=True)
+        (own / 'shared' / A / 'commands' / f'{id}.log').write_text(text)
+    (own / 'runs').mkdir(parents=True, exist_ok=True)
+    (own / 'runs' / f'{A}.json').write_text(json.dumps({'next': 4, 'runs': [{**r, 'size': len(logs[r['id']])} for r in runs]}))
+    cwd = '/work/acme-api'
+    if args.runnable:
+        cwd = str(base / 'acme-api')
+        os.makedirs(cwd, exist_ok=True)
+    write(claude, 'acme-api', A, cwd, True, True, book, drafts, (padding(PAD_ROWS) if args.large else []) + transcript(book), 5, os.getpid(), VERSION)
     stop = threading.Event()
     if args.large:
         threading.Thread(target=append_forever, args=(claude / 'projects' / 'p' / f'{A}.jsonl', stop), daemon=True).start()
+    if args.live:
+        threading.Thread(target=update_forever, args=(claude / 'plugins' / 'store' / f'threads_{A[:8]}.json', stop), daemon=True).start()
     write(claude, None, B, '/scratch/csv-bench', False, False, small_book('CSV benchmark'), {}, [], 1500, 0, '0.1.0')
     write(claude, 'infra-migration', C, '/work/infra', False, False, small_book('Move the queue workers'), {}, [], 4300, 0)
     # Stopped by a signal, as a job in the background is, it stops its server and removes its folder too.

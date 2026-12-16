@@ -578,6 +578,10 @@
         background: var(--work-bg);
         color: var(--ink);
       }
+      .g-blocked {
+        background: var(--work-bg);
+        color: var(--t2);
+      }
       .g-closed {
         background: var(--gr-bg);
         color: var(--gr);
@@ -851,6 +855,50 @@
         height: 1px;
         background: var(--line2);
       }
+      /* A compaction: a rule naming it, with a button that opens the text it left in Claude's context. */
+      .cmp {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .cmpbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+        color: var(--t3);
+      }
+      .cmpbar::before,
+      .cmpbar::after {
+        content: "";
+        height: 1px;
+        background: var(--line2);
+      }
+      .cmpbar::before {
+        flex: 0 0 16px;
+      }
+      .cmpbar::after {
+        flex: 1 0 16px;
+      }
+      .cmpl {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .cmpl strong {
+        color: var(--t2);
+      }
+      .cmpbar .btn {
+        flex: none;
+      }
+      .cmpbody {
+        border: 1px solid var(--light);
+        border-radius: var(--r);
+        background: var(--card);
+        padding: 10px 14px;
+        overflow-wrap: anywhere;
+      }
       .ev {
         display: grid;
         grid-template-columns: 72px minmax(0, 1fr);
@@ -1031,6 +1079,14 @@
         border-radius: var(--r);
         padding: 0 6px;
         cursor: pointer;
+      }
+      .discard + .discard,
+      .stopping + .discard {
+        margin-left: 6px;
+      }
+      /* Shown in place of Send interruptively once the page asked the session to stop the turn. */
+      .stopping {
+        color: var(--t3);
       }
       .also {
         margin-top: 4px;
@@ -1372,6 +1428,48 @@
         border: 1px solid var(--input);
         background: var(--card);
         width: 100%;
+      }
+      .optw {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .optw .opt {
+        padding-right: 44px;
+      }
+      .onb {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 30px;
+        height: 30px;
+        border-radius: var(--r);
+        color: var(--t3);
+        font-size: 15px;
+        border: 0;
+        background: none;
+        padding: 0;
+      }
+      .onb:hover,
+      .onb:focus-visible,
+      .onb.on {
+        color: var(--ink);
+        background: var(--page);
+      }
+      .qbody textarea.onote {
+        min-height: 0;
+        margin-left: 44px;
+        width: calc(100% - 44px);
+      }
+      .onsent {
+        font-size: 13px;
+        color: var(--t2);
+        margin-left: 44px;
+        overflow-wrap: anywhere;
+      }
+      .onsent .k {
+        font-weight: 600;
       }
       .opt[aria-disabled="true"] {
         cursor: default;
@@ -1869,6 +1967,243 @@
         z-index: 70;
         background: var(--scrim);
       }
+      .askpop {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        z-index: 71;
+        width: min(620px, 94vw);
+        max-height: 90vh;
+        overflow: auto;
+        padding: 16px 18px;
+        transform: translate(-50%, -50%);
+        border: var(--rule) solid var(--ink);
+        border-radius: var(--r);
+        background: var(--page);
+        box-shadow: 0 10px 28px var(--shadow);
+      }
+      .askpop h2 {
+        margin: 0 0 10px;
+        font-size: 16px;
+      }
+      .askpop pre.code {
+        margin: 0 0 10px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .askbtns {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      .cmdlink {
+        padding: 0;
+        border: none;
+        background: none;
+        cursor: pointer;
+        font: inherit;
+      }
+      .cmdlink code {
+        border-bottom: 1px dashed var(--blue);
+        color: var(--blue);
+      }
+      .cmdlink:hover code {
+        background: var(--blue-soft);
+      }
+      code.cmdline {
+        font-family: var(--mono);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .rstate {
+        display: inline-block;
+        padding: 0 6px;
+        border-radius: var(--r);
+        background: var(--neutral-bg);
+        color: var(--t2);
+        font-weight: 600;
+        font-size: 12px;
+      }
+      .rstate.on {
+        background: var(--blue-bg);
+        color: var(--blue);
+      }
+      .rstate.ok {
+        background: var(--gr-bg);
+        color: var(--gr);
+      }
+      .rstate.bad {
+        background: var(--ox-bg);
+        color: var(--ox);
+      }
+      .linkish {
+        padding: 0;
+        border: none;
+        background: none;
+        color: var(--blue);
+        font: inherit;
+        cursor: pointer;
+        text-decoration: underline;
+      }
+      .files {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 0 0 8px;
+      }
+      .file {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 100%;
+        padding: 3px 4px 3px 8px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+        font-size: 12px;
+      }
+      .file.up {
+        color: var(--t3);
+      }
+      .file.bad {
+        border-color: var(--ox);
+        color: var(--ox);
+      }
+      .file .fname {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 28ch;
+      }
+      .file .fsize {
+        color: var(--t3);
+      }
+      .file.bad .fsize {
+        color: inherit;
+      }
+      .fdrop {
+        padding: 0 4px;
+        border: none;
+        background: none;
+        color: var(--t3);
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .attach {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 6px;
+        border: none;
+        background: none;
+        color: var(--t3);
+        cursor: pointer;
+      }
+      .attach:hover {
+        color: var(--ink);
+      }
+      .compose .stack {
+        position: relative;
+      }
+      .compose .stack > .attach {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+      }
+      .compose .stack > textarea {
+        padding-right: 40px;
+      }
+      .chat,
+      .ph .chatbar {
+        flex-wrap: wrap;
+      }
+      .chat > .files,
+      .chatbar > .files {
+        flex-basis: 100%;
+        order: -1;
+        padding: 8px 12px 0;
+      }
+      .chat > .attach {
+        background: var(--card);
+        padding: 0 8px;
+      }
+      .inaudf {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin: 6px 0;
+      }
+      .inaud {
+        max-width: 100%;
+      }
+      .compose.cmd textarea,
+      .chat.cmd textarea,
+      .chatbar.cmd textarea {
+        font-family: var(--mono);
+      }
+      .cmdhint {
+        padding: 4px 12px 0;
+        color: var(--t3);
+        font-size: 12px;
+      }
+      .runs {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        flex-direction: column;
+      }
+      .rflow {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 16px 20px 40px;
+      }
+      .rflow h2 {
+        margin: 0 0 6px;
+        font-size: 18px;
+      }
+      .runcard {
+        margin: 12px 0;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+      }
+      .runcard .rhead {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 8px 10px 0;
+      }
+      .runcard .rhead code {
+        flex: 1;
+        font-weight: 600;
+      }
+      .runcard .rmeta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        padding: 2px 10px 8px;
+        color: var(--t3);
+        font-size: 12px;
+      }
+      .runcard pre.rout {
+        max-height: 320px;
+        margin: 0;
+        padding: 8px 10px;
+        overflow: auto;
+        border-top: 1px solid var(--line2);
+        background: var(--code-bg);
+        color: var(--code-fg);
+        font: 12px/1.45 var(--mono);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .runcard .rnone {
+        padding: 6px 10px 10px;
+        color: var(--t3);
+        font-size: 12px;
+      }
       .dpop {
         position: fixed;
         inset: 3vh 3vw;
@@ -2140,6 +2475,11 @@
       .inimg-gone {
         color: var(--t3);
         font-style: italic;
+      }
+      .inlive {
+        display: block;
+        font-size: 12px;
+        color: var(--t3);
       }
       /* Math and diagrams: drawn once their library has loaded, their source until then. */
       .math-block {
@@ -3094,6 +3434,8 @@
       hidden
     ></button>
     <div id="toast" class="toast" role="status" hidden></div>
+    <div id="cmdask"></div>
+    <input type="file" id="filepick" multiple hidden />
     <script>
       "use strict";
 
@@ -3144,6 +3486,8 @@
         return `${n} ${{ m: "minute", h: "hour", d: "day" }[u]}${n === 1 ? "" : "s"} ago`;
       };
 
+      const CLIP =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>';
       const GLYPH_T =
         '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>';
       const GLYPH_Q =
@@ -3178,9 +3522,16 @@
           return `\u0000${keep.length - 1}\u0001`;
         };
         let s = String(text ?? "");
-        s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, _t, c) =>
-          hold(`<code>${esc(c.replace(/^ (.*) $/, "$1"))}</code>`),
-        );
+        s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, _t, c) => {
+          const code = c.replace(/^ (.*) $/, "$1");
+          // `! cmd` runs the command once the person confirms it, where the session lets the page run
+          // commands.
+          if (!flat && commandsOn() && /^!\s+\S/.test(code))
+            return hold(
+              `<button type="button" class="cmdlink" data-act="cmdask" data-cmd="${esc(commandOf(code))}" title="Run this command (you confirm first)"><code>${esc(code)}</code></button>`,
+            );
+          return hold(`<code>${esc(code)}</code>`);
+        });
         // Math, as GitHub reads it: $$display$$, and $inline$ whose dollars hug its text, so prices
         // ("$5 and $10") stay text; \$ is a dollar.
         s = s.replace(/\$\$((?:\\.|[^$\\])+?)\$\$/g, (_, tex) =>
@@ -3197,7 +3548,9 @@
           const path = sharedPathOf(p);
           if (path === null) return m;
           return hold(
-            flat ? `<u>${esc(alt || path)}</u>` : sharedImageHtml(path, alt),
+            flat
+              ? `<u>${esc(alt || path)}</u>`
+              : sharedImageHtml(path, alt, MD_FILES?.[`shared:${p}`]),
           );
         });
         s = s.replace(
@@ -3224,6 +3577,31 @@
                     `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${emph(esc(t))}</a>`,
                   ),
         );
+        // A bare URL, or one in <angle brackets>, is a link, as GitHub draws them: a bare one ends
+        // before a space and loses the punctuation that ends its sentence and a ) it did not open.
+        if (!flat)
+          s = s.replace(
+            /<(https?:\/\/[^\s<>\u0000\u0001]+)>|(?<![\w/])https?:\/\/[^\s<>\u0000\u0001]+/g,
+            (m, angled) => {
+              let u = angled ?? m;
+              let rest = "";
+              const count = (c) => u.split(c).length - 1;
+              while (!angled) {
+                if (/[.,;:!?'"*_~]$/.test(u)) {
+                  rest = u.slice(-1) + rest;
+                  u = u.slice(0, -1);
+                } else if (u.endsWith(")") && count(")") > count("(")) {
+                  rest = ")" + rest;
+                  u = u.slice(0, -1);
+                } else break;
+              }
+              return (
+                hold(
+                  `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`,
+                ) + rest
+              );
+            },
+          );
         s = esc(s);
         s = s.replace(new RegExp(`\\[\\[(${TAG_ID})\\]\\]`, "g"), (m, id) =>
           /^q\d+$/.test(id)
@@ -4359,19 +4737,35 @@
 
       // ------------------------------------------------- images, math and diagrams
       // An image of the shared folder, in its message; a press opens it in the file browser. A video
-      // plays in place, with its words below as the link to the browser. One the folder no longer
-      // holds draws as its words.
+      // plays in place, with its words below as the link to the browser. A message keeps the version it
+      // showed: the copy the hooks made when it was recorded (snap), by its hash, which the browser may
+      // keep for good. A file with no copy (not there when the message was written, or one that could not
+      // be copied) shows as the folder holds it now, and says so; one gone from the folder, or a copy no
+      // longer kept, draws as its words.
       const IMG_GONE = new Set();
       const VIDEO_PATH = /\.(mp4|m4v|webm|mov|ogv)$/i;
-      function sharedImageHtml(path, alt) {
+      const AUDIO_PATH = /\.(mp3|wav|ogg|oga|m4a|flac|opus)$/i;
+      function sharedImageHtml(path, alt, snap) {
         const words = esc(alt || path.split("/").pop());
         const open = `href="#" data-act="shared" data-path="${esc(path)}" title="Open shared:${esc(path)}"`;
-        if (IMG_GONE.has(path))
-          return `<a class="shlink inimg-gone" ${open}>${words} (not in the shared folder now)</a>`;
+        const sha = snap?.sha;
+        const gone = sha ? `sha:${sha}` : path;
+        if (IMG_GONE.has(gone))
+          return `<a class="shlink inimg-gone" ${open}>${words} (${sha ? "its copy is no longer kept" : "not in the shared folder now"})</a>`;
+        const src = sha
+          ? `/api/s/${encodeURIComponent(S.sessionId)}/media/${sha}/${encodeURIComponent(path.split("/").pop())}`
+          : sharedUrl("raw", path);
+        const live =
+          snap === undefined || sha
+            ? ""
+            : `<span class="inlive">${"missing" in snap ? "Not in the shared folder when this was written" : "No copy could be kept"}: shown as the folder holds it now</span>`;
+        const attrs = `data-path="${esc(path)}" data-gone="${esc(gone)}"`;
         const grip = `<button type="button" class="mgrip" data-drag="media" aria-label="Resize ${words} (arrow keys)"></button>`;
+        if (AUDIO_PATH.test(path))
+          return `<span class="inaudf" data-k="aud-${esc(gone)}"><audio class="inaud" src="${esc(src)}" controls preload="metadata" aria-label="${words}" ${attrs}>${words}</audio><a class="shlink" ${open}>${words}</a>${live}</span>`;
         if (VIDEO_PATH.test(path))
-          return `<span class="invidf" data-k="vid-${esc(path)}"><span class="inmedia"><video class="invid" src="${esc(sharedUrl("raw", path))}" controls preload="metadata" playsinline aria-label="${words}" data-path="${esc(path)}">${words}</video>${grip}</span><a class="shlink invidc" ${open}>${words}</a></span>`;
-        return `<span class="inmedia inimgw"><a class="inimgl" ${open}><img class="inimg" src="${esc(sharedUrl("raw", path))}" alt="${words}" loading="lazy" data-path="${esc(path)}"></a>${grip}</span>`;
+          return `<span class="invidf" data-k="vid-${esc(gone)}"><span class="inmedia"><video class="invid" src="${esc(src)}" controls preload="metadata" playsinline aria-label="${words}" ${attrs}>${words}</video>${grip}</span><a class="shlink invidc" ${open}>${words}</a>${live}</span>`;
+        return `<span class="inmedia inimgw"><a class="inimgl" ${open}><img class="inimg" src="${esc(src)}" alt="${words}" loading="lazy" ${attrs}></a>${grip}</span>${live}`;
       }
       document.addEventListener(
         "error",
@@ -4379,9 +4773,10 @@
           const img = e.target;
           if (
             img?.classList?.contains("inimg") ||
-            img?.classList?.contains("invid")
+            img?.classList?.contains("invid") ||
+            img?.classList?.contains("inaud")
           ) {
-            IMG_GONE.add(img.dataset.path);
+            IMG_GONE.add(img.dataset.gone ?? img.dataset.path);
             rerender();
           }
         },
@@ -5129,24 +5524,42 @@
           (q) => q.sent === undefined && q.hold,
         );
 
+      // As the hooks' blockersOf: the threads and questions a thread is blocked on that are still open.
+      const blockersOf = (book, t) =>
+        (t.blockedBy || []).filter((id) =>
+          /^q\d+$/.test(id)
+            ? book.questions.some((q) => q.id === id && q.status === "open")
+            : book.threads.some((x) => x.id === id && x.status === "open"),
+        );
+      function namedStatus(verb, names) {
+        for (let n = names.length; n > 1; n--) {
+          const more = names.length - n;
+          const text = `${verb} on ${names.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+          if (text.length <= STATUS_MAX) return text;
+        }
+        return names.length === 1
+          ? `${verb} on ${names[0]}`
+          : `${verb} on ${names[0]} and ${names.length - 1} more`;
+      }
       function derivedStatus(book, t) {
-        if (t.id === MAIN || t.status !== "open") return undefined;
+        if (t.status !== "open") return undefined;
         const ids = openQuestions(book, t.id)
           .filter((q) => (q.sent === undefined && !q.hold) || q.onItsWay)
           .map((q) => q.id);
-        if (!ids.length) return undefined;
-        for (let n = ids.length; n > 1; n--) {
-          const more = ids.length - n;
-          const text = `Waiting on ${ids.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
-          if (text.length <= STATUS_MAX) return text;
-        }
-        return ids.length === 1
-          ? `Waiting on ${ids[0]}`
-          : `Waiting on ${ids[0]} and ${ids.length - 1} more`;
+        if (ids.length) return namedStatus("Waiting", ids);
+        if (t.id === MAIN) return undefined;
+        const blockers = blockersOf(book, t);
+        return blockers.length
+          ? namedStatus(
+              "Blocked",
+              blockers.map((id) => (/^q\d+$/.test(id) ? id : `[[${id}]]`)),
+            )
+          : undefined;
       }
+      // [[main]] has no status of its own: only the questions asked in it, while they wait.
       const stateOf = (book, t) =>
         t.id === MAIN
-          ? ""
+          ? (derivedStatus(book, t) ?? "")
           : t.status === "closed"
             ? (t.outcome ?? t.state ?? "")
             : (derivedStatus(book, t) ?? t.state ?? "");
@@ -5156,14 +5569,32 @@
       };
 
       const optionsOf = (q) => q.options || [];
+      const oneLine = (text) => (text || "").trim().replace(/\s*\n\s*/g, " ");
+      // The notes a draft holds on the question's options, each as one line, in the options' order.
+      const optionNotes = (q, d) =>
+        optionsOf(q).flatMap((o) => {
+          const note = oneLine(d?.notes?.[o.label]);
+          return note === "" ? [] : [[o.label, note]];
+        });
+      // A draft's answer as one line: the picks, each with its note as `[note: …]`, then the note in
+      // parentheses, then the options not picked that have a note (answerOf in hooks/model.ts).
       const answerOf = (q, d) => {
         if (!d) return undefined;
         const labels = new Set(optionsOf(q).map((o) => o.label));
-        const checked = d.picks.filter((p) => labels.has(p)).join(", ");
+        const notes = new Map(optionNotes(q, d));
+        const withNote = (l) =>
+          notes.has(l) ? `${l} [note: ${notes.get(l)}]` : l;
+        const picked = d.picks.filter((p) => labels.has(p));
         const picks =
-          checked || (q.multiSelect && d.none === true ? "none checked" : "");
-        const note = (d.note || "").trim().replace(/\s*\n\s*/g, " ");
-        const text = picks && note ? `${picks} (${note})` : picks || note;
+          picked.map(withNote).join(", ") ||
+          (q.multiSelect && d.none === true ? "none checked" : "");
+        const note = oneLine(d.note);
+        const head = picks && note ? `${picks} (${note})` : picks || note;
+        const others = [...notes.keys()].filter((l) => !picked.includes(l));
+        const tail = others.length
+          ? `${q.multiSelect ? "not checked" : "not picked"}: ${others.map(withNote).join(", ")}`
+          : "";
+        const text = head && tail ? `${head}; ${tail}` : head || tail;
         return text === "" ? undefined : text;
       };
       const versionOf = (revision) => `v${(revision ?? 0) + 1}`;
@@ -5177,7 +5608,7 @@
         return {
           picks:
             (d?.picks.some((p) => labels.has(p)) ?? false) || d?.none === true,
-          note: (d?.note || "").trim() !== "",
+          note: (d?.note || "").trim() !== "" || optionNotes(q, d).length > 0,
         };
       };
       function answerMessage(book, thread, drafts, only) {
@@ -5190,6 +5621,7 @@
           if (text === undefined || !d) return [];
           const labels = new Set(optionsOf(q).map((o) => o.label));
           const note = (d.note || "").trim();
+          const notes = optionNotes(q, d);
           const stamp = q.revision ? ` (${versionOf(d.revision)})` : "";
           lines.push(`${q.id}${stamp}: ${text}`);
           return [
@@ -5198,6 +5630,7 @@
               text,
               picks: d.picks.filter((p) => labels.has(p)),
               ...(note === "" ? {} : { note }),
+              ...(notes.length ? { notes: Object.fromEntries(notes) } : {}),
             },
           ];
         });
@@ -5210,17 +5643,88 @@
           answered,
         };
       }
+      // ---- answers begin
+      // The options an answer in words names, in the options' order: each label that stands as a whole
+      // item of the answer as a card writes one (answerOf), at its start or after ", ", and is followed
+      // by its end, ", ", a note " [note: …]" or " (…)". Longer labels are tried first, so a label that
+      // holds a comma ("Resize, then crop") is read whole. The answer stops at its "; not checked:" or
+      // "; not picked:" tail. Words that only contain a label ("Nobody asked for that" holds "No")
+      // name none. Case is ignored. Mirrors labelsIn in hooks/model.ts; tests/answer-cases.mjs checks
+      // both.
+      function labelsIn(text, labels) {
+        const said = text.toLowerCase();
+        const tail = /; not (?:checked|picked):/.exec(said);
+        const head = tail === null ? said : said.slice(0, tail.index);
+        const byLength = [...new Set(labels)]
+          .map((l) => [l, l.toLowerCase()])
+          .filter(([, l]) => l !== "")
+          .sort((a, b) => b[1].length - a[1].length);
+        const ends = (at) =>
+          at === head.length ||
+          head.startsWith(", ", at) ||
+          head.startsWith(" [note:", at) ||
+          head.startsWith(" (", at);
+        const past = (at) => {
+          let depth = 0;
+          for (let i = at; i < head.length; i++) {
+            const c = head[i];
+            if (c === "(" || c === "[") depth++;
+            else if (c === ")" || c === "]") {
+              depth--;
+              if (depth === 0) return i + 1;
+            }
+          }
+          return -1;
+        };
+        const nextItem = (at) => {
+          let depth = 0;
+          for (let i = at; i < head.length; i++) {
+            const c = head[i];
+            if (c === "(" || c === "[") depth++;
+            else if (c === ")" || c === "]") depth = Math.max(0, depth - 1);
+            else if (depth === 0 && head.startsWith(", ", i)) return i + 2;
+          }
+          return -1;
+        };
+        const found = new Set();
+        let at = 0;
+        while (at >= 0 && at < head.length) {
+          const hit = byLength.find(
+            ([, l]) => head.startsWith(l, at) && ends(at + l.length),
+          );
+          if (hit === undefined) {
+            at = nextItem(at);
+            continue;
+          }
+          found.add(hit[0]);
+          at += hit[1].length;
+          while (head.startsWith(" [", at) || head.startsWith(" (", at)) {
+            const end = past(at + 1);
+            if (end < 0) return labels.filter((l) => found.has(l));
+            at = end;
+          }
+          at = head.startsWith(", ", at) ? at + 2 : nextItem(at);
+        }
+        return labels.filter((l) => found.has(l));
+      }
+      // ---- answers end
+      // How an answered question reads back: the picks Claude gave when it settled, then those of a sent
+      // record that has them, which keeps its note; any other shows the options its answer names, and
+      // the answer as Claude settled it (answerShape in hooks/model.ts).
       function answerShape(q, sent) {
         if (sent?.picks !== undefined)
           return {
-            picks: sent.picks,
+            picks: q.picks ?? sent.picks,
             ...(sent.note === undefined ? {} : { note: sent.note }),
+            ...(sent.notes === undefined ? {} : { notes: sent.notes }),
           };
-        const said = (q.resolution ?? "").toLowerCase();
         return {
-          picks: optionsOf(q)
-            .map((o) => o.label)
-            .filter((l) => said.includes(l.toLowerCase())),
+          picks:
+            q.picks ??
+            labelsIn(
+              q.resolution ?? "",
+              optionsOf(q).map((o) => o.label),
+            ),
           ...(q.resolution === undefined ? {} : { answer: q.resolution }),
         };
       }
@@ -5267,6 +5771,8 @@
         sessionId: (/^\/s\/([^/]+)/.exec(location.pathname) || [])[1] || null,
         // A reload of the plugins this page asked the session for: {session, version, at}.
         reloadAsked: {},
+        // When this page last asked the session to stop Claude's turn, in ms; 0, not lately.
+        interruptAt: 0,
         list: null,
         data: null,
         error: null,
@@ -5291,6 +5797,8 @@
         draftsLocal: {},
         // Each question's note as typed, for a note of only white space, which is no draft.
         noteTyped: {},
+        // The option note boxes the person opened with ✎, by "q3:1" (question and option index).
+        onoteOpen: {},
         draftTimers: {},
         sentLocal: {},
         localRead: new Set(),
@@ -5303,6 +5811,9 @@
         chat: {},
         convText: "",
         tr: { rows: [], more: false, loaded: false, loading: false },
+        // The compactions the person opened, by transcript row n: {open, text, failed}. Their text is
+        // fetched when first opened.
+        cmp: {},
         convShow: 300,
         peek: null,
         uf: {},
@@ -5470,16 +5981,25 @@
           (q) => q.sent === undefined && !q.hold && !isPending(q),
         ).length;
 
+      // How many notes an answer holds, in words: ", with your note", ", with 2 notes", or nothing.
+      const withNotes = (n) =>
+        n === 0 ? "" : n === 1 ? ", with your note" : `, with ${n} notes`;
       function answerWords(q, d, stale) {
         const labels = new Set(optionsOf(q).map((o) => o.label));
         const picks = (d.picks || []).filter((p) => labels.has(p));
         const note = (d.note || "").trim();
-        if (!picks.length && !d.none) return note;
+        const onOptions = optionNotes(q, d).length;
+        if (!picks.length && !d.none)
+          return note
+            ? note + withNotes(onOptions).replace("your note", "a note")
+            : onOptions
+              ? `${onOptions === 1 ? "A note" : `${onOptions} notes`} on options`
+              : "";
         const head = picks.length ? picks.join(", ") : "none checked";
         return (
           head +
           (stale ? `, picked on ${versionOf(d.revision)}` : "") +
-          (note ? ", with your note" : "")
+          withNotes((note ? 1 : 0) + onOptions)
         );
       }
       // What a sent answer said to q: from the message that carried it (kept with its lines run
@@ -5507,7 +6027,10 @@
             return (
               "Sent · " +
               (p
-                ? p + (sent.note ? ", with your note" : "")
+                ? p +
+                  withNotes(
+                    (sent.note ? 1 : 0) + Object.keys(sent.notes || {}).length,
+                  )
                 : sent.note || sentWords(q, sent))
             );
           }
@@ -5547,7 +6070,6 @@
       // status names its questions as chips. Questions on hold follow it, dim: open, but waiting on
       // nobody.
       function statusHtml(t) {
-        if (t.id === MAIN) return "";
         const held = t.status === "open" ? heldQuestions(BOOK, t.id) : [];
         const text = stateOf(BOOK, t);
         const after = held.length
@@ -5559,9 +6081,9 @@
           ? `<span class="verb" style="${verbStyle(verb)}">${esc(verb)}</span>`
           : "";
         if (t.status === "open" && derivedStatus(BOOK, t) !== undefined) {
-          const ids = rest.match(/q\d+/g) || [];
+          const ids = rest.match(/\[\[[^\]]+\]\]|q\d+/g) || [];
           const more = /and (\d+) more/.exec(rest);
-          return `${v} on ${ids.map((id) => qchip(id)).join(" ")}${more ? ` and ${more[1]} more` : ""}${after}`;
+          return `${v} on ${ids.map((id) => (id.startsWith("[[") ? tchip(id.slice(2, -2)) : qchip(id))).join(" ")}${more ? ` and ${more[1]} more` : ""}${after}`;
         }
         return v + inline(rest) + after;
       }
@@ -5625,6 +6147,159 @@
         render();
       });
 
+      // ---------------------------------------------------------------- commands
+      // Where the session's hooks allow it (the plugin's commands setting), the page runs shell commands
+      // in the session's folder: a message that starts with !, or a `! cmd` in Claude's text, confirmed.
+      // The server runs each apart from itself and, when it ends, queues its output for Claude as a
+      // message. The Commands view lists them, with their output as it comes, and stops one.
+      S.runs = [];
+      S.ask = null;
+      const commandsOn = () => S.data?.commands === true;
+      const isCommand = (text) => commandsOn() && /^\s*!/.test(text);
+      const commandOf = (text) => text.replace(/^\s*!\s*/, "").trim();
+      const loadRuns = coalesced(async () => {
+        try {
+          S.runs = await api(`/api/s/${encodeURIComponent(S.sessionId)}/runs`);
+        } catch (e) {}
+        render();
+      });
+      // Every message box sends its text through here first: text that starts with ! runs as a
+      // command, tagged as the box's messages are (a thread, a question's discussion, or null for
+      // none), and the box's own send goes no further.
+      function runTyped(text, tag, box) {
+        if (!isCommand(text)) return false;
+        runCommand(commandOf(text), tag, box);
+        return true;
+      }
+      async function runCommand(command, thread, { from, clear, restore }) {
+        if (!command) return;
+        S.sending.add(from);
+        clear();
+        render();
+        try {
+          const run = await post(`/s/${encodeURIComponent(S.sessionId)}/runs`, {
+            command,
+            thread,
+          });
+          if (run?.id !== undefined && !S.runs.some((r) => r.id === run.id))
+            S.runs = [{ ...run, tail: "", size: 0 }, ...S.runs];
+        } catch (e) {
+          restore();
+          toast(
+            e.status === 403
+              ? "Commands are off for this session: turn on the threads plugin's commands setting."
+              : e.status === 409
+                ? "The session is not running, or its folder is not known."
+                : "Could not run the command.",
+          );
+        } finally {
+          S.sending.delete(from);
+          render();
+        }
+      }
+      const runState = (r) =>
+        r.lost
+          ? {
+              label: "Lost",
+              cls: "bad",
+              note: "its runner ended before the command did",
+            }
+          : !r.ended
+            ? { label: r.stopped ? "Stopping…" : "Running", cls: "on" }
+            : r.error
+              ? { label: "Could not start", cls: "bad", note: r.error }
+              : r.stopped
+                ? { label: "Stopped", cls: "" }
+                : r.signal
+                  ? { label: `Killed by signal ${r.signal}`, cls: "bad" }
+                  : {
+                      label: `Exited ${r.code}`,
+                      cls: r.code === 0 ? "ok" : "bad",
+                    };
+      // A command of this thread (or, with no thread given, of any) still running, or ended with its
+      // message not yet queued: shown where the person ran it until its message takes its place.
+      function runningHtml(thread, disc) {
+        return S.runs
+          .filter(
+            (r) =>
+              !r.message &&
+              !r.lost &&
+              (thread === undefined || r.thread === thread),
+          )
+          .reverse()
+          .map((r) => {
+            const st = runState(r);
+            const also = `<div class="also"><span class="rstate ${st.cls}">${esc(st.label)}</span><span>since ${clock(r.at)}</span><a href="#/runs">Commands</a>${r.ended ? "" : `<button type="button" class="linkish" data-act="runstop" data-id="${r.id}">Stop</button>`}</div>`;
+            const body = `<code class="cmdline">$ ${esc(r.command)}</code>${also}`;
+            return disc !== undefined
+              ? `<div class="dm mine pending" data-k="drun-${r.id}"><span class="wh"><strong>You</strong>${disc ? " · " : ""}${shortClock(r.at)}</span><span class="tx">${body}</span></div>`
+              : thread === undefined
+                ? `<div class="crow you pending" data-k="crun-${r.id}"><span class="tc0"><strong>You</strong>${clock(r.at)}</span><div class="cb">${body}</div></div>`
+                : S.phone
+                  ? `<div class="pm mine pending" data-k="run-${r.id}"><div class="hd"><strong>You</strong> · ${clock(r.at)}</div>${body}</div>`
+                  : `<div class="msg mine pending" data-k="run-${r.id}"><strong class="who">You</strong><span class="when">${clock(r.at)}</span><div class="body">${body}</div></div>`;
+          })
+          .join("");
+      }
+      const elapsed = (from, to) => {
+        const s = Math.max(0, Math.round((to - from) / 1000));
+        return s < 120
+          ? `${s} s`
+          : s < 7200
+            ? `${Math.round(s / 60)} min`
+            : `${Math.round(s / 3600)} h`;
+      };
+      function runsView() {
+        const d = S.data;
+        const cards = S.runs.map((r) => {
+          const st = runState(r);
+          const q = r.thread && questionOf(r.thread);
+          const t = r.thread && !q && threadOf(r.thread);
+          const where = q
+            ? `<a href="#/t/${esc(q.thread)}/${q.id}">${GLYPH_Q}${qnum(q)}</a>`
+            : t
+              ? `<a href="#/t/${esc(t.id)}">${GLYPH_T}${esc(t.id)}</a>`
+              : "<span>no thread</span>";
+          const took = r.ended ? ` · took ${elapsed(r.at, r.ended)}` : "";
+          const stop =
+            r.ended || r.lost
+              ? ""
+              : `<button type="button" class="btn light sm" data-act="runstop" data-id="${r.id}"${r.stopped ? ' aria-disabled="true"' : ""}>${r.stopped ? "Stopping…" : "Stop"}</button>`;
+          const log = r.size
+            ? `<a class="shlink" href="#" data-act="shared" data-path="${esc(r.log)}" title="Open the whole log">Log</a>`
+            : "";
+          return `<section class="runcard" data-k="runc-${r.id}"><div class="rhead"><code class="cmdline">$ ${esc(r.command)}</code><span class="rstate ${st.cls}">${esc(st.label)}</span>${stop}</div><div class="rmeta">${where}<span>· started ${clock(r.at)}${took}</span>${st.note ? `<span>· ${esc(st.note)}</span>` : ""}${log ? `<span>·</span>${log}` : ""}</div>${r.tail ? `<pre class="rout" data-k="rout-${r.id}" data-size="${r.size}">${esc(r.tail)}</pre>` : r.ended ? '<div class="rnone">It printed nothing.</div>' : ""}</section>`;
+        });
+        const off = commandsOn()
+          ? `<p class="muted">A message that starts with <code>!</code> runs as a shell command in <code>${esc(d.cwd || "")}</code>. When it ends, its output goes to Claude.</p>`
+          : `<p class="muted">Commands are off for this session: turn on the threads plugin's <code>commands</code> setting to run them from here.</p>`;
+        return `<div class="runs" data-k="runs"><div class="scroll" id="flow" data-k="flow-runs"><div class="rflow"><h2>Commands</h2>${off}${cards.join("") || '<p class="muted">No commands yet.</p>'}</div></div></div>`;
+      }
+      // The confirmation a `! cmd` link opens: the command, where it runs, and Run.
+      function renderCmdAsk() {
+        const host = $("#cmdask");
+        if (!host) return;
+        if (!S.ask) {
+          if (host.firstChild) host.replaceChildren();
+          return;
+        }
+        morph(
+          host,
+          `<div class="dpback" data-act="cmdcancel"></div><div class="askpop" role="dialog" aria-label="Run a command" aria-modal="true"><h2>Run this command?</h2><pre class="code"><code>${esc(S.ask.command)}</code></pre><p class="muted">in <code>${esc(S.data?.cwd || "")}</code></p><div class="askbtns"><button type="button" class="btn light" data-act="cmdcancel">Cancel</button><button type="button" class="btn" data-act="cmdrun" id="cmdrun">Run</button></div></div>`,
+        );
+      }
+      // Each command's output, as it grows, scrolled to its end.
+      const SEEN_SIZE = new Map();
+      function scrollRuns() {
+        for (const el of document.querySelectorAll("pre.rout")) {
+          const k = el.dataset.k;
+          if (SEEN_SIZE.get(k) !== el.dataset.size) {
+            SEEN_SIZE.set(k, el.dataset.size);
+            el.scrollTop = el.scrollHeight;
+          }
+        }
+      }
+
       // The session: its row, book, drafts and queued messages. The conversation, when shown, follows
       // on its own (loadTranscript), so a change to the book alone does not fetch it.
       const loadSession = coalesced(async () => {
@@ -5659,10 +6334,27 @@
         for (const [q, v] of Object.entries(S.draftsLocal))
           if (!S.draftTimers[q] && same(v, d.drafts[q]))
             delete S.draftsLocal[q];
+        // A card's sent mark lasts while its answer may still be on its way: until the question is
+        // settled, or the server has its message and the book has the answer, or the message is
+        // discarded, which gives the card back the answer as its draft, to change or send again.
+        const gone = new Set((d.discarded || []).map((m) => m.id));
+        const queued = new Set((d.outbox || []).map((m) => m.id));
         for (const q of book.questions || []) {
-          if (
-            S.sentLocal[q.id] &&
-            (q.sent !== undefined || q.status !== "open")
+          const mark = S.sentLocal[q.id];
+          if (!mark) continue;
+          if (q.status !== "open") delete S.sentLocal[q.id];
+          else if (mark.msg !== undefined && gone.has(mark.msg)) {
+            delete S.sentLocal[q.id];
+            setDraft(q, {
+              picks: mark.picks || [],
+              note: mark.note || "",
+              ...(mark.notes ? { notes: mark.notes } : {}),
+              ...draftedOn(q),
+            });
+          } else if (
+            q.sent !== undefined &&
+            mark.msg !== undefined &&
+            !queued.has(mark.msg)
           )
             delete S.sentLocal[q.id];
         }
@@ -5715,7 +6407,7 @@
           if (!S.sessionId) {
             if (
               Object.values(changed).some((k) =>
-                k.some((x) => x !== "transcript"),
+                k.some((x) => x !== "transcript" && x !== "runs"),
               )
             )
               loadList();
@@ -5723,12 +6415,15 @@
           }
           const kinds = changed[S.sessionId];
           if (!kinds) return;
-          if (kinds.some((x) => x !== "transcript")) loadSession();
+          if (kinds.some((x) => x !== "transcript" && x !== "runs"))
+            loadSession();
+          if (kinds.includes("runs")) loadRuns();
           if (kinds.includes("transcript") && S.tr.loaded) loadTranscript();
         });
         es.onopen = () => {
           if (!S.sessionId) return loadList();
           loadSession();
+          loadRuns();
           if (S.tr.loaded) loadTranscript();
         };
       }
@@ -5804,6 +6499,11 @@
         return MAIN;
       }
 
+      // Whether a question's revision number rev (1 for the revision to v2) reopened it: the version it
+      // replaced was settled.
+      const reopenedBy = (id, rev) =>
+        !!(rev && questionOf(id)?.versions?.[rev - 1]?.settled);
+
       function revisionIndex(t) {
         const n = {};
         const seen = {};
@@ -5838,7 +6538,9 @@
           case "asked":
             return `${th}${q} asked`;
           case "revised":
-            return `${th}${q} revised to v${(rev ?? 0) + 1}`;
+            return reopenedBy(e.question, rev)
+              ? `${th}${q} reopened as v${(rev ?? 0) + 1}`
+              : `${th}${q} revised to v${(rev ?? 0) + 1}`;
           case "answered":
             return `${th}${q} answered${d ? `: ${inline(d)}` : ""}`;
           case "retracted":
@@ -5870,8 +6572,39 @@
           multi: !!v.multiSelect,
           files: v.files,
           at: versionAt(q, n),
+          // How a version a revision replaced was settled, when that revision reopened the question.
+          settled: n === cur ? undefined : v.settled,
         };
       }
+
+      // The question as the version in view reads it: a replaced version that was settled before the
+      // question was reopened reads as settled, with its own answer, picks and what was sent.
+      function asViewed(q, view) {
+        const s = view.settled;
+        if (!s) return { q, sent: sentOf(q) };
+        const { picks: _p, resolution: _r, sent: _s, ...rest } = q;
+        return {
+          q: {
+            ...rest,
+            options: view.options,
+            ...(view.multi ? { multiSelect: true } : {}),
+            status: s.status,
+            ...(s.resolution === undefined ? {} : { resolution: s.resolution }),
+            ...(s.picks === undefined ? {} : { picks: s.picks }),
+          },
+          sent: s.sent,
+        };
+      }
+
+      // What a replaced, settled version came to, in one line.
+      const settledLine = (s) =>
+        s.status === "retracted"
+          ? s.resolution
+            ? `Retracted: ${s.resolution}`
+            : "Retracted"
+          : s.resolution
+            ? `Settled · ${s.resolution}`
+            : "Settled";
 
       function versionBar(q, view) {
         const opts = [];
@@ -5880,22 +6613,27 @@
             opts.push(
               `<option value="${n}"${n === view.n ? " selected" : ""}>v${n}${n === view.cur ? " · current" : ""} · ${clock(versionAt(q, n))}</option>`,
             );
-        return `<div class="verbar${view.old ? " old" : ""}"><label for="ver-${q.id}">Version</label><select id="ver-${q.id}" data-act="ver" data-q="${q.id}">${opts.join("")}</select>${view.old ? `<span class="ro">Read-only. Answers go to v${view.cur}.</span><button type="button" data-act="backv" data-q="${q.id}">Back to v${view.cur}</button>` : ""}</div>`;
+        const was = view.settled
+          ? ` v${view.n} was ${view.settled.status} before ${q.id} was reopened.`
+          : "";
+        return `<div class="verbar${view.old ? " old" : ""}"><label for="ver-${q.id}">Version</label><select id="ver-${q.id}" data-act="ver" data-q="${q.id}">${opts.join("")}</select>${view.old ? `<span class="ro">Read-only.${was} Answers go to v${view.cur}.</span><button type="button" data-act="backv" data-q="${q.id}">Back to v${view.cur}</button>` : ""}</div>`;
       }
 
       function optionsHtml(q, view) {
         const d = DRAFTS[q.id];
-        const sent = sentOf(q);
-        const done = q.status !== "open" || sent !== undefined;
+        const { q: vq, sent } = asViewed(q, view);
+        const done = vq.status !== "open" || sent !== undefined;
         const off = done || view.old || OUTIDS.has(q.id);
-        const picks = done ? answerShape(q, sent).picks : d?.picks || [];
+        const picks = done ? answerShape(vq, sent).picks : d?.picks || [];
         const stale =
           !done && !view.old && !OUTIDS.has(q.id) && isStaleDraft(q, d);
+        const notes = done ? answerShape(vq, sent).notes || {} : d?.notes || {};
         const html = view.options
           .map((o, i) => {
             const sel = picks.includes(o.label);
             const st = sel && stale;
-            return `<button type="button" class="opt${sel ? " sel" : ""}${st ? " stale" : ""}" role="${view.multi ? "checkbox" : "radio"}" aria-checked="${sel}" data-act="pick" data-q="${q.id}" data-i="${i}"${off ? ' aria-disabled="true"' : ""}><span class="mk"></span><span class="otext"><span class="oname">${esc(o.label)}${o.recommended ? '<span class="rec">Recommended</span>' : ""}</span>${o.description ? `<span class="odesc">${inlineFlat(o.description)}</span>` : ""}${st ? `<span class="ostale">Your answer, picked on ${versionOf(d.revision)}. Keep it or pick again.</span>` : ""}</span></button>`;
+            const btn = `<button type="button" class="opt${sel ? " sel" : ""}${st ? " stale" : ""}" role="${view.multi ? "checkbox" : "radio"}" aria-checked="${sel}" data-act="pick" data-q="${q.id}" data-i="${i}"${off ? ' aria-disabled="true"' : ""}><span class="mk"></span><span class="otext"><span class="oname">${esc(o.label)}${o.recommended ? '<span class="rec">Recommended</span>' : ""}</span>${o.description ? `<span class="odesc">${inlineFlat(o.description)}</span>` : ""}${st ? `<span class="ostale">Your answer, picked on ${versionOf(d.revision)}. Keep it or pick again.</span>` : ""}</span></button>`;
+            return `<div class="optw" data-k="optw-${q.id}-${i}">${btn}${optionNoteHtml(q, o, i, notes, off)}</div>`;
           })
           .join("");
         const none =
@@ -5907,11 +6645,33 @@
           : "";
       }
 
+      // An option's note: a box under it while it holds a note or the ✎ beside it opened one, read-only
+      // once the card is done; and the ✎ button, on an open card.
+      function optionNoteHtml(q, o, i, notes, off) {
+        const key = `${q.id}:${i}`;
+        const value = notes[o.label] ?? "";
+        const has = value.trim() !== "";
+        const open = !off && (has || S.onoteOpen[key]);
+        const pen = off
+          ? ""
+          : `<button type="button" class="onb${open ? " on" : ""}" data-act="onote" data-q="${q.id}" data-i="${i}" aria-label="${open ? "Note on" : "Write a note on"} ${esc(o.label)}" aria-expanded="${!!open}" title="${has ? "This option's note" : "Write a note on this option"}">✎</button>`;
+        if (off)
+          return has
+            ? `<div class="onsent"><span class="k">Note</span> ${esc(value)}</div>`
+            : "";
+        return (
+          pen +
+          (open
+            ? `<label class="sr" for="onote-${q.id}-${i}">Note on ${esc(o.label)}</label>${textBox(`id="onote-${q.id}-${i}" class="onote" rows="1" data-bind="onote:${key}" placeholder="Note on ${esc(o.label)}, sent beside it"`, value)}`
+            : "")
+        );
+      }
+
       function previewHtml(q, view) {
         const d = DRAFTS[q.id];
-        const sent = sentOf(q);
-        const done = q.status !== "open" || sent !== undefined;
-        const picks = done ? answerShape(q, sent).picks : d?.picks || [];
+        const { q: vq, sent } = asViewed(q, view);
+        const done = vq.status !== "open" || sent !== undefined;
+        const picks = done ? answerShape(vq, sent).picks : d?.picks || [];
         return view.options
           .filter((o) => o.preview && picks.includes(o.label))
           .map(
@@ -5931,8 +6691,8 @@
         '<button type="button" class="tgrip" data-drag="box" data-box="compose" aria-label="Resize message boxes (arrow keys)"></button>';
 
       function noteHtml(q, view, phone) {
-        const sent = sentOf(q);
-        const done = q.status !== "open" || sent !== undefined;
+        const { q: vq, sent } = asViewed(q, view);
+        const done = vq.status !== "open" || sent !== undefined;
         const ro = done || view.old || OUTIDS.has(q.id);
         // A note of only spaces and new lines is no draft, but stays in the box as typed.
         let value = DRAFTS[q.id]?.note || S.noteTyped[q.id] || "";
@@ -5941,13 +6701,15 @@
             ? sent.picks !== undefined
               ? sent.note || ""
               : sentWords(q, sent)
-            : "";
+            : view.settled && !vq.picks?.length
+              ? vq.resolution || ""
+              : "";
         const label = view.options.length
           ? phone
             ? "Note, or an answer in your own words"
             : "Note with your answer, or an answer in your own words"
           : "Your answer";
-        return `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label>${textBox(`id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}`, value)}${phone ? "" : `<span class="aline">${esc(answerLine(q))}</span>`}`;
+        return `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label>${textBox(`id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}`, value)}${phone ? "" : `<span class="aline">${esc(view.settled ? settledLine(view.settled) : answerLine(q))}</span>`}`;
       }
 
       function stateNote(q, st) {
@@ -5958,7 +6720,7 @@
         if (q.status === "retracted")
           return q.resolution ? `Retracted: ${q.resolution}` : "Retracted.";
         if (st.key === "held")
-          return `On hold: ${q.hold.reason}. You can still answer it.`;
+          return `On hold: ${q.hold.reason.replace(/[.!?]\s*$/, "")}. You can still answer it.`;
         return "";
       }
 
@@ -5984,7 +6746,7 @@
               );
             else if (x.event === "revised")
               out.push(
-                `<div class="dn${uf.ids.has(x.id) ? " isnew" : ""}"${dataUnread(unr ? [x.id] : [])}><b>Revised to v${(rev[x.id] ?? 0) + 1}</b> · ${clock(x.at)}${x.detail ? `<br>${inline(x.detail)}` : ""}</div>`,
+                `<div class="dn${uf.ids.has(x.id) ? " isnew" : ""}"${dataUnread(unr ? [x.id] : [])}><b>${reopenedBy(q.id, rev[x.id]) ? "Reopened as" : "Revised to"} v${(rev[x.id] ?? 0) + 1}</b> · ${clock(x.at)}${x.detail ? `<br>${inline(x.detail)}` : ""}</div>`,
               );
             else if (x.event === "answered")
               out.push(
@@ -6013,7 +6775,7 @@
               ? promptBody(x.text, { skip: q.id, about: false })
               : `<div class="prose">${mdWith(stripTagLines(x.text), x.files)}</div>`;
             out.push(
-              `<div class="dm${mine ? " mine" : ""}${isAnswer ? " answer" : ""}${!mine && uf.ids.has(x.id) ? " isnew" : ""}" data-mid="${x.id}"${dataUnread(unr ? [x.id] : [])}><span class="wh"><strong>${mine ? "You" : "Claude"}</strong>${phone ? " · " : ""}${shortClock(x.at)}</span><span class="tx">${body}</span></div>`,
+              `<div class="dm${mine ? " mine" : ""}${isAnswer ? " answer" : ""}${!mine && uf.ids.has(x.id) ? " isnew" : ""}" data-mid="${x.id}"${dataUnread(unr ? [x.id] : [])}><span class="wh"><strong>${esc(whoOf(x))}</strong>${phone ? " · " : ""}${shortClock(x.at)}</span><span class="tx">${body}</span></div>`,
             );
           }
         }
@@ -6032,14 +6794,38 @@
             );
           }
         }
+        out.push(runningHtml(q.id, phone));
         if (q.status === "open" && q.sent && !isPending(q))
           out.push('<div class="dn">Answer received by Claude</div>');
         void re;
         return { html: out.join(""), count: entries.length, unread: un.length };
       }
 
+      // A question's discussion box, on the card or the phone's discussion tab.
+      function chatBox(q, cls) {
+        const text = S.chat[q.id] || "";
+        const cmd = isCommand(text);
+        return `<div class="${cls}${cmd ? " cmd" : ""}"${cmd ? ` title="Runs as a shell command in ${esc(S.data?.cwd || "")}; its output goes to Claude when it ends."` : ""}>`;
+      }
+      function chatPlaceholder() {
+        return commandsOn()
+          ? "Chat about this question, or ! to run a command…"
+          : "Chat about this question…";
+      }
+      function chatSend(q, cls) {
+        const text = S.chat[q.id] || "";
+        const cmd = isCommand(text);
+        const bind = `chat:${q.id}`;
+        return sendButton(
+          `c:${q.id}`,
+          cls,
+          `data-act="chat" data-q="${q.id}"`,
+          cmd ? !commandOf(text) : uploading(bind),
+          cmd ? "Run" : "Send",
+        );
+      }
       function discBox(q, id) {
-        return `<div class="chat"><button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "csend", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+        return `${chatBox(q, "chat")}${filesHtml(`chat:${q.id}`)}<button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "csend")}</div>`;
       }
 
       function cardHtml(q) {
@@ -6073,6 +6859,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return (m.sub || []).find((id) => questionOf(id)?.thread === t.id);
       }
 
+      // Who a message is from, as its head says: you, Claude, or Relayed for one that came from elsewhere,
+      // whose line under it says where.
+      const whoOf = (m) =>
+        m.kind === "prompt"
+          ? "You"
+          : m.kind === "relayed"
+            ? "Relayed"
+            : "Claude";
+
       // unread: the message is unread; isNew: it was when the view opened, which keeps it bold.
       function stubHtml(m, qid, unread, isNew = unread) {
         const mine = m.kind === "prompt";
@@ -6082,7 +6877,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             .trim(),
           90,
         );
-        return `<div class="ev stub${unread || isNew ? " unr" : ""}" data-mid="${m.id}"${unread ? " data-qunread" : ""}><span>${clock(m.at)}</span><span class="evb"><i class="bul"></i><span>${mine ? "You wrote" : "Claude replied"} about ${qchip(qid)}</span><button type="button" class="stubgo" data-act="goqm" data-q="${qid}" data-m="${m.id}">${esc(words)}</button></span></div>`;
+        return `<div class="ev stub${unread || isNew ? " unr" : ""}" data-mid="${m.id}"${unread ? " data-qunread" : ""}><span>${clock(m.at)}</span><span class="evb"><i class="bul"></i><span>${mine ? "You wrote" : m.kind === "relayed" ? `A message from ${esc(m.source || "elsewhere")}` : "Claude replied"} about ${qchip(qid)}</span><button type="button" class="stubgo" data-act="goqm" data-q="${qid}" data-m="${m.id}">${esc(words)}</button></span></div>`;
       }
 
       function msgHtml(t, m, afterLine, uf) {
@@ -6095,6 +6890,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const unr = !mine && !isRead(BOOK, t, m);
         const isNew = !mine && uf?.ids.has(m.id);
         const parts = [];
+        if (m.kind === "relayed")
+          parts.push(
+            `<span>From ${esc(m.source || "elsewhere")}, not you</span>`,
+          );
         if (filed)
           parts.push(`<span>Added to this thread ${clock(filed)}</span>`);
         if (others.length)
@@ -6110,21 +6909,34 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           ? promptBody(m.text)
           : `<div class="prose">${mdWith(stripTagLines(m.text), m.files)}</div>`;
         if (S.phone)
-          return `<div class="pm${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><div class="hd"><strong>${mine ? "You" : "Claude"}</strong> · ${clock(m.at)}</div>${body}${also}</div>`;
-        return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${mine ? "You" : "Claude"}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
+          return `<div class="pm${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><div class="hd"><strong>${esc(whoOf(m))}</strong> · ${clock(m.at)}</div>${body}${also}</div>`;
+        return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${esc(whoOf(m))}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
       }
 
       // Where a message sent from the page is: still being sent to the server, queued there until the
-      // session takes it, or taken and on its way into Claude Code. While the session's hooks have not
-      // taken it, a button takes it out of the queue: they keep it there while a turn runs, and while
-      // Claude Code refuses the session's messages, as after an interrupt, with the reason.
+      // session takes it, or taken and on its way into Claude Code. While Claude works, a message goes in
+      // at the turn's next step, after the tool calls under way, and a button stops the turn so that it
+      // goes in now. While the session's hooks have not taken it, a button takes it out of the queue: they
+      // keep it there while Claude Code refuses the session's messages, as after an interrupt, with the
+      // reason.
       const outState = (m) => {
         if (m.sending) return "Sending…";
-        if (m.taken) return "Going in…";
+        const stop =
+          !S.data?.working || !S.data?.interrupts
+            ? ""
+            : S.data.interrupting || Date.now() - (S.interruptAt || 0) < 10_000
+              ? '<span class="stopping">Stopping Claude…</span>'
+              : '<button type="button" class="discard" data-act="interrupt" title="Stops Claude\'s turn, so that this message goes in now">Send interruptively</button>';
+        if (m.taken)
+          return S.data?.working
+            ? `<span>Goes in at Claude's next step, after any message typed in the terminal</span>${stop}`
+            : "Going in…";
         const discard = `<button type="button" class="discard" data-act="discard" data-out="${m.id}">Discard</button>`;
         if (S.data?.held)
           return `<span class="held">Held: Claude Code refused it (${esc(S.data.held.reason)}). ${/stopped|interrupt/i.test(S.data.held.reason) ? "Most likely a turn was interrupted: after that, Claude Code takes no plugin's message until you send one yourself, and this one goes in after that turn." : "It goes in once a turn ends."}</span>${discard}`;
-        return `<span>${S.data?.working ? "Goes in when Claude's turn ends" : "Waiting to be delivered"}</span>${discard}`;
+        return S.data?.working
+          ? `<span>Goes in at Claude's next step, after any message typed in the terminal</span>${stop}${discard}`
+          : `<span>Waiting to be delivered</span>${discard}`;
       };
 
       // A box's Send button, which says Sending, busy and inert, while its message goes to the server.
@@ -6134,13 +6946,16 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
 
       function pendingHtml(t) {
-        return OUT.filter((m) => pendingThread(m.text) === t.id)
-          .map((m) =>
-            S.phone
-              ? `<div class="pm mine pending" data-k="out-${m.id}"><div class="hd"><strong>You</strong> · ${clock(m.at)}</div>${promptBody(m.text)}<div class="also">${outState(m)}</div></div>`
-              : `<div class="msg mine pending" data-k="out-${m.id}"><strong class="who">You</strong><span class="when">${clock(m.at)}</span><div class="body">${promptBody(m.text)}<div class="also">${outState(m)}</div></div></div>`,
-          )
-          .join("");
+        return (
+          runningHtml(t.id) +
+          OUT.filter((m) => pendingThread(m.text) === t.id)
+            .map((m) =>
+              S.phone
+                ? `<div class="pm mine pending" data-k="out-${m.id}"><div class="hd"><strong>You</strong> · ${clock(m.at)}</div>${promptBody(m.text)}<div class="also">${outState(m)}</div></div>`
+                : `<div class="msg mine pending" data-k="out-${m.id}"><strong class="who">You</strong><span class="when">${clock(m.at)}</span><div class="body">${promptBody(m.text)}<div class="also">${outState(m)}</div></div></div>`,
+            )
+            .join("")
+        );
       }
 
       // A message discarded from the page, where its time puts it: dim, and marked so.
@@ -6174,8 +6989,58 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           while (gone.length && gone[0].at <= at)
             out.push(goneHtml(gone.shift()));
         };
+        // [[main]], the session as a whole, shows where the conversation was compacted.
+        const cmps =
+          t.id === MAIN
+            ? (S.data?.compactions || [])
+                .map((c) => ({ c, at: c.at ? Date.parse(c.at) : NaN }))
+                .filter((x) => !Number.isNaN(x.at))
+            : [];
+        const cmpUntil = (at) => {
+          while (cmps.length && cmps[0].at <= at) {
+            const { c, at: when } = cmps.shift();
+            flush();
+            if (
+              prev === null ? !sameDay(when, Date.now()) : !sameDay(prev, when)
+            )
+              out.push(`<div class="day">${dayFmt.format(when)}</div>`);
+            prev = when;
+            out.push(compactionHtml(c, "t"));
+          }
+        };
+        // A long thread's history keeps only its latest entries, so a question may be left whose asked
+        // event is gone. Its card goes where it was asked among the entries left: before the first,
+        // when it was asked before all of them.
+        const asked = new Set(
+          entries
+            .filter((x) => x.kind === "event" && x.event === "asked")
+            .map((x) => x.question),
+        );
+        const unplaced = BOOK.questions
+          .filter((q) => q.thread === t.id && !asked.has(q.id))
+          .sort((a, b) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
+        const askedUntil = (at) => {
+          while (unplaced.length && (unplaced[0].askedAt ?? 0) <= at) {
+            const q = unplaced.shift();
+            flush();
+            const when = q.askedAt;
+            if (
+              typeof when === "number" &&
+              (prev === null
+                ? !sameDay(when, Date.now())
+                : !sameDay(prev, when))
+            ) {
+              out.push(`<div class="day">${dayFmt.format(when)}</div>`);
+              prev = when;
+            }
+            done.add(q.id);
+            out.push(cardFn(q));
+          }
+        };
         for (const x of entries) {
           goneUntil(x.at);
+          cmpUntil(x.at);
+          askedUntil(x.at);
           if (
             prev === null ? !sameDay(x.at, Date.now()) : !sameDay(prev, x.at)
           ) {
@@ -6210,9 +7075,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
         }
         flush();
+        cmpUntil(Infinity);
         goneUntil(Infinity);
-        for (const q of BOOK.questions)
-          if (q.thread === t.id && !done.has(q.id)) out.push(cardFn(q));
+        askedUntil(Infinity);
         out.push(pendingHtml(t));
         return out.join("");
       }
@@ -6220,11 +7085,24 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function composeHtml(t) {
         const text = S.compose[t.id] || "";
         // With words in the box, Send sends them alone; with it empty, the answers.
-        const am = text.trim() ? undefined : answerMessage(BOOK, t.id, DRAFTS);
+        const bind = `compose:${t.id}`;
+        const am =
+          text.trim() || filesOf(bind).length
+            ? undefined
+            : answerMessage(BOOK, t.id, DRAFTS);
         const n = am ? am.answered.length : 0;
-        const empty = !text.trim() && !n;
-        return `<div class="compose">${BOX_GRIP}<div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="compose:${esc(t.id)}" placeholder="Chat in this thread…"`, text)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty, n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
+        const cmd = isCommand(text);
+        const empty =
+          (!text.trim() && !n && !hasFiles(bind)) || (!cmd && uploading(bind));
+        return `<div class="compose${cmd ? " cmd" : ""}">${BOX_GRIP}${cmdHint(cmd)}${filesHtml(bind)}<div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="${esc(bind)}" placeholder="${commandsOn() ? "Chat in this thread, or ! to run a command…" : "Chat in this thread…"}"`, text)}${attachButton(bind)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty || (cmd && !commandOf(text)), cmd ? "Run" : n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
       }
+
+      // Above a box that holds a command: what Run does.
+      // Keyed, so the drawing that adds or drops it keeps the box after it, which holds the focus.
+      const cmdHint = (cmd) =>
+        cmd
+          ? `<div class="cmdhint" data-k="cmdhint">Runs as a shell command in <code>${esc(S.data?.cwd || "")}</code>; its output goes to Claude when it ends. <a href="#/runs">Commands</a></div>`
+          : "";
 
       function metaLine(t) {
         const when = sameDay(t.createdAt, Date.now())
@@ -6250,6 +7128,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           t,
           unread: unreadOf(BOOK, t).length,
           derived: derivedStatus(BOOK, t),
+          // Blocked, with no question of its own waiting on the user, which comes first.
+          blocked:
+            waitingOn(BOOK, t.id).length === 0 &&
+            blockersOf(BOOK, t).length > 0,
         }));
         const hit = (r) => {
           if (!q) return true;
@@ -6274,16 +7156,23 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           (b.t.updatedAt || 0) - (a.t.updatedAt || 0);
         const rows = info.filter(hit).sort(order);
         const open = (r) => r.t.status === "open";
+        const blocked = (r) => open(r) && r.blocked;
+        const waits = (r) => open(r) && r.derived !== undefined && !r.blocked;
         return [
           {
             key: "waits",
             label: "Waits on you",
-            rows: rows.filter((r) => open(r) && r.derived !== undefined),
+            rows: rows.filter(waits),
           },
           {
             key: "work",
             label: "Claude working",
-            rows: rows.filter((r) => open(r) && r.derived === undefined),
+            rows: rows.filter((r) => open(r) && !waits(r) && !blocked(r)),
+          },
+          {
+            key: "blocked",
+            label: "Blocked",
+            rows: rows.filter(blocked),
           },
           {
             key: "closed",
@@ -6296,14 +7185,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function rowHtml(r, sel, first) {
         const t = r.t;
         const isMain = t.id === MAIN;
-        const n = isMain ? 0 : forYou(t.id);
+        const n = forYou(t.id);
         let status;
         if (isMain) {
           const opens = BOOK.threads.filter(
             (x) => x.id !== MAIN && x.status === "open",
           ).length;
           const qs = forYou();
-          status = `${plural(opens, "open thread", "open threads")} · ${plural(qs, "question", "questions")} for you`;
+          const own = statusHtml(t);
+          status = `${own ? `${own} · ` : ""}${plural(opens, "open thread", "open threads")} · ${plural(qs, "question", "questions")} for you`;
         } else status = statusHtml(t);
         const unread = r.unread > 0;
         return `<div class="row${sel ? " sel" : ""}${unread ? " unread" : ""}${first ? " firstread" : ""}" data-k="row-${esc(t.id)}"><a class="rowlink" href="#/t/${esc(t.id)}" aria-label="${esc(titleOf(t))}"${sel ? ' aria-current="page"' : ""}></a>${unread ? `<button type="button" class="dot" data-act="markread" data-id="${esc(t.id)}" title="Mark read" aria-label="Mark ${esc(titleOf(t))} read"></button><span class="sr">Unread.</span>` : '<span class="dot"></span>'}<span class="rbody"><span class="rtop"><span class="rtitle">${esc(titleOf(t))}</span><span class="age">${ago(t.updatedAt || 0)}</span></span><span class="rbot"><span class="rstatus">${status}</span>${n ? `<span class="forme">${n} for you</span>` : ""}</span></span><span class="hashtag" aria-hidden="true">${esc(t.id)}</span></div>`;
@@ -6384,6 +7274,43 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return threadOf(id);
       }
 
+      // ---------------------------------------------------------------- compactions
+      // A compaction, as a rule naming its trigger, time and the first line of what it left in Claude's
+      // context (Claude Code's summary, or a handoff that replaced it), with a button that shows the
+      // whole text. `c` is its transcript row; `where` keeps its key apart in each view.
+      function compactionHtml(c, where) {
+        const st = S.cmp[c.n] || {};
+        const ms = c.at ? Date.parse(c.at) : null;
+        const label = ["Compacted", c.trigger, ms ? clock(ms) : ""]
+          .filter(Boolean)
+          .join(" · ");
+        const body = !st.open
+          ? ""
+          : st.text !== undefined
+            ? `<div class="cmpbody prose" data-k="cmpbody-${where}-${c.n}">${md(st.text)}</div>`
+            : `<div class="cmpbody muted" data-k="cmpbody-${where}-${c.n}">${st.failed ? "The text could not be loaded." : "Loading…"}</div>`;
+        return `<div class="cmp" data-k="cmp-${where}-${c.n}" data-cmp="${c.n}"><div class="cmpbar"><span class="cmpl" title="${esc(c.summary || "")}"><strong>${esc(label)}</strong>${c.summary ? ` · ${esc(c.summary)}` : ""}</span><button type="button" class="btn light sm" data-act="compaction" data-n="${c.n}" aria-expanded="${!!st.open}">${st.open ? "Hide the text" : "Show the text"}</button></div>${body}</div>`;
+      }
+
+      async function toggleCompaction(n) {
+        const st = (S.cmp[n] ||= {});
+        st.open = !st.open;
+        render();
+        if (!st.open || st.text !== undefined || st.loading) return;
+        st.loading = true;
+        st.failed = false;
+        try {
+          const found = await api(
+            `/api/s/${encodeURIComponent(S.sessionId)}/compaction/${n}`,
+          );
+          st.text = found.text || "";
+        } catch (e) {
+          st.failed = true;
+        }
+        st.loading = false;
+        render();
+      }
+
       // ---------------------------------------------------------------- the whole conversation
       function convItems() {
         const byUuid = new Map();
@@ -6411,7 +7338,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             )
             .map((m, i) => ({
               n: i + 1,
-              kind: m.kind === "prompt" ? "prompt" : "text",
+              kind: m.kind === "reply" ? "text" : "prompt",
               text: m.text,
               uuid: m.uuid,
               ms: m.at,
@@ -6519,6 +7446,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
           const r = it.r;
           const time = r.ms ? clock(r.ms) : "";
+          if (r.kind === "compaction") {
+            out.push(compactionHtml(r, "c"));
+            continue;
+          }
           if (r.kind === "notice") {
             out.push(
               `<div class="crow note"><span class="tc0">${time}</span><div class="cb">${inline(r.text)}</div></div>`,
@@ -6555,10 +7486,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             out.push(
               `<div class="crow you pending" data-k="cout-${m.id}"><span class="tc0"><strong>You</strong>${clock(m.at)}</span><div class="cb">${promptBody(m.text, { about: false })}<div class="also">${outState(m)}</div></div></div>`,
             );
+        out.push(runningHtml());
         if (!S.tr.loaded && !items.length)
           out.push('<div class="loading">Loading the conversation…</div>');
         const text = S.convText;
-        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose">${BOX_GRIP}<div class="in"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="Write to Claude…"`, text)}</div>${sendButton("conv", "btn", 'data-act="sendconv"', !text.trim(), "Send")}</div></div></div>`;
+        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose${isCommand(text) ? " cmd" : ""}">${BOX_GRIP}${cmdHint(isCommand(text))}${filesHtml("conv")}<div class="in"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="${commandsOn() ? "Write to Claude, or ! to run a command…" : "Write to Claude…"}"`, text)}${attachButton("conv")}</div>${sendButton("conv", "btn", 'data-act="sendconv"', isCommand(text) ? !commandOf(text) : (!text.trim() && !hasFiles("conv")) || uploading("conv"), isCommand(text) ? "Run" : "Send")}</div></div></div>`;
       }
 
       // ---------------------------------------------------------------- the pages
@@ -6609,13 +7541,13 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `since ${sameDay(s, Date.now()) ? "" : new Intl.DateTimeFormat([], { weekday: "short" }).format(s) + " "}${clock(s)}`;
       }
 
-      // The plugin version the session's hooks loaded, and when it is older than the server's, the
-      // button that reloads them, in its header and in its row of the list of sessions alike. A session
-      // that named none shows nothing.
+      // The plugin version the session's hooks loaded, and when it or another plugin of the marketplace
+      // the session loaded is older than its folder holds now, the button that reloads them, in its header
+      // and in its row of the list of sessions alike. A session that named no version shows the button alone.
       function versionHtml(s) {
         const button = reloadHtml(s);
         if (!s.version) return button;
-        if (!s.behind)
+        if (!s.versionBehind)
           return `<span class="sver">threads ${esc(s.version)}</span>${button}`;
         // Beside the button, the version in the warning colour says enough; alone it says what to do.
         // Without the button (hooks too old to reload from here), it says how to bring it up to date.
@@ -6642,7 +7574,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (isReloading(s))
           return `<span class="sreload pending" role="status" title="The session reloads its plugins once its turn ends">Reloading when idle…</span>`;
         if (!s.behind || !s.reloads) return "";
-        return `<button type="button" class="sreload behind" data-act="reload" data-s="${esc(s.session)}" title="Run /reload-plugins in this session once it is idle">Reload plugins</button>`;
+        const names = (s.behindPlugins || []).join(", ");
+        return `<button type="button" class="sreload behind" data-act="reload" data-s="${esc(s.session)}" title="Run /reload-plugins in this session once it is idle${names ? `: newer versions of ${esc(names)} are installed` : ""}">Reload plugins</button>`;
       }
       // Takes a message out of the outbox, so that it never goes in, unless the session's hooks took it
       // first.
@@ -6661,6 +7594,19 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
         } catch {
           toast("Could not discard the message.");
+        }
+      }
+      // Stops Claude's running turn, so that the messages waiting for its next step go in now. The button
+      // says Stopping Claude… until the session takes the request, or for a few seconds.
+      async function askInterrupt() {
+        S.interruptAt = Date.now();
+        render();
+        try {
+          await post(`/s/${encodeURIComponent(S.sessionId)}/interrupt`, {});
+        } catch {
+          S.interruptAt = 0;
+          toast("Could not stop Claude's turn.");
+          render();
         }
       }
       async function askReload(session) {
@@ -6683,9 +7629,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function desktopPage() {
         const d = S.data;
         const meta = [d.cwd, startedText()].filter(Boolean).join(" · ");
-        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button></div><div class="hright">${workingHtml()}${themeHtml()}</div></header>`;
+        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}</div><div class="hright">${workingHtml()}${themeHtml()}</div></header>`;
         if (S.route.conv)
           return `<div class="shell" data-k="shell">${header}${convHtml()}</div>`;
+        if (S.route.runs)
+          return `<div class="shell" data-k="shell">${header}${runsView()}</div>`;
         const t = selectedThread();
         return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span><span class="grip"></span></button>${t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet.</div></main>'}</div></div>`;
       }
@@ -6728,7 +7676,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function phoneInbox() {
         const d = S.data;
         const groups = listHtml(null);
-        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${themeHtml()}</span></div><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a></div></div>`;
+        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${themeHtml()}</span></div><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}</div></div>`;
       }
 
       function phoneThread(t) {
@@ -6762,7 +7710,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const body =
           tab === "q"
             ? `<div class="scroll" id="flow" data-k="qtab">${note ? `<div class="cnote">${esc(note)}</div>` : ""}<div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}" style="overflow:visible">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${noteHtml(q, view, true)}</div></div></div><div class="sendbar"><span class="aline">${esc(answerLine(q))}</span>${send}</div>`
-            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div><div class="chatbar"><label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="Chat about this question…"`, S.chat[q.id] || "")}${sendButton(`c:${q.id}`, "btn", `data-act="chat" data-q="${q.id}"`, false, "Send")}</div>`;
+            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div>${chatBox(q, "chatbar")}${filesHtml(`chat:${q.id}`)}<label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "btn")}</div>`;
         return `<div class="ph qscreen" data-k="ph-q" style="--sbg:${st.sbg};--sfg:${st.sfg}"><header class="qhead"><a class="back" href="#/t/${esc(t.id)}">${BACK}${GLYPH_T}${esc(t.id)}</a><span class="row2"><span><span class="qn" style="display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-weight:500;color:var(--ox)">${GLYPH_Q}${qnum(q)}</span> · asked ${clock(q.askedAt)}</span><span class="slabel" style="text-align:right">${esc(st.label)}</span></span><div class="tabs" role="group" aria-label="Show"><button type="button" data-act="tab" data-v="q" aria-pressed="${tab === "q"}">Question</button><button type="button" data-act="tab" data-v="d" aria-pressed="${tab === "d"}">Discussion${disc.unread ? ` · <span class="new">${disc.unread} new</span>` : ""}</button></div></header>${body}</div>`;
       }
 
@@ -6773,6 +7721,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function phonePage() {
         const r = S.route;
         if (r.conv) return phoneConv();
+        if (r.runs)
+          return `<div class="ph" data-k="ph-runs" style="background:var(--read)"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a></header>${runsView()}</div>`;
         const t = r.thread && threadOf(r.thread);
         if (!t) return phoneInbox();
         const q = r.q && questionOf(r.q);
@@ -6800,7 +7750,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             const opens = BOOK.threads.filter(
               (x) => x.id !== MAIN && x.status === "open",
             ).length;
-            status = `${plural(opens, "open thread", "open threads")} · ${plural(forYou(), "question", "questions")} for you`;
+            status = `${status ? `${status} · ` : ""}${plural(opens, "open thread", "open threads")} · ${plural(forYou(), "question", "questions")} for you`;
           }
           return {
             label: `Preview of ${t.id}`,
@@ -6870,10 +7820,12 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const olds = [...from.childNodes];
         const news = [...to.childNodes];
         const byKey = new Map();
-        for (const o of olds) {
+        const at = new Map();
+        olds.forEach((o, i) => {
           const k = keyOf(o);
           if (k) byKey.set(k, o);
-        }
+          at.set(o, i);
+        });
         const used = new Set();
         const placed = [];
         let cursor = 0;
@@ -6883,6 +7835,12 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           if (k) {
             match = byKey.get(k) || null;
             if (match && used.has(match)) match = null;
+            // Unkeyed nodes after a keyed one match only old nodes after its match. Matched by position
+            // across it, they would reuse old nodes from before it when fewer stand before it now (a
+            // thread at its history bound loses its oldest entry with each new one), and the placement
+            // below would move the keyed node itself: a card moved out and back loses the focus of the
+            // box typed in and its scroll.
+            if (match) cursor = Math.max(cursor, at.get(match) + 1);
           } else {
             while (
               cursor < olds.length &&
@@ -6947,8 +7905,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       // ---------------------------------------------------------------- routes
       function parseRoute() {
         const p = location.hash.replace(/^#\/?/, "").split("/");
-        const r = { conv: false, thread: null, q: null, m: null };
+        const r = { conv: false, runs: false, thread: null, q: null, m: null };
         if (p[0] === "conv") r.conv = true;
+        else if (p[0] === "runs") r.runs = true;
         else if (p[0] === "t" && p[1]) {
           r.thread = decodeURIComponent(p[1]);
           for (const x of p.slice(2)) {
@@ -6965,6 +7924,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function viewKey() {
         const r = S.route;
         if (r.conv) return `conv|${S.tr.loaded}`;
+        if (r.runs) return "runs";
         const t = S.phone ? r.thread && threadOf(r.thread) : selectedThread();
         if (!t) return "inbox";
         return `t|${t.id}|${S.phone ? r.q || "" : ""}`;
@@ -6976,7 +7936,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const old = S.route;
         S.route = parseRoute();
         if (S.route.thread) S.lastThread = S.route.thread;
-        if (old.thread !== S.route.thread || old.conv !== S.route.conv) {
+        if (
+          old.thread !== S.route.thread ||
+          old.conv !== S.route.conv ||
+          old.runs !== S.route.runs
+        ) {
           S.uf = {};
           S.scrolled = null;
           closePeekNow();
@@ -7054,6 +8018,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         renderPeek();
         renderDiffPop();
         renderShared();
+        renderCmdAsk();
+        scrollRuns();
         measureCharts();
         if (S.sessionId && S.data) {
           const key = viewKey();
@@ -7344,7 +8310,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 
       // ---------------------------------------------------------------- drafts, answers and messages
       function setDraft(q, nd) {
-        const empty = !nd.picks.length && !(nd.note || "").trim() && !nd.none;
+        const empty =
+          !nd.picks.length &&
+          !(nd.note || "").trim() &&
+          !nd.none &&
+          !Object.values(nd.notes || {}).some((n) => n.trim());
         S.draftsLocal[q.id] = empty ? null : nd;
         clearTimeout(S.draftTimers[q.id]);
         S.draftTimers[q.id] = setTimeout(async () => {
@@ -7357,6 +8327,13 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           } catch (e) {}
         }, 600);
       }
+      // A draft with its picks about to change: all it holds but the picks, None of the above and the
+      // version they were made on, which the change sets anew. Spread, so that a field a draft gains is
+      // kept.
+      const pickedAnew = (d) => {
+        const { picks: _, none: __, revision: ___, ...rest } = d;
+        return { note: "", ...rest };
+      };
       function pick(q, i) {
         const view = qView(q);
         if (isLocked(q) || view.old) return;
@@ -7369,15 +8346,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             ? d.picks.filter((p) => p !== o.label)
             : [...d.picks, o.label];
         else picks = d.picks.includes(o.label) ? [] : [o.label];
-        setDraft(q, { picks, note: d.note || "", ...draftedOn(q) });
+        setDraft(q, { ...pickedAnew(d), picks, ...draftedOn(q) });
         render();
       }
       function pickNone(q) {
         if (isLocked(q) || qView(q).old) return;
         const d = DRAFTS[q.id] || { picks: [], note: "" };
         setDraft(q, {
+          ...pickedAnew(d),
           picks: [],
-          note: d.note || "",
           ...(d.none ? {} : { none: true }),
           ...draftedOn(q),
         });
@@ -7397,9 +8374,48 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         setDraft(q, {
           picks,
           note: value,
+          ...notesOf(old),
           ...(old?.none ? { none: true } : {}),
           ...rev,
         });
+      }
+      // A draft's option notes as fields to spread into another: none when it has none.
+      const notesOf = (d) =>
+        d?.notes && Object.keys(d.notes).length ? { notes: d.notes } : {};
+      // The note on option i of q, as typed: an empty one is dropped from the draft.
+      function editOptionNote(q, i, value) {
+        const view = qView(q);
+        if (isLocked(q) || view.old) return;
+        const o = view.options[i];
+        if (!o) return;
+        const old = DRAFTS[q.id];
+        const picks = old?.picks || [];
+        const { [o.label]: _, ...rest } = old?.notes || {};
+        const notes = value === "" ? rest : { ...rest, [o.label]: value };
+        const rev =
+          picks.length && old
+            ? old.revision !== undefined
+              ? { revision: old.revision }
+              : {}
+            : draftedOn(q);
+        setDraft(q, {
+          picks,
+          note: old?.note || "",
+          ...notesOf({ notes }),
+          ...(old?.none ? { none: true } : {}),
+          ...rev,
+        });
+      }
+      // ✎ beside an option: opens its note box and puts the cursor there, or closes an empty one.
+      function toggleOptionNote(q, i) {
+        const key = `${q.id}:${i}`;
+        const o = qView(q).options[i];
+        const has = (DRAFTS[q.id]?.notes?.[o?.label] ?? "").trim() !== "";
+        if (S.onoteOpen[key] && !has) delete S.onoteOpen[key];
+        else S.onoteOpen[key] = true;
+        render();
+        if (S.onoteOpen[key] || has)
+          document.querySelector(`[data-bind="onote:${key}"]`)?.focus();
       }
 
       let toastTimer;
@@ -7412,12 +8428,20 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
       // Sends a message, and shows it from the press on: it is listed as Sending, its box is emptied
       // (`clear`) and its Send button says Sending while the server takes it, then it waits to be
-      // delivered under the server's id. A send that fails is taken back, `restore` puts back what
-      // `clear` took, and a toast says so. `from` names the box it came from, whose button waits.
+      // delivered under the server's id, which `queued` is told. A send that fails is taken back,
+      // `restore` puts back what `clear` took, and a toast says so. `from` names the box it came from,
+      // whose button waits.
       let localSeq = 0;
       async function queue(
         text,
-        { from, clear = () => {}, restore = () => {}, failed },
+        {
+          from,
+          clear = () => {},
+          restore = () => {},
+          queued = () => {},
+          failed,
+          answered,
+        },
       ) {
         const local = {
           id: `l${++localSeq}`,
@@ -7432,10 +8456,13 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         try {
           const m = await post(
             `/s/${encodeURIComponent(S.sessionId)}/messages`,
-            { text },
+            answered?.length ? { text, answered } : { text },
           );
           local.sending = false;
-          if (m?.id !== undefined) local.id = m.id;
+          if (m?.id !== undefined) {
+            local.id = m.id;
+            queued(m.id);
+          }
           if (typeof m?.at === "number") local.at = m.at;
           return m;
         } catch (e) {
@@ -7456,14 +8483,19 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             at,
             picks: a.picks,
             ...(a.note ? { note: a.note } : {}),
+            ...(a.notes ? { notes: a.notes } : {}),
           };
           S.draftsLocal[a.id] = null;
           delete S.noteTyped[a.id];
+          for (const k of Object.keys(S.onoteOpen))
+            if (k.startsWith(`${a.id}:`)) delete S.onoteOpen[k];
           clearTimeout(S.draftTimers[a.id]);
           delete S.draftTimers[a.id];
         }
       }
-      // Answers sent from drafts: the cards lock at once, and a failed send gives the drafts back.
+      // Answers sent from drafts: the cards lock at once, and a failed send gives the drafts back. Each
+      // card's mark names the outbox message that carries its answer, so that a discard of that message
+      // unlocks the card (prune).
       function answersFrom(am) {
         const before = am.answered.map((a) => [
           a.id,
@@ -7471,7 +8503,18 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           S.draftsLocal[a.id],
         ]);
         return {
+          // The picks and notes each answer was made of, which the hooks keep as sent.
+          answered: am.answered.map(({ id, picks, note, notes }) => ({
+            id,
+            picks,
+            ...(note ? { note } : {}),
+            ...(notes ? { notes } : {}),
+          })),
           clear: (at) => markSentLocal(am.answered, at),
+          queued: (msg) => {
+            for (const a of am.answered)
+              if (S.sentLocal[a.id]) S.sentLocal[a.id].msg = msg;
+          },
           restore: () => {
             for (const [id, sent, draft] of before) {
               if (sent === undefined) delete S.sentLocal[id];
@@ -7487,19 +8530,44 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (isSending(from)) return;
         // A typed message goes alone; the answers wait for a Send with the box empty.
         const typed = (S.compose[id] || "").trim();
-        const am = typed ? undefined : answerMessage(BOOK, id, DRAFTS);
-        if (!typed && !am) return;
+        const kept = S.compose[id];
+        const bind = `compose:${id}`;
+        const box = {
+          from,
+          clear: () => (S.compose[id] = ""),
+          restore: () => (S.compose[id] = kept),
+        };
+        if (runTyped(typed, id === MAIN ? null : id, box)) return;
+        const am =
+          typed || filesOf(bind).length
+            ? undefined
+            : answerMessage(BOOK, id, DRAFTS);
         if (am)
           return queue(am.text, {
             from,
             ...answersFrom(am),
             failed: "Could not send the answers.",
           });
-        const kept = S.compose[id];
-        return queue(`[[${id}]] ${typed}`, {
-          from,
-          clear: () => (S.compose[id] = ""),
-          restore: () => (S.compose[id] = kept),
+        return sendWithFiles(bind, typed, (t) => `[[${id}]] ${t}`, box);
+      }
+      // A box's message: its text with a link to each file attached to it below, sent, and both cleared,
+      // or both given back when the send fails. Nothing goes while a file still uploads.
+      function sendWithFiles(bind, text, wrap, box) {
+        if (uploading(bind))
+          return toast("Wait until the files finish uploading.");
+        const full = withFiles(bind, text);
+        if (!full) return;
+        const files = S.files[bind];
+        return queue(wrap(full), {
+          from: box.from,
+          clear: () => {
+            box.clear();
+            delete S.files[bind];
+          },
+          restore: () => {
+            box.restore();
+            S.files[bind] = files;
+          },
           failed: "Could not send the message.",
         });
       }
@@ -7520,26 +8588,109 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (isSending(from)) return;
         const kept = S.chat[qid] || "";
         const text = kept.trim();
-        if (!text) return;
-        return queue(`[[${qid}]] ${text}`, {
+        const bind = `chat:${qid}`;
+        if (!text && !filesOf(bind).length) return;
+        const box = {
           from,
           clear: () => (S.chat[qid] = ""),
           restore: () => (S.chat[qid] = kept),
-          failed: "Could not send the message.",
-        });
+        };
+        if (runTyped(text, qid, box)) return;
+        return sendWithFiles(bind, text, (t) => `[[${qid}]] ${t}`, box);
       }
       function sendConv() {
         if (isSending("conv")) return;
         const kept = S.convText;
         const text = kept.trim();
-        if (!text) return;
-        return queue(text, {
+        if (!text && !filesOf("conv").length) return;
+        const box = {
           from: "conv",
           clear: () => (S.convText = ""),
           restore: () => (S.convText = kept),
-          failed: "Could not send the message.",
-        });
+        };
+        if (runTyped(text, null, box)) return;
+        return sendWithFiles("conv", text, (t) => t, box);
       }
+
+      // ---------------------------------------------------------------- attachments
+      // Files the person attaches to a message box, with its button, by dropping them on the page or by
+      // pasting them into the box. Each uploads at once into the session's shared folder (uploads/), shows
+      // as a chip above the box, and goes with the box's next message as a link: an image, a video or a
+      // sound draws in the message, and any other file opens in the file browser. By the box's data-bind.
+      S.files = {};
+      const UPLOAD_MAX = 100 * 2 ** 20;
+      const INLINE_PATH =
+        /\.(png|jpe?g|gif|webp|avif|svg|bmp|mp4|m4v|webm|mov|ogv|mp3|wav|ogg|oga|m4a|flac|opus)$/i;
+      let fileSeq = 0;
+      const filesOf = (bind) => S.files[bind] || [];
+      const uploading = (bind) =>
+        filesOf(bind).some((f) => !f.path && !f.error);
+      const hasFiles = (bind) => filesOf(bind).some((f) => f.path);
+      function withFiles(bind, text) {
+        const links = filesOf(bind)
+          .filter((f) => f.path)
+          .map(
+            (f) =>
+              `${INLINE_PATH.test(f.path) ? "!" : ""}[${f.name.replace(/[[\]\n]/g, "")}](shared:${f.path})`,
+          );
+        return [text.trim(), links.join("\n")].filter(Boolean).join("\n\n");
+      }
+      function attach(bind, files) {
+        for (const file of files) {
+          const f = {
+            id: ++fileSeq,
+            name: file.name || "pasted file",
+            size: file.size,
+          };
+          S.files[bind] = [...filesOf(bind), f];
+          if (file.size > UPLOAD_MAX) {
+            f.error = "over 100 MiB";
+            continue;
+          }
+          fetch(
+            `/s/${encodeURIComponent(S.sessionId)}/uploads?name=${encodeURIComponent(f.name)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: file,
+            },
+          )
+            .then(async (r) => {
+              if (!r.ok)
+                throw Object.assign(new Error(String(r.status)), {
+                  status: r.status,
+                });
+              f.path = (await r.json()).path;
+            })
+            .catch((e) => {
+              f.error = e.status === 413 ? "over 100 MiB" : "upload failed";
+            })
+            .finally(render);
+        }
+        render();
+      }
+      // The box a dropped file goes to: the one it was dropped on, else the view's own message box.
+      function dropBox(el) {
+        const box = el?.closest?.(".compose, .chat, .chatbar");
+        return (
+          box
+            ? box.querySelector("textarea[data-bind]")
+            : document.querySelector("#compose, #compose-conv")
+        )?.dataset.bind;
+      }
+      // The chips of a box's files, keyed, so the drawing that adds them keeps the box below them.
+      function filesHtml(bind) {
+        const fs = filesOf(bind);
+        if (!fs.length) return "";
+        return `<div class="files" data-k="files-${esc(bind)}">${fs
+          .map(
+            (f) =>
+              `<span class="file${f.error ? " bad" : f.path ? "" : " up"}" title="${esc(f.path ? `shared:${f.path}` : f.name)}">${CLIP}<span class="fname">${esc(f.name)}</span><span class="fsize">${f.error ? esc(f.error) : f.path ? sizeText(f.size) : "uploading…"}</span><button type="button" class="fdrop" data-act="unattach" data-box="${esc(bind)}" data-id="${f.id}" aria-label="Remove ${esc(f.name)}">×</button></span>`,
+          )
+          .join("")}</div>`;
+      }
+      const attachButton = (bind) =>
+        `<button type="button" class="attach" data-act="attach" data-box="${esc(bind)}" aria-label="Attach files" title="Attach files (or drop or paste them here)">${CLIP}</button>`;
 
       // ---------------------------------------------------------------- previews
       let peekTimer;
@@ -7661,9 +8812,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             go(
               el.dataset.v === "conv"
                 ? "#/conv"
-                : S.lastThread
-                  ? `#/t/${S.lastThread}`
-                  : "#/",
+                : el.dataset.v === "runs"
+                  ? "#/runs"
+                  : S.lastThread
+                    ? `#/t/${S.lastThread}`
+                    : "#/",
             );
             break;
           case "nextunread":
@@ -7693,6 +8846,59 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "sharedsrc":
             if (S.shared) S.shared.source = !S.shared.source;
             render();
+            break;
+          case "cmdask":
+            e.preventDefault();
+            // Its output goes where the link is: a question's discussion, else the thread shown.
+            S.ask = {
+              command: el.dataset.cmd,
+              thread:
+                el.closest("[data-disc]")?.dataset.disc ??
+                (S.route.conv || S.route.runs ? null : selectedThreadId()),
+            };
+            if (S.ask.thread === MAIN) S.ask.thread = null;
+            render();
+            setTimeout(() => $("#cmdrun")?.focus(), 0);
+            break;
+          case "attach": {
+            const pick = $("#filepick");
+            pick.dataset.box = el.dataset.box;
+            pick.value = "";
+            pick.click();
+            break;
+          }
+          case "unattach": {
+            const id = Number(el.dataset.id);
+            S.files[el.dataset.box] = filesOf(el.dataset.box).filter(
+              (f) => f.id !== id,
+            );
+            render();
+            break;
+          }
+          case "cmdcancel":
+            S.ask = null;
+            render();
+            break;
+          case "cmdrun": {
+            const ask = S.ask;
+            S.ask = null;
+            if (ask)
+              runCommand(ask.command, ask.thread, {
+                from: "ask",
+                clear: () => {},
+                restore: () => {},
+              });
+            render();
+            break;
+          }
+          case "runstop":
+            if (el.getAttribute("aria-disabled") === "true") break;
+            post(
+              `/s/${encodeURIComponent(S.sessionId)}/runs/${el.dataset.id}/stop`,
+              {},
+            )
+              .then(() => loadRuns())
+              .catch(() => toast("Could not stop the command."));
             break;
           case "chartdata":
             if (CHART_DATA.has(el.dataset.id)) CHART_DATA.delete(el.dataset.id);
@@ -7762,6 +8968,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "none":
             if (q) pickNone(q);
             break;
+          case "onote":
+            if (q) toggleOptionNote(q, +el.dataset.i);
+            break;
           case "backv":
             delete S.ver[el.dataset.q];
             render();
@@ -7780,6 +8989,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "discard":
             discardOut(Number(el.dataset.out));
             break;
+          case "interrupt":
+            askInterrupt();
+            break;
           case "reload":
             // In the list of sessions the button sits in its row's link, which it must not follow.
             e.preventDefault();
@@ -7792,6 +9004,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "tools":
             S.tools = !S.tools;
             render();
+            break;
+          case "compaction":
+            toggleCompaction(Number(el.dataset.n));
             break;
           case "notices":
             S.notices = !S.notices;
@@ -7816,6 +9031,35 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           render();
         }
       });
+      // Files picked with a box's attach button, dropped on the page or pasted into a box.
+      $("#filepick").addEventListener("change", (e) => {
+        const pick = e.target;
+        if (pick.files.length && pick.dataset.box)
+          attach(pick.dataset.box, [...pick.files]);
+      });
+      const carriesFiles = (e) =>
+        [...(e.dataTransfer?.types || [])].includes("Files");
+      document.addEventListener("dragover", (e) => {
+        if (!carriesFiles(e)) return;
+        // A file dropped anywhere is the page's to take: the browser would leave the page to show it.
+        e.preventDefault();
+        e.dataTransfer.dropEffect = dropBox(e.target) ? "copy" : "none";
+      });
+      document.addEventListener("drop", (e) => {
+        if (!carriesFiles(e)) return;
+        e.preventDefault();
+        const bind = dropBox(e.target);
+        if (bind && e.dataTransfer.files.length)
+          attach(bind, [...e.dataTransfer.files]);
+      });
+      document.addEventListener("paste", (e) => {
+        const bind = e.target?.dataset?.bind || "";
+        if (!/^(compose:|chat:|conv$)/.test(bind)) return;
+        const files = [...(e.clipboardData?.files || [])];
+        if (!files.length) return;
+        e.preventDefault();
+        attach(bind, files);
+      });
       document.addEventListener("input", (e) => {
         const el = e.target;
         const b = el.dataset?.bind;
@@ -7830,6 +9074,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         else if (kind === "note") {
           const q = questionOf(id);
           if (q) editNote(q, el.value);
+        } else if (kind === "onote") {
+          const [qid, i] = id.split(":");
+          const q = questionOf(qid);
+          if (q) editOptionNote(q, +i, el.value);
         }
         if (el.tagName === "TEXTAREA") autosize(el);
         rerender();
@@ -7846,6 +9094,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         ) {
           e.preventDefault();
           return nextUnread();
+        }
+        if (e.key === "Escape" && S.ask) {
+          S.ask = null;
+          return render();
         }
         if (e.key === "Escape" && S.diffPop !== null) return closePop();
         if (e.key === "Escape" && S.shared !== null) return closeShared(false);
@@ -7872,8 +9124,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         const b = el.dataset?.bind || "";
         // Every message box sends on Enter, as Claude Code's prompt does, and starts a new line on
-        // Shift-Enter. An answer's note waits for Send answers instead.
-        if (e.key === "Enter" && !e.isComposing && !e.shiftKey) {
+        // Shift-Enter. On a touch screen, whose keyboard has no Shift-Enter, Enter starts a new line and
+        // the Send button sends. Ctrl-Enter or Cmd-Enter sends on either. An answer's note waits for
+        // Send answers instead.
+        const sends =
+          e.key === "Enter" &&
+          !e.isComposing &&
+          !e.shiftKey &&
+          (e.ctrlKey || e.metaKey || !matchMedia("(pointer: coarse)").matches);
+        if (sends) {
           if (b.startsWith("chat:")) {
             e.preventDefault();
             sendChat(b.slice(5));

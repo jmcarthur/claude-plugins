@@ -34,6 +34,8 @@ function world(on: On) {
     filled: [] as string[],
     // The origin of each prompt submitted, and the context the hooks attached to it.
     origins: [] as unknown[],
+    // Each prompt's wait: false lets it join the running turn.
+    waits: [] as (boolean | undefined)[],
     contexts: [] as (readonly string[] | undefined)[],
     // While set, a prompt a plugin sends as the person's waits for it, as one sent over a running turn does.
     hold: undefined as Promise<void> | undefined,
@@ -86,6 +88,7 @@ function world(on: On) {
     if (e.origin?.kind === "plugin" && seen.stopped !== undefined)
       return { drop: seen.stopped };
     seen.prompts.push(e.text);
+    seen.waits.push(e.wait);
     seen.origins.push(e.origin);
     seen.contexts.push(e.context);
     return { text: e.text, context: e.context };
@@ -214,12 +217,71 @@ test("the session names the plugin version it loaded in the store, and a session
   expect(store.get(`version:${ID}`)).toBe("1.4.0");
   // And that these hooks run a reload the page asks for.
   expect(store.get(`reloads:${ID}`)).toBe(true);
+  // The commands setting is off unless the user turns it on: the page may run no command here.
+  expect(store.get(`commands:${ID}`)).toBe(false);
   await $.session.end({ reason: "clear" } as never);
   seen.sessionId = "session-2";
   await $.turn.start({ turnId: "turn-1" } as never);
   expect(store.get("version:session-2")).toBe("1.4.0");
   // The manifest is read once: a later write on disk is not the code this module runs.
   expect(read.filter((p) => p.endsWith("plugin.json"))).toHaveLength(1);
+});
+
+test("the session names the versions of the plugins its marketplace folder holds, and names them again after /reload-plugins", async ($, on) => {
+  const { store } = world(on);
+  const versions: Record<string, string> = { tidy: "0.5.0", runway: "2.1.0" };
+  on("fs.read", async ($, e) => {
+    if (e.path.endsWith("/.claude-plugin/marketplace.json"))
+      return {
+        value: JSON.stringify({
+          plugins: [
+            { name: "threads", source: "./threads" },
+            { name: "tidy", source: "./tidy" },
+            { name: "runway", source: "./runway" },
+            { name: "outside", source: "../outside" },
+            { name: "remote", source: { source: "github", repo: "a/b" } },
+          ],
+        }),
+      } as never;
+    const sibling = /\/(\w+)\/\.claude-plugin\/plugin\.json$/.exec(e.path);
+    if (sibling && sibling[1] in versions)
+      return {
+        value: JSON.stringify({
+          name: sibling[1],
+          version: versions[sibling[1]],
+        }),
+      } as never;
+    if (e.path.endsWith("/.claude-plugin/plugin.json"))
+      return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+    throw new Error("no such file");
+  });
+  on("command.run", async () => ({ text: "" }) as never);
+  await start($);
+  for (let i = 0; i < 50 && !store.has(`plugins:${ID}`); i++) await wait(10);
+  expect(store.get(`plugins:${ID}`)).toEqual({
+    threads: "1.4.0",
+    tidy: "0.5.0",
+    runway: "2.1.0",
+  });
+  versions.tidy = "0.6.0";
+  await $.command.run({ command: "reload-plugins", args: "" } as never);
+  expect(store.get(`plugins:${ID}`)).toEqual({
+    threads: "1.4.0",
+    tidy: "0.6.0",
+    runway: "2.1.0",
+  });
+});
+
+test("a plugin with no marketplace.json beside it names its own version alone", async ($, on) => {
+  const { store } = world(on);
+  on("fs.read", async ($, e) => {
+    if (e.path.endsWith("/.claude-plugin/marketplace.json"))
+      throw new Error("no such file");
+    return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+  });
+  await start($);
+  for (let i = 0; i < 50 && !store.has(`plugins:${ID}`); i++) await wait(10);
+  expect(store.get(`plugins:${ID}`)).toEqual({ threads: "1.4.0" });
 });
 
 test("the session's shared folder is made at its start, named in a section of the system prompt, and a link into it opens the file from the terminal", async ($, on) => {
@@ -330,6 +392,27 @@ test("a person's prompt brings each section that changed since the session's sys
   expect(await sent("again", "p6")).toEqual([]);
 });
 
+test(
+  "with the commands setting on, the store lets the server run the page's commands, and the system prompt says how",
+  { options: { commands: true } },
+  async ($, on) => {
+    const { store } = world(on);
+    on("fs.read", async ($, e) => {
+      if (!e.path.endsWith("/.claude-plugin/plugin.json"))
+        throw new Error("no such file");
+      return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+    });
+    on("prompt.compose", async () => ({ sections: [] }));
+    await start($);
+    for (let i = 0; i < 50 && !store.has(`commands:${ID}`); i++) await wait(10);
+    expect(store.get(`commands:${ID}`)).toBe(true);
+    await prompt($, "hello", "p1");
+    expect(Object.keys(store.get(`sections:${ID}`) as object)).toContain(
+      "threads:commands",
+    );
+  },
+);
+
 test("AskUserQuestion is refused in the main session and left alone in a subagent", async ($, on) => {
   world(on);
   await start($);
@@ -344,6 +427,148 @@ test("AskUserQuestion is refused in the main session and left alone in a subagen
     agentId: "a1",
   } as never);
   expect(JSON.stringify(sub)).not.toContain("mcp__threads__ask");
+});
+
+test("recall gives a digest written by a model call of the plugin's from the thread's own history, or its entries as written", async ($, on) => {
+  world(on);
+  const asked: { model?: string; prompt: string; system: string }[] = [];
+  on("model.complete", async ($, e) => {
+    asked.push({
+      model: e.model,
+      prompt: String(e.prompt),
+      system: String(e.system),
+    });
+    return {
+      value: {
+        isAnswered: true,
+        text: "It plans the parser. [01-01 00:00] The user wants it short.",
+        usage: {},
+        model: "claude-sonnet-x",
+      },
+    } as never;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Parser plan",
+    summary: "Plan the parser rewrite.",
+    status: "Writing the plan.",
+  } as never);
+  const digest = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "plan",
+      question: "How short?",
+    } as never),
+  );
+  expect(digest).toContain("Digest of [[plan]]");
+  expect(digest).toContain("The user wants it short.");
+  expect(asked[0].model).toBe("sonnet");
+  expect(asked[0].prompt).toContain("Question: How short?");
+  await $.tool.call({
+    tool: "mcp__threads__recall",
+    thread: "plan",
+    model: "haiku",
+  } as never);
+  expect(asked[1].model).toBe("haiku");
+  expect(asked[0].system).toContain("At most 600 words.");
+  await $.tool.call({
+    tool: "mcp__threads__recall",
+    thread: "plan",
+    words: 99_999,
+  } as never);
+  expect(asked[2].system).toContain("At most 2000 words.");
+  expect(asked[0].prompt).toContain(
+    "[[plan]] Parser plan (open: Writing the plan.)",
+  );
+  const verbatim = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "plan",
+      verbatim: true,
+    } as never),
+  );
+  expect(verbatim).toContain("Summary: Plan the parser rewrite.");
+  expect(verbatim).toContain("That is its whole history.");
+  expect(asked).toHaveLength(3);
+  const none = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "nope",
+    } as never),
+  );
+  expect(none).toContain("No thread [[nope]]");
+});
+
+test("a message from another session is kept for Claude to file, says so in its context, and once filed shows in recall as not the user's", async ($, on) => {
+  const { seen } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "notes",
+    title: "Option notes",
+    status: "Building notes.",
+  } as never);
+  const text =
+    "They did not approve the override idea. Please don't build that one.";
+  await $.prompt.submit({ text, origin: { kind: "peer" } } as never);
+  await $.session.append({
+    message: { type: "user", role: "user", content: [{ type: "text", text }] },
+    door: "prompt",
+    origin: { kind: "peer" },
+    uuid: "peer-1",
+  } as never);
+  expect(seen.contexts.flat().join("\n")).toContain(
+    "This message came from another Claude session, not from the user.",
+  );
+  const filed = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__file",
+      threads: ["notes"],
+      quote: "did not approve the override idea",
+    } as never),
+  );
+  expect(filed).toContain(
+    "Filed the message from another Claude session under [[notes]]",
+  );
+  const recalled = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "notes",
+      verbatim: true,
+    } as never),
+  );
+  expect(recalled).toContain(
+    "From another Claude session (not the user's own words):",
+  );
+  expect(recalled).toContain("They did not approve the override idea.");
+});
+
+test("a digest the model call could not write says to recall verbatim", async ($, on) => {
+  world(on);
+  on(
+    "model.complete",
+    async () =>
+      ({
+        value: { isAnswered: false, reason: "api-error", usage: {} },
+      }) as never,
+  );
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Parser plan",
+    status: "Writing the plan.",
+  } as never);
+  const out = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "plan",
+    } as never),
+  );
+  expect(out).toContain("could not be written (api-error)");
+  expect(out).toContain("verbatim: true");
 });
 
 test("AskUserQuestion is listed behind ToolSearch, its description saying to use mcp__threads__ask", async ($, on) => {
@@ -1652,6 +1877,51 @@ test("a question draws where Claude asked it in the transcript, to answer there"
   await row.unmount();
 });
 
+test("a note on an option, written in the prompt, stays on the card while boxes are checked and unchecked", async ($, on) => {
+  const { seen, clock } = world(on);
+  seen.box = "";
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await filterTo($, "db");
+  const asked = await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which stores?",
+    kind: "checklist",
+    options: ["JSON", "SQLite"],
+  } as never);
+  const row = await askRow($, asked);
+  await row.press({ key: "onote:q1:1" });
+  expect(seen.filled).toEqual(["q1.2: "]);
+  seen.box = "q1.2: one writer";
+  await row.press({ key: "note:q1" });
+  seen.box = "q1.2: one writer\nq1: for now";
+  const kept = await $.prompt.submit({
+    text: seen.box,
+    origin: { kind: "composer" },
+  } as never);
+  expect(kept.drop).toContain("q1's card");
+  await clock.advance(300);
+  expect(await row.find({ type: "Text", text: "one writer" })).toBeDefined();
+  // None of the above, checked and unchecked, then JSON checked, and SQLite checked and unchecked.
+  await row.press({ key: "none:q1" });
+  await row.press({ key: "none:q1" });
+  await row.press({ key: "opt:q1:0" });
+  await row.press({ key: "opt:q1:1" });
+  await row.press({ key: "opt:q1:1" });
+  expect(await row.find({ type: "Text", text: "one writer" })).toBeDefined();
+  expect(await row.find({ type: "Text", text: "for now" })).toBeDefined();
+  await sendFromBand($, seen);
+  expect(seen.prompts.at(-1)).toBe(
+    "[[db]] q1: JSON (for now); not checked: SQLite [note: one writer]",
+  );
+  await row.unmount();
+});
+
 test("no transcript row the plugin draws holds a field, since a transcript row never takes the keys", async ($, on) => {
   world(on);
   on("ui.render", async ($, e) => {
@@ -2385,6 +2655,51 @@ test("a book with a copy of a message in each thread, left in the store, comes b
     ["Plan it", ["main", "plan"]],
     ["Shared.", ["plan", "other"]],
   ]);
+});
+
+test("a reply that shows a shared image keeps the copy snap made then, after the file changes and a later reply shows it again", async ($, on) => {
+  const { store } = world(on);
+  // snap as the server answers it: the shared file's bytes now, by their hash.
+  const shas = ["a".repeat(64), "b".repeat(64)];
+  const snapped: string[][] = [];
+  on("process.run", async ($, e) => {
+    // Any other command fails, so the book stays in the store.
+    if (!e.argv.includes("snap"))
+      return { value: { exitCode: 1, stdout: "", stderr: "" } } as never;
+    const paths = e.argv.slice(e.argv.indexOf("--") + 1);
+    snapped.push(paths);
+    const sha = shas[snapped.length - 1];
+    return {
+      value: {
+        exitCode: 0,
+        stdout: JSON.stringify(
+          Object.fromEntries(paths.map((p) => [p, { sha, size: 3 }])),
+        ),
+        stderr: "",
+      },
+    } as never;
+  });
+  await start($);
+  await prompt($, "Plot it", "u1");
+  await reply($, "[[main]]\nHere: ![runs](shared:charts/runs.png)", "r1");
+  await prompt($, "Make it blue", "u2");
+  await reply($, "[[main]]\nBlue now: ![runs](shared:charts/runs.png)", "r2");
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  expect(snapped).toEqual([
+    ["shared:charts/runs.png"],
+    ["shared:charts/runs.png"],
+  ]);
+  const kept = store.get(`book:${ID}`) as {
+    messages: { uuid?: string; files?: Record<string, { sha?: string }> }[];
+  };
+  const files = (uuid: string) =>
+    kept.messages.find((m) => m.uuid === uuid)?.files;
+  expect(files("r1")).toEqual({
+    "shared:charts/runs.png": { sha: shas[0], size: 3 },
+  });
+  expect(files("r2")).toEqual({
+    "shared:charts/runs.png": { sha: shas[1], size: 3 },
+  });
 });
 
 // `threads-server book` as the hooks run it: a save hands the book on stdin, a read asks for the path.
@@ -3648,6 +3963,61 @@ test("a reload the page asks for is acked before it runs, and runs once though t
   expect(order).toEqual(["ack 9", "run reload-plugins", "ack 9"]);
 });
 
+test("a reload the page asks for names the versions of the plugins it loaded", async ($, on) => {
+  const { store } = world(on);
+  const versions: Record<string, string> = { tidy: "0.5.0" };
+  on("fs.read", async ($, e) => {
+    if (e.path.endsWith("/.claude-plugin/marketplace.json"))
+      return {
+        value: JSON.stringify({
+          plugins: [
+            { name: "threads", source: "./threads" },
+            { name: "tidy", source: "./tidy" },
+          ],
+        }),
+      } as never;
+    if (e.path.endsWith("/tidy/.claude-plugin/plugin.json"))
+      return {
+        value: JSON.stringify({ name: "tidy", version: versions.tidy }),
+      } as never;
+    if (e.path.endsWith("/.claude-plugin/plugin.json"))
+      return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+    throw new Error("no such file");
+  });
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 9, "kind": "command", "command": "reload-plugins"}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  on("process.run", async () => {
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  let ran = false;
+  on("command.run", async ($, e) => {
+    if (e.command === "reload-plugins") ran = true;
+    return { text: "" } as never;
+  });
+  await start($);
+  for (let i = 0; i < 50 && !store.has(`plugins:${ID}`); i++) await wait(10);
+  expect(store.get(`plugins:${ID}`)).toEqual({
+    threads: "1.4.0",
+    tidy: "0.5.0",
+  });
+  versions.tidy = "0.6.0";
+  print();
+  for (let i = 0; i < 200 && !ran; i++) await wait(10);
+  await wait(50);
+  expect(store.get(`plugins:${ID}`)).toEqual({
+    threads: "1.4.0",
+    tidy: "0.6.0",
+  });
+});
+
 test("a message the browser queued reaches Claude with the context a typed prompt gets, as a row its turn carries", async ($, on) => {
   const { seen, store } = world(on);
   const session = mock.session(on);
@@ -3713,6 +4083,80 @@ test("a message the browser queued reaches Claude with the context a typed promp
   // Another plugin's prompt, or a typed one, gets no row: its context comes from the hook.
   await prompt($, "[[db]] more", "p1");
   expect(session.appended().filter((r) => r.door === "note")).toHaveLength(1);
+});
+
+test("a message the browser queued after Claude's last reply, and held while Claude went on, says when it was sent and what Claude did since", async ($, on) => {
+  const { seen, clock } = world(on);
+  const session = mock.session(on);
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  const sent = NOW + 30_000;
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: `{"id": 4, "text": "[[db]] Use the cache too.", "at": ${sent}}\n{"id": 5, "text": "[[db]] And no ORM."}\n`,
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  on(
+    "process.run",
+    async () => ({ value: { exitCode: 0, stdout: "", stderr: "" } }) as never,
+  );
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await reply($, "[[db]]\nWhich store do you want?", "r1");
+  // The person sends a message from the page; Claude goes on meanwhile.
+  await clock.advance(60_000);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  await reply($, "[[db]]\nI asked which store.", "r2");
+  await clock.advance(60_000);
+  print();
+  for (let i = 0; i < 200 && seen.prompts.length < 2; i++) await wait(10);
+  const row = async (text: string, uuid: string) =>
+    $.session.append({
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text }],
+      },
+      door: "prompt",
+      origin: { kind: "plugin", name: "threads", asUser: true },
+      uuid,
+    } as never);
+  await row("[[db]] Use the cache too.", "b1");
+  await row("[[db]] And no ORM.", "b2");
+  const notes = session
+    .appended()
+    .filter((r) => r.door === "note")
+    .map((r) =>
+      r.message.content
+        .map((c) => (c as unknown as { text: string }).text)
+        .join("\n"),
+    );
+  expect(notes).toHaveLength(2);
+  const time = (at: number) =>
+    `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+  expect(notes[0]).toContain(
+    `[threads] The user sent this message from the page at ${time(sent)}, and it reached you at ${time(NOW + 120_000)}, 90 s later`,
+  );
+  expect(notes[0]).toContain(
+    `The last reply of yours they could have read begins "Which store do you want?" (${time(NOW)}).`,
+  );
+  expect(notes[0]).toContain(
+    "After they sent it, you: asked q1 in [[db]]; wrote replies in [[db]].",
+  );
+  // A message with no time says nothing of it.
+  expect(notes[1]).not.toContain("sent this message from the page");
 });
 
 test("an answer the browser queued counts as on its way until its prompt row arrives", async ($, on) => {
@@ -3781,20 +4225,24 @@ test("an answer the browser queued counts as on its way until its prompt row arr
   expect(JSON.stringify(await revise())).toContain("Revised q1");
 });
 
-test("messages the browser queues while a turn runs wait in the outbox, their answers on their way, and go in together once the turn ends", async ($, on) => {
-  const { seen } = world(on);
+test("messages the browser queues while a turn runs go in at once to join it, and the follower reads on while they wait to enter", async ($, on) => {
+  const { seen, store, clock } = world(on);
   on("turn.start", async ($, e) => e as never);
   on("turn.complete", async () => ({ text: "" }));
-  let spawns = 0;
-  // Each follower is printed what nobody has acked, once the question is asked.
   let print = () => {};
   const printing = new Promise<void>((resolve) => (print = resolve));
+  let more = () => {};
+  const later = new Promise<void>((resolve) => (more = resolve));
   on("process.spawn", async function* () {
-    spawns++;
     await printing;
     yield {
       stream: "stdout",
       text: '{"id": 3, "text": "[[db]] q1: SQLite"}\n{"id": 4, "text": "[[db]] And the cache?"}\n',
+    } as never;
+    await later;
+    yield {
+      stream: "stdout",
+      text: '{"id": 5, "kind": "draft", "question": "q1", "draft": null}\n',
     } as never;
     for (;;) await wait(1000);
   });
@@ -3818,25 +4266,206 @@ test("messages the browser queues while a turn runs wait in the outbox, their an
     question: "Which store?",
     options: [{ label: "JSON" }, { label: "SQLite" }],
   } as never);
-  print();
-  await wait(100);
-  // Not claimed, so the page can still discard it; its answer counts as on its way.
-  expect(ran).toEqual([]);
-  expect(seen.prompts).toEqual([]);
-  const revise = await $.tool.call({
-    tool: "mcp__threads__ask",
-    thread: "db",
-    question: "Which store, JSON or SQLite?",
-    revise: "q1",
-    changed: "Names both.",
-  } as never);
-  expect(JSON.stringify(revise)).toContain(
-    "q1 has the user's answer on its way",
-  );
-  // The turn ends. Neither submission enters before both have begun: they go back to back, which Claude
-  // Code takes as one turn.
+  // The submissions wait to enter, as they do until the running tool calls end.
   let release = () => {};
   seen.hold = new Promise<void>((resolve) => (release = resolve));
+  print();
+  for (let i = 0; i < 200 && seen.begun.length < 2; i++) await wait(10);
+  expect(seen.begun).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
+  expect(ran).toEqual([
+    ["claim", ID, "3"],
+    ["claim", ID, "4"],
+  ]);
+  // Meanwhile the follower reads on: the draft cleared on the page applies and is acked.
+  more();
+  for (let i = 0; i < 200 && ran.length < 3; i++) await wait(10);
+  expect(ran[2]).toEqual(["ack", ID, "5"]);
+  // The answer is on its way, and the book knows both texts as joining the turn.
+  type Kept = {
+    questions: { id: string; onItsWay?: true }[];
+    turn: { typed?: { text: string }[] };
+  };
+  await clock.advance(5_000);
+  const kept = store.get(`book:${ID}`) as Kept;
+  expect(kept.questions.find((q) => q.id === "q1")?.onItsWay).toBe(true);
+  expect(kept.turn.typed?.map((t) => t.text)).toEqual([
+    "[[db]] q1: SQLite",
+    "[[db]] And the cache?",
+  ]);
+  release();
+  for (let i = 0; i < 200 && ran.length < 5; i++) await wait(10);
+  expect(ran.slice(3)).toEqual([
+    ["ack", ID, "3"],
+    ["ack", ID, "4"],
+  ]);
+  expect(seen.prompts).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
+  expect(seen.waits).toEqual([false, false]);
+});
+
+test("a message the browser queues while an earlier one waits to enter goes in at once too, not after it", async ($, on) => {
+  const { seen } = world(on);
+  on("turn.start", async ($, e) => e as never);
+  on("turn.complete", async () => ({ text: "" }));
+  let more = () => {};
+  const later = new Promise<void>((resolve) => (more = resolve));
+  on("process.spawn", async function* () {
+    yield {
+      stream: "stdout",
+      text: '{"id": 3, "text": "[[main]] Use SQLite."}\n',
+    } as never;
+    await later;
+    yield {
+      stream: "stdout",
+      text: '{"id": 4, "text": "[[main]] And no ORM."}\n',
+    } as never;
+    for (;;) await wait(1000);
+  });
+  const acked: string[] = [];
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack")) acked.push(e.argv.at(-1)!);
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  await $.turn.start({ turnId: "turn-1" } as never);
+  // The first submission waits to enter, as it does until the running tool calls end.
+  let release = () => {};
+  seen.hold = new Promise<void>((resolve) => (release = resolve));
+  await start($);
+  for (let i = 0; i < 200 && seen.begun.length < 1; i++) await wait(10);
+  expect(seen.begun).toEqual(["[[main]] Use SQLite."]);
+  // The second comes in a later piece while the first still waits: it is submitted at once.
+  more();
+  for (let i = 0; i < 200 && seen.begun.length < 2; i++) await wait(10);
+  expect(seen.begun).toEqual(["[[main]] Use SQLite.", "[[main]] And no ORM."]);
+  expect(acked).toEqual([]);
+  release();
+  for (let i = 0; i < 200 && acked.length < 2; i++) await wait(10);
+  expect(acked).toEqual(["3", "4"]);
+  expect(seen.prompts).toEqual([
+    "[[main]] Use SQLite.",
+    "[[main]] And no ORM.",
+  ]);
+});
+
+test("a browser message that joins the running turn is filed at the row that brings it in, with its context beside it, and its answer is no longer on its way", async ($, on) => {
+  const { seen, store, clock } = world(on);
+  const session = mock.session(on);
+  on("turn.start", async ($, e) => e as never);
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: `{"id": 3, "text": "[[db]] q1: SQLite", "at": ${NOW - 1_000}}\n`,
+    } as never;
+    for (;;) await wait(1000);
+  });
+  on(
+    "process.run",
+    async ($, e) =>
+      ({
+        value: {
+          exitCode: e.argv.includes("book") ? 1 : 0,
+          stdout: "",
+          stderr: "",
+        },
+      }) as never,
+  );
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  await $.turn.start({ turnId: "turn-1" } as never);
+  print();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  await clock.advance(1_000);
+  // The engine brings it into the turn as a row of its rendering.
+  await $.session.append({
+    message: {
+      type: "attachment",
+      name: "queued_command",
+      content: [
+        {
+          type: "text",
+          text: "The user sent a new message while you were working:\n[[db]] q1: SQLite",
+        },
+      ],
+    },
+    door: "attachment",
+    origin: { kind: "plugin", name: "threads", asUser: true },
+    uuid: "j1",
+  } as never);
+  const notes = session
+    .appended()
+    .filter((r) => r.door === "note")
+    .map((r) =>
+      r.message.content
+        .map((c) => (c as unknown as { text: string }).text)
+        .join("\n"),
+    );
+  expect(notes).toHaveLength(1);
+  expect(notes[0]).toContain("[threads] Open threads: [[main]]");
+  expect(notes[0]).toContain("q1 in [[db]]");
+  // Sent before Claude opened the thread and asked q1, it says so.
+  expect(notes[0]).toContain(
+    "After they sent it, you: opened [[db]]; asked q1 in [[db]].",
+  );
+  await clock.advance(5_000);
+  type Kept = {
+    questions: { id: string; onItsWay?: true }[];
+    messages: { kind: string; text: string; threads: string[] }[];
+  };
+  const kept = store.get(`book:${ID}`) as Kept;
+  expect(kept.questions.find((q) => q.id === "q1")?.onItsWay).toBeUndefined();
+  expect(
+    kept.messages.find((x) => x.kind === "prompt" && x.text.includes("SQLite"))
+      ?.threads,
+  ).toContain("db");
+});
+
+test("an interrupt the page asks for is acked and stops the main conversation's running turn, and does nothing while no turn runs", async ($, on) => {
+  world(on);
+  on("turn.start", async ($, e) => e as never);
+  on("turn.complete", async () => ({ text: "" }));
+  const aborted: string[] = [];
+  on("turn.abort", async ($, e) => {
+    aborted.push(e.turnId);
+    return { value: undefined } as never;
+  });
+  const lines: string[] = [];
+  let wake = () => {};
+  on("process.spawn", async function* () {
+    for (;;) {
+      await new Promise<void>((resolve) => (wake = resolve));
+      yield { stream: "stdout", text: lines.splice(0).join("") } as never;
+    }
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    if (["shared", "book"].every((x) => !e.argv.includes(x)))
+      ran.push(e.argv.slice(-3));
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  await $.turn.start({ turnId: "turn-1" } as never);
+  // A subagent's turn is not the one it stops.
+  await $.turn.start({ turnId: "sub-1", agentId: "a1" } as never);
+  await wait(20);
+  lines.push('{"id": 7, "kind": "command", "command": "interrupt"}\n');
+  wake();
+  for (let i = 0; i < 200 && aborted.length === 0; i++) await wait(10);
+  expect(ran).toEqual([["ack", ID, "7"]]);
+  expect(aborted).toEqual(["turn-1"]);
   await $.turn.complete({
     turnId: "turn-1",
     reason: "answer",
@@ -3844,25 +4473,16 @@ test("messages the browser queues while a turn runs wait in the outbox, their an
     durationMs: 1,
     isAborted: false,
   } as never);
-  for (let i = 0; i < 200 && seen.begun.length < 2; i++) await wait(10);
-  expect(seen.begun).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
-  expect(seen.prompts).toEqual([]);
-  release();
-  for (let i = 0; i < 200 && ran.length < 4; i++) await wait(10);
-  expect(spawns).toBe(2);
-  expect(ran).toEqual([
-    ["claim", ID, "3"],
-    ["claim", ID, "4"],
-    ["ack", ID, "3"],
-    ["ack", ID, "4"],
-  ]);
-  expect(seen.prompts).toEqual(["[[db]] q1: SQLite", "[[db]] And the cache?"]);
+  lines.push('{"id": 8, "kind": "command", "command": "interrupt"}\n');
+  wake();
+  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
+  await wait(20);
+  expect(ran[1]).toEqual(["ack", ID, "8"]);
+  expect(aborted).toEqual(["turn-1"]);
 });
 
-test("a message the page discarded is not submitted, and its discarded entry takes its answer back", async ($, on) => {
+test("a message the page discarded is not submitted, and its discarded entry is acked", async ($, on) => {
   const { seen, store, clock } = world(on);
-  on("turn.start", async ($, e) => e as never);
-  on("turn.complete", async () => ({ text: "" }));
   const gate = (() => {
     let open = () => {};
     const opened = new Promise<void>((resolve) => (open = resolve));
@@ -3904,39 +4524,96 @@ test("a message the page discarded is not submitted, and its discarded entry tak
     question: "Which store?",
     options: [{ label: "JSON" }, { label: "SQLite" }],
   } as never);
-  // While the turn runs, the follower counts the answer as on its way.
-  await $.turn.start({ turnId: "turn-1" } as never);
   print();
+  // The claim finds the message gone: nothing is submitted, and its answer was never on its way.
+  for (let i = 0; i < 200 && ran.length === 0; i++) await wait(10);
+  await wait(30);
+  expect(ran).toEqual([["claim", ID, "3"]]);
+  expect(seen.prompts).toEqual([]);
+  gate.open();
+  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
+  expect(ran[1]).toEqual(["ack", ID, "4"]);
   type Kept = { questions: { id: string; onItsWay?: true; sent?: unknown }[] };
-  // The book reaches the store once it is saved.
+  await clock.advance(5_000);
+  const q1 = (store.get(`book:${ID}`) as Kept).questions.find(
+    (q) => q.id === "q1",
+  );
+  expect(q1?.onItsWay).toBeUndefined();
+  expect(q1?.sent).toBeUndefined();
+});
+
+test("a message the page discards while it waits behind a dropped one takes its answer back at once", async ($, on) => {
+  const { seen, store, clock } = world(on);
+  seen.stopped = "the session was stopped";
+  const gate = (() => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  })();
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  let more = () => {};
+  const later = new Promise<void>((resolve) => (more = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield { stream: "stdout", text: '{"id": 3, "text": "go on"}\n' } as never;
+    await later;
+    yield {
+      stream: "stdout",
+      text: '{"id": 4, "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    await gate.opened;
+    yield {
+      stream: "stdout",
+      text: '{"id": 5, "kind": "discarded", "text": "[[db]] q1: SQLite"}\n',
+    } as never;
+    for (;;) await wait(1000);
+  });
+  const ran: string[][] = [];
+  on("process.run", async ($, e) => {
+    if (["shared", "book"].every((x) => !e.argv.includes(x)))
+      ran.push(e.argv.slice(-3));
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "db",
+    title: "Cache store",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "db",
+    question: "Which store?",
+    options: [{ label: "JSON" }, { label: "SQLite" }],
+  } as never);
+  print();
+  // Claude Code drops the first message: it is given back, and what comes after it waits.
+  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
+  expect(ran).toEqual([
+    ["claim", ID, "3"],
+    ["unclaim", ID, "3"],
+  ]);
+  more();
+  type Kept = { questions: { id: string; onItsWay?: true; sent?: unknown }[] };
   const q1 = () =>
     (store.get(`book:${ID}`) as Kept | undefined)?.questions.find(
       (q) => q.id === "q1",
     );
   for (let i = 0; i < 200 && !q1()?.onItsWay; i++) {
-    await clock.advance(5_000);
+    await clock.advance(1_000);
     await wait(10);
   }
   expect(q1()?.onItsWay).toBe(true);
-  // The turn ends, and the claim finds the message gone: nothing is submitted.
-  await $.turn.complete({
-    turnId: "turn-1",
-    reason: "answer",
-    answer: "",
-    durationMs: 1,
-    isAborted: false,
-  } as never);
-  for (let i = 0; i < 200 && ran.length === 0; i++) await wait(10);
-  await wait(30);
-  expect(ran).toEqual([["claim", ID, "3"]]);
-  expect(seen.prompts).toEqual([]);
-  // The discarded entry takes the answer back, and is acked.
+  // The page discards it: the follower, holding it, still reads the stream.
   gate.open();
-  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
-  expect(ran[1]).toEqual(["ack", ID, "4"]);
+  for (let i = 0; i < 200 && ran.length < 3; i++) await wait(10);
+  expect(ran[2]).toEqual(["ack", ID, "5"]);
   await clock.advance(5_000);
-  expect(q1()?.onItsWay).toBeUndefined();
   expect(q1()?.sent).toBeUndefined();
+  expect(q1()?.onItsWay).toBeUndefined();
+  expect(seen.prompts).toEqual([]);
 });
 
 test("read marks and drafts the browser queued apply to the book and the cards, and a message answering a drafted question goes as the browser wrote it", async ($, on) => {
@@ -4103,4 +4780,45 @@ test("a subagent's failed request leaves the main conversation's last reply wher
   await $.classic.Stop({ stop_hook_active: true } as never);
   const kept = store.get(`book:${ID}`) as { messages: { uuid?: string }[] };
   expect(kept.messages.map((m) => m.uuid)).toContain("r1");
+});
+
+test("the ask tool reopens a settled question only with reopen: true", async ($, on) => {
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "cache",
+    title: "Cache store",
+    status: "Choosing a store.",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__ask",
+    thread: "cache",
+    question: "Which store?",
+    options: [{ label: "Memory" }, { label: "Disk" }],
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__settle",
+    question: "q1",
+    answer: "Memory",
+    picks: ["Memory"],
+  } as never);
+  const again = {
+    tool: "mcp__threads__ask",
+    thread: "cache",
+    question: "Which store, now that disk is cheap?",
+    options: [{ label: "Memory" }, { label: "Disk" }],
+    revise: "q1",
+    changed: "Asks again after disk got cheaper.",
+  };
+  const refused = JSON.stringify(await $.tool.call(again as never));
+  expect(refused).toContain("revise it with reopen: true");
+  const reopened = JSON.stringify(
+    await $.tool.call({ ...again, reopen: true } as never),
+  );
+  expect(reopened).toContain("Reopened q1 in [[cache]] as v2");
+  const twice = JSON.stringify(
+    await $.tool.call({ ...again, reopen: true } as never),
+  );
+  expect(twice).toContain("q1 is open: revise it without reopen");
 });

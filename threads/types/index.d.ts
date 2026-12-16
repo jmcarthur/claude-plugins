@@ -6,7 +6,11 @@ export type Message = {
   // Its place in the order of all that happened in the session, which is the order of every history
   // that holds it: a message's or an event's id is the book's `nextEntry` when it came.
   id: number;
-  kind: "prompt" | "reply";
+  // A relayed message came from elsewhere (another Claude session, a subagent's report, a channel), not
+  // from the user, and is in a thread only once Claude filed it there.
+  kind: "prompt" | "reply" | "relayed";
+  // Where a relayed message came from, in words ("another Claude session").
+  source?: string;
   text: string;
   at: number;
   // The transcript row it came from, for scrolling to it.
@@ -21,7 +25,8 @@ export type Message = {
   sub?: string[];
   // When Claude filed it, after the fact, under a thread that did not hold it: the time by the thread's id.
   filedAt?: Record<string, number>;
-  // The files its diff-files blocks name, as copied when it was recorded, by the path as written.
+  // The files it embeds, as copied when it was recorded: each path a diff-files block names, as written, and
+  // each shared:<path> an image, video or audio link of it shows.
   files?: Record<string, FileSnap>;
   // The user has seen it (opened a thread or subthread holding it, or marked its transcript row read),
   // or marked it unread again; absent, they have not.
@@ -81,9 +86,16 @@ export type Thread = {
   // The user prompt count when Claude last set its status, or set it again unchanged to confirm it;
   // absent in a record that never noted it.
   stateTurn?: number;
-  // The book's finishedTurn when the thread's status was set while it was idle: it is not idle again
-  // until a thread closes or a question is settled after that. A tag clears it.
-  heldAt?: number;
+  // How many times its status was set or confirmed while it was idle since it was last tagged: each
+  // makes it stay quiet for longer before it is idle again. A tag clears it.
+  reviews?: number;
+  // The threads and questions it waits on, as ids (`parser`, `q12`): while any of them is open, its
+  // status is derived from them (derivedStatus). Cleared once the last of them closes or is settled.
+  blockedBy?: string[];
+  // What unblocked it (its last blocker closing or being settled), until Claude next changes or tags it.
+  unblocked?: string;
+  // The latest compaction's `before` when Claude last recalled the thread: it was caught up since.
+  recalled?: number;
   // Opened by a tag, not by the thread tool, so it still needs a title.
   isUntitled?: true;
   // What happened to the thread. Its history is these and the messages it holds, in the order of their
@@ -114,12 +126,21 @@ export type Question = {
   askedIn?: string;
   // What the user last sent as the answer: its words, and, in a record that has them, the picks and note
   // it was made of on the card.
-  sent?: { text: string; at: number; picks?: string[]; note?: string };
+  sent?: {
+    text: string;
+    at: number;
+    picks?: string[];
+    note?: string;
+    notes?: Record<string, string>;
+  };
   // The answer sent from the browser is queued and has not reached Claude yet: set when the plugin
   // takes the message from the outbox, cleared when its prompt row arrives. Claude cannot revise the
   // question meanwhile. Absent, no answer is on its way from the browser.
   onItsWay?: true;
   resolution?: string;
+  // The options Claude named as picked when it settled the answer, by label, in the options' order;
+  // absent, the page reads them from the sent record or from the answer's words.
+  picks?: string[];
   settledAt?: number;
   // Put on hold by Claude, with the reason: it is not expected to be answered yet, so it waits on nobody
   // and leaves the thread's status to Claude. It stays open; the user can still answer it, and asking it
@@ -158,16 +179,30 @@ export type QuestionVersion = {
   at: number;
   changed?: string;
   files?: Record<string, FileSnap>;
+  // How this version was settled, when a revision with reopen asked the question again after it.
+  settled?: QuestionSettled;
+};
+
+// What a settled version of a question came to: answered or retracted, the answer or the reason, the
+// options Claude named as picked, what the user sent, and when it was settled.
+export type QuestionSettled = {
+  status: "answered" | "retracted";
+  resolution?: string;
+  picks?: string[];
+  sent?: Question["sent"];
+  at?: number;
 };
 
 // The user's answer to a question while they compose it on its card: the options picked and a note,
 // which is the whole answer when nothing is picked; none marks a checklist sent with nothing checked.
+// notes: the notes the user wrote on single options, by the option's label, picked or not.
 // inPrompt: the user started the answer in the prompt box from the main view, so it goes from there.
 // filled: Send answers put the whole answer in the prompt box, so Enter there sends the line as it reads.
 // revision: the question's revision when the user last changed the draft; absent, its first.
 export type Draft = {
   picks: string[];
   note: string;
+  notes?: Record<string, string>;
   none?: true;
   inPrompt?: true;
   filled?: true;
@@ -214,6 +249,15 @@ export type Book = {
   // The latest compaction: the id the next entry took when it came, and the messages from before it that
   // the compacted conversation kept. Absent, the session was never compacted.
   compacted?: { before: number; kept: number[] };
+  // The latest messages that came from elsewhere, not filed under any thread yet, each with the entry id
+  // it took when it came: filed, it goes into each thread's history at that place.
+  relayed?: {
+    id: number;
+    text: string;
+    at: number;
+    uuid?: string;
+    source: string;
+  }[];
 };
 
 // A column the thread list can be sorted by.

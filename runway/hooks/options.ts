@@ -2,7 +2,7 @@ import type { PluginOptions } from "claude-code";
 import { MINUTE } from "./limits";
 
 export type Config = {
-  // The smallest context for the note to compact before a limit; 0 gives none.
+  // The smallest context for the note to hand off before a limit; 0 gives none.
   compactBeforeLimitTokens: number;
   switching: boolean;
   switchMaxWait: number;

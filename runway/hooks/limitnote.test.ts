@@ -1,7 +1,7 @@
 import { expect, test } from "claude-code/testing";
 import { HOUR, MINUTE } from "./limits";
 import {
-  compactBeforeLimitNote,
+  handOffBeforeLimitNote,
   longLimitWait,
   type LimitReading,
 } from "./limitnote";
@@ -47,12 +47,12 @@ const weekly: LimitReading = {
 };
 
 test("the limit note gives each window's scope, account, use, reset, source, age and burn, and claims no stop", () => {
-  const note = compactBeforeLimitNote(
+  const note = handOffBeforeLimitNote(
     422_000,
     longLimitWait([weekly, fable], NOW)!,
     NOW,
     { account: { number: 3, email: "a@example.com" }, canSwitch: true },
-    "mcp__tidy__compact",
+    "mcp__tidy__handoff",
   );
   expect(note).toContain("on account 3 (a@example.com)");
   expect(note).toContain(
@@ -64,19 +64,21 @@ test("the limit note gives each window's scope, account, use, reset, source, age
   expect(note).toContain("No other cswap account is below 95%");
   expect(note).toContain("not a forecast that this session stops");
   expect(note).toContain("422k tokens");
-  expect(note).toContain("call mcp__tidy__compact at a stopping point");
+  expect(note).toContain(
+    "hand off with mcp__tidy__handoff at a stopping point",
+  );
   expect(note).not.toContain("will stop");
 });
 
 // Runway does not know the cache's lifetime (five minutes on some setups), so
 // the note claims none: every wait it names outlasts the longest, an hour.
 test("the limit note claims no cache lifetime, and comes only for a wait past the longest one", () => {
-  const note = compactBeforeLimitNote(
+  const note = handOffBeforeLimitNote(
     300_000,
     longLimitWait([weekly], NOW)!,
     NOW,
     { canSwitch: false },
-    "mcp__tidy__compact",
+    "mcp__tidy__handoff",
   );
   expect(note).not.toContain("one-hour");
   expect(note).toContain("no prompt cache lasts more than an hour");
@@ -89,12 +91,12 @@ test("the limit note claims no cache lifetime, and comes only for a wait past th
 });
 
 test("the limit note says when a window lasts to its reset, and claims nothing about other accounts without switching", () => {
-  const note = compactBeforeLimitNote(
+  const note = handOffBeforeLimitNote(
     300_000,
     longLimitWait([{ ...weekly, burnPerHour: 0.1 }], NOW)!,
     NOW,
     { canSwitch: false },
-    "mcp__tidy__compact",
+    "mcp__tidy__handoff",
   );
   expect(note).toContain("(0.1%/h) it lasts to its reset");
   expect(note).toContain("Runway is not switching accounts");

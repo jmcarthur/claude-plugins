@@ -75,14 +75,49 @@ export function waitOf(e: InFlight): string | undefined {
   return undefined;
 }
 
+// Tokens in thousands, as the notes give them.
+const k = (tokens: number) => `${Math.round(tokens / 1000)}k`;
+
 export function boundaryNote(
   boundary: string,
   contextTokens: number,
   tool: string,
+  skill: string,
 ): string {
   return (
-    `[tidy] Before this turn ends: compaction point: ${boundary}, and the context is ${Math.round(contextTokens / 1000)}k tokens. ` +
-    `Call ${tool} with a focus naming what the next steps need, or say in one line why not, then end the turn.\nTidy asks this once; it will not block again for it.`
+    `[tidy] Before this turn ends: a point to hand off: ${boundary}, and the context is ${k(contextTokens)} tokens. ` +
+    `Load the ${skill} skill and call ${tool} with a handoff written as it says, or say in one line why not, then end the turn.\nTidy asks this once; it will not block again for it.`
+  );
+}
+
+// The urge at a turn's end once the context is past handoffUrgeTokens: every
+// turn, boundary or not. The one-line way out keeps a turn that must wait (on
+// the person, say) from looping.
+export function urgeNote(
+  contextTokens: number,
+  limit: number,
+  tool: string,
+  skill: string,
+): string {
+  return (
+    `[tidy] Hand off before this turn ends: the context is ${k(contextTokens)} tokens, past tidy's handoff limit of ${k(limit)}. ` +
+    `Load the ${skill} skill and call ${tool} with a handoff written as it says; the handoff runs once the turn ends. ` +
+    `If you can't hand off now (for example, the turn waits on the user), say why in one line instead.`
+  );
+}
+
+// The note that goes with a tool result when the context passes
+// handoffUrgeTokens during a turn.
+export function crossingNote(
+  contextTokens: number,
+  limit: number,
+  tool: string,
+  skill: string,
+): string {
+  return (
+    `[tidy] The context just passed tidy's handoff limit of ${k(limit)} tokens; it is ${k(contextTokens)}. ` +
+    `Head for a good point to suspend the work now, rather than completing the task you are on: choose the point that makes the handoff simplest to write, with the least in flight to write down. ` +
+    `There, load the ${skill} skill and call ${tool}. Tidy says this once each time the context passes the limit.`
   );
 }
 

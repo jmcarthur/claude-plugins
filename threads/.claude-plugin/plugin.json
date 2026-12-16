@@ -1,6 +1,6 @@
 {
   "name": "threads",
-  "version": "0.83.0",
+  "version": "0.97.6",
   "description": "Keeps a session's lines of thought as threads, listed above the prompt with the questions waiting on you; pressing one filters the conversation to it.",
   "author": {
     "name": "jmcarthur"
@@ -20,6 +20,12 @@
       "title": "Local server for the browser",
       "description": "Run the local server that shows every session's threads in a browser, and deliver the messages sent from there to this session.",
       "default": true
+    },
+    "commands": {
+      "type": "boolean",
+      "title": "Commands from the browser",
+      "description": "Let the browser run shell commands in this session's folder, as you, without Claude Code's permission checks: a message that starts with ! there, or a command Claude offers that you confirm. Each command's output goes to Claude when it ends. Off unless you turn it on.",
+      "default": false
     }
   }
 }

@@ -1,7 +1,7 @@
 import { hhmm, HOUR, MINUTE, mins, type Window } from "./limits";
 
-// The note that suggests compacting before a usage limit stops the work for
-// longer than the prompt cache lasts. Runway gives it only while tidy's compact
+// The note that suggests handing off before a usage limit stops the work for
+// longer than the prompt cache lasts. Runway gives it only while tidy's handoff
 // tool is loaded, since it needs the usage, burn and other-account readings
 // that runway keeps.
 
@@ -11,7 +11,7 @@ export const NEAR_LIMIT = 95;
 // the longest one outlasts the cache whatever it is.
 const LONGEST_CACHE_LIFETIME = HOUR;
 
-// A window as the compaction note reports it: which limit it is, and where
+// A window as the handoff note reports it: which limit it is, and where
 // and when runway read it.
 export type LimitReading = Window & {
   name: string;
@@ -78,8 +78,8 @@ export type LimitContext = {
   recovery?: { account: number; at: number };
 };
 
-// `tool` is the compact tool that tidy registers: the model cannot run /compact itself.
-export function compactBeforeLimitNote(
+// `tool` is the handoff tool that tidy registers: the model cannot run /compact itself.
+export function handOffBeforeLimitNote(
   contextTokens: number,
   wait: LimitWait<LimitReading>,
   now: number,
@@ -100,7 +100,7 @@ export function compactBeforeLimitNote(
     ...wait.near.map((r) => describeReading(r, now)),
     others,
     "These are readings, not a forecast that this session stops: a window for one model family stops only work on that family, and a window below 100% stops nothing until it fills. " +
-      `The context is ${Math.round(contextTokens / 1000)}k tokens. If you expect work on a model that one of these windows covers to stop until then, and to continue after it, call ${tool} at a stopping point before the stop: no prompt cache lasts more than an hour, so the first turn after the stop reads the whole context uncached. ` +
-      "A compaction that fails leaves the context as it was.",
+      `The context is ${Math.round(contextTokens / 1000)}k tokens. If you expect work on a model that one of these windows covers to stop until then, and to continue after it, hand off with ${tool} at a stopping point before the stop: no prompt cache lasts more than an hour, so the first turn after the stop reads the whole context uncached. ` +
+      "A handoff that fails leaves the context as it was.",
   ].join("\n");
 }

@@ -10,7 +10,7 @@
 // of text over the state as it is, with `at`, a selector to point an arrow at). "{session}" in a path or selector stands for
 // the session's id. README.md beside this file says more.
 // Claude's: says (the person's message, typed elsewhere), reply (text with tag lines), thread, ask,
-// settle (the arguments of the model's tools), working (whether a turn runs), wait (story time that
+// settle, file (the arguments of the model's tools), working (whether a turn runs), wait (story time that
 // passes, such as "3m"), read: "all" (the person has read everything so far), share (files put in
 // the session's shared folder: path to text).
 
@@ -210,7 +210,7 @@ const IMPORTER_NEW = `"""Reads bank exports into the ledger."""
 
 import csv
 
-from .model import Entry, Transfer
+from .model import Entry, Transfer, days_between
 
 
 def read_export(path, account):
@@ -264,7 +264,7 @@ index 9e14ad5..fb172f2 100644
  import csv
  
 -from .model import Entry
-+from .model import Entry, Transfer
++from .model import Entry, Transfer, days_between
  
  
  def read_export(path, account):
@@ -491,10 +491,15 @@ const steps = [
         at: "#card-q1",
       },
       { click: '[data-act="pick"][data-q="q1"][data-i="1"]', hold: 1600 },
-      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1800 },
+      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1400 },
+      {
+        caption: "Add a note to the option it's about",
+        at: '[data-act="onote"][data-q="q1"][data-i="0"]',
+      },
+      { click: '[data-act="onote"][data-q="q1"][data-i="0"]', hold: 500 },
       {
         type: "Keep it to one template file, please.",
-        into: "#note-q1",
+        into: '[data-bind="onote:q1:0"]',
         hold: 600,
       },
       {
@@ -513,10 +518,15 @@ const steps = [
         at: '[data-act="pick"][data-q="q1"][data-i="0"]',
       },
       { click: '[data-act="pick"][data-q="q1"][data-i="1"]', hold: 1600 },
-      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1800 },
+      { click: '[data-act="pick"][data-q="q1"][data-i="0"]', hold: 1400 },
+      {
+        caption: "Add a note to the option it's about",
+        at: '[data-act="onote"][data-q="q1"][data-i="0"]',
+      },
+      { click: '[data-act="onote"][data-q="q1"][data-i="0"]', hold: 500 },
       {
         type: "Keep it to one template file, please.",
-        into: "#note-q1-p",
+        into: '[data-bind="onote:q1:0"]',
         hold: 600,
       },
       {
@@ -592,6 +602,50 @@ const steps = [
   },
   { click: '.dpop [data-act="diffview"][data-v="expand"]', hold: 2400 },
   { click: '.dpop [data-act="diffpopclose"]', hold: 900 },
+  {
+    claude: [
+      { wait: "1m" },
+      {
+        reply:
+          "[[import-dupes]]\nThe pairing's tests pass here. To run them yourself: `! python3 -m unittest tests.test_importer`",
+      },
+    ],
+  },
+  { scroll: '[data-act="cmdask"]', block: "center", hold: 1200 },
+  {
+    caption: "Claude can hand you a command to run. Press it",
+    at: '[data-act="cmdask"]',
+  },
+  { click: '[data-act="cmdask"]', hold: 900 },
+  {
+    caption: "You see what runs, and where, before it does",
+    at: ".askpop",
+  },
+  { click: "#cmdrun", hold: 300 },
+  { until: '[data-mid]:has-text("I ran a command")', hold: 1400 },
+  {
+    caption: "Its output goes to Claude, in your name",
+    at: '[data-mid]:has-text("I ran a command")',
+  },
+  {
+    claude: [
+      { wait: "15s" },
+      {
+        thread: { id: "import-dupes", status: "Re-importing March to check." },
+      },
+      {
+        reply:
+          "[[import-dupes]]\nSame as here: all four pass. Next I'll import March again and check the totals.",
+      },
+      // Read as it arrives, so the unread count does not float over the reply.
+      { read: "all" },
+    ],
+  },
+  {
+    scroll: '[data-mid]:has-text("all four pass")',
+    block: "end",
+    hold: 2200,
+  },
 
   // ---------------------------------------------------------------- 4. Keeping up
   { video: "4-keeping-up", title: "Keeping up" },
@@ -651,6 +705,32 @@ const steps = [
   },
   {
     claude: [
+      { says: "Once both fixes are in, tag 0.5." },
+      { wait: "30s" },
+      {
+        thread: {
+          id: "release-05",
+          title: "Release 0.5",
+          summary:
+            "Tag v0.5.0 with the transfer and timezone fixes. Done when it is tagged.",
+          blocked_by: ["flaky-ci", "import-dupes"],
+        },
+      },
+      { file: { threads: ["release-05"], prompts: true } },
+      {
+        reply:
+          "[[release-05]]\nI'll tag 0.5 as soon as [[flaky-ci]] and [[import-dupes]] are fixed.",
+      },
+    ],
+    hold: 1200,
+  },
+  { click: '[data-k="row-release-05"] .rtitle', hold: 1500 },
+  {
+    caption: "A thread that waits on other work says what it waits on",
+    at: ".tstatus >> visible=true",
+  },
+  {
+    claude: [
       { wait: "4m" },
       {
         reply:
@@ -662,6 +742,16 @@ const steps = [
           close: "Fixed: the test relied on the local timezone.",
         },
       },
+    ],
+    hold: 1200,
+  },
+  {
+    caption:
+      "flaky-ci (test_rollover fails on CI) is closed, so Release 0.5 now waits on import-dupes alone",
+    at: ".tstatus >> visible=true",
+  },
+  {
+    claude: [
       { wait: "1m" },
       {
         reply:
@@ -673,8 +763,22 @@ const steps = [
           close: "Fixed: each transfer is booked once.",
         },
       },
+      { wait: "30s" },
+      { thread: { id: "release-05", status: "Tagging v0.5.0." } },
+      {
+        reply: "[[release-05]]\nBoth fixes are in. Tagging v0.5.0 now.",
+      },
     ],
-    hold: 2200,
+    hold: 1200,
+  },
+  {
+    caption:
+      "When both are closed, threads tells Claude, and Claude takes it up again",
+    at: ".tstatus >> visible=true",
+  },
+  {
+    desktop: [{ click: T("html-report") }],
+    phone: [{ click: "a.back", hold: 1200 }],
   },
   {
     caption:
@@ -853,7 +957,11 @@ const steps = [
     ],
   },
   { caption: "Or just reply in the thread", at: "#compose" },
-  { type: "I'll try printing it next week.", into: "#compose", hold: 500 },
+  {
+    type: "Print preview cuts the chart in half. Can you fix that first?",
+    into: "#compose",
+    hold: 500,
+  },
   { click: '[data-act="send"]', hold: 1400 },
   {
     claude: [
@@ -861,22 +969,25 @@ const steps = [
       {
         settle: {
           question: "q4",
-          hold: "Until the user tries printing next week.",
+          hold: "Until the chart stays whole when printed",
         },
       },
       {
-        thread: { id: "html-report", status: "Adding a yearly summary page." },
+        thread: {
+          id: "html-report",
+          status: "Keeping the chart whole in print.",
+        },
       },
       {
         reply:
-          "[[html-report]]\nq3 is on hold until then. Meanwhile I'm adding a yearly summary page.",
+          "[[html-report]]\nOn it: the chart will move to the next page rather than split. I'll ask q4 again once it does.",
       },
       { working: false },
     ],
     hold: 1200,
   },
   {
-    caption: "Claude put this one on hold, so it stops waiting on you",
+    caption: "Claude holds it while it fixes that, so it stops waiting on you",
     at: "#card-q4",
   },
 
@@ -928,6 +1039,42 @@ const steps = [
       "Threads shows web pages as source code and never runs anything in here",
   },
   { click: '.shpop button[data-act="sharedclose"]', hold: 1000 },
+  {
+    caption: "You can send Claude files too",
+    at: '.compose [data-act="attach"]',
+  },
+  { attach: "card-app.png", via: '.compose [data-act="attach"]', hold: 1000 },
+  {
+    type: "My card app says 910 for March so far, not 870. What's the other 40?",
+    into: "#compose",
+    hold: 500,
+  },
+  { click: '.compose [data-act="send"]', hold: 1200 },
+  {
+    claude: [
+      { wait: "30s" },
+      {
+        reply:
+          "[[html-report]]\nThe $40 is your transfer to savings on March 9. The card app counts it as spending; the ledger books it as a transfer between your own accounts, so it isn't in the 870.",
+      },
+      { working: false },
+      { read: "all" },
+    ],
+  },
+  {
+    scroll: '[data-mid]:has(img[src*="card-app"])',
+    block: "start",
+    hold: 1200,
+  },
+  {
+    caption: "Pictures show right in your message",
+    at: 'img[src*="card-app"]',
+  },
+  {
+    scroll: '[data-mid]:has-text("transfer to savings on March 9")',
+    block: "end",
+    hold: 2400,
+  },
 
   // ---------------------------------------------------------------- 7. Diagrams, charts and math
   { video: "7-diagrams", title: "Diagrams, charts and math" },
@@ -1006,6 +1153,59 @@ const steps = [
   { click: '[data-act="chartdata"] >> nth=-1', hold: 2600 },
 ];
 
+// The rest of the project, so that its tests run when the page runs them.
+const MODEL = `"""What the ledger holds."""
+
+from dataclasses import dataclass
+from datetime import date
+
+
+@dataclass(frozen=True)
+class Entry:
+    date: str
+    amount: float
+    payee: str
+    account: str
+
+
+@dataclass(frozen=True)
+class Transfer:
+    source: Entry
+    target: Entry
+
+
+def days_between(a, b):
+    return abs((date.fromisoformat(b.date) - date.fromisoformat(a.date)).days)
+`;
+const IMPORTER_TESTS = `import unittest
+
+from ledger.importer import pair_transfers
+from ledger.model import Entry, Transfer
+
+
+def entry(day, amount, account, payee="Transfer"):
+    return Entry(date=f"2026-03-{day:02}", amount=amount, payee=payee, account=account)
+
+
+class PairTransfers(unittest.TestCase):
+    def test_a_transfer_is_booked_once(self):
+        out, into = entry(2, -500.0, "checking"), entry(3, 500.0, "savings")
+        self.assertEqual(list(pair_transfers([out, into])), [Transfer(source=out, target=into)])
+
+    def test_the_sides_may_arrive_three_days_apart(self):
+        out, into = entry(2, -500.0, "checking"), entry(5, 500.0, "savings")
+        self.assertEqual(list(pair_transfers([into, out])), [Transfer(source=out, target=into)])
+
+    def test_sides_further_apart_stay_two_entries(self):
+        out, into = entry(2, -500.0, "checking"), entry(9, 500.0, "savings")
+        self.assertEqual(len(list(pair_transfers([out, into]))), 2)
+
+    def test_a_refund_to_the_same_account_is_no_transfer(self):
+        paid = entry(2, -40.0, "checking", "Hardware store")
+        refund = entry(4, 40.0, "checking", "Hardware store")
+        self.assertEqual(len(list(pair_transfers([paid, refund]))), 2)
+`;
+
 export const script = {
   // Each layout's server listens on its own port, from this one up.
   port: 7480,
@@ -1013,9 +1213,13 @@ export const script = {
   timezone: "America/New_York",
   session,
   others,
-  // The project's files, relative to its folder, for the diff-files block.
+  // The project's files, relative to its folder, for the diff-files block and the tests the page runs.
   files: {
+    "ledger/__init__.py": "",
+    "ledger/model.py": MODEL,
     "ledger/importer.py": IMPORTER_NEW,
+    "tests/__init__.py": "",
+    "tests/test_importer.py": IMPORTER_TESTS,
     "../pocket-ledger-0.4/ledger/importer.py": IMPORTER_OLD,
   },
   steps,

@@ -56,7 +56,8 @@ claude-swap. To leave a subscription out, run `cswap disable N`.
 - Setup problems and failed switches show in the status line and in a desktop
   notification.
 - With [tidy](../tidy/README.md), a large session that faces a long limit gets a
-  note to compact before it stops, to try to avoid a large cache miss.
+  note to hand off before it stops, replacing its context with a handoff, to try
+  to avoid a large cache miss.
 
 Runway logs its events to `~/.claude/runway/<session-id>.jsonl`.
 
@@ -68,7 +69,7 @@ and a toast at session start names it.
 
 | Setting                    | Default | Meaning                                                                |
 | -------------------------- | ------- | ---------------------------------------------------------------------- |
-| `compactBeforeLimitTokens` | 300000  | Smallest context for the note to compact before a limit. 0 stops it.   |
+| `compactBeforeLimitTokens` | 300000  | Smallest context for the note to hand off before a limit. 0 stops it.  |
 | `switching`                | true    | Switch accounts with cswap before a limit.                             |
 | `switchMaxWaitMinutes`     | 30      | Switch when a window would reach 99% within this many minutes, plus 5. |
 | `remoteControlRestore`     | true    | Turn Remote Control on again after a switch.                           |
@@ -78,4 +79,4 @@ and a toast at session start names it.
 
 The [reference](docs/reference.md) covers the details: how runway measures the
 burn and picks an account, switches that make room before a weekly reset, model
-limits, new logins, the resume schedule, and the note to compact.
+limits, new logins, the resume schedule, and the note to hand off.

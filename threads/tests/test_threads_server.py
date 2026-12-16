@@ -1,6 +1,8 @@
 """Tests of the threads-server command, on scratch Claude Code folders with invented sessions."""
 import argparse
 import contextlib
+import errno
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -9,6 +11,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,7 @@ import time
 import unittest
 import unittest.mock
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -65,6 +69,14 @@ class Folder(unittest.TestCase):
     def store(self, name, books, **more):
         data = {'sessions': {s: 1000 + i for i, s in enumerate(books)}, **{f'book:{s}': b for s, b in books.items()}, **more}
         (self.claude / 'plugins' / 'store' / name).write_text(json.dumps(data))
+        self.transcribed(*books)
+
+    def transcribed(self, *sessions):
+        """Gives each session a transcript, empty, where it has none: an ended session without one is not listed."""
+        for s in sessions:
+            path = self.claude / 'projects' / '-scratch-app' / f'{s}.jsonl'
+            if not path.exists():
+                path.write_text('')
 
     def transcript(self, session, *rows):
         (self.claude / 'projects' / '-scratch-app' / f'{session}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
@@ -158,6 +170,40 @@ class Transcript(unittest.TestCase):
         self.assertEqual(rows[6]['text'], 'Serve docs: running')
         self.assertNotIn('content', json.dumps(rows), 'a tool result is left out')
 
+    def test_a_compaction_is_one_row_and_keeps_the_whole_text_it_left_in_context(self):
+        summary = 'This session is being continued.\n\n' + 'Summary line.\n' * 5000
+        handoff = '\n  [notes] Your context was replaced by a handoff.\n\n# Handoff\n\n- Next: ship it.'
+        lines = [
+            user('before'),
+            {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2030-01-01T01:00:00Z', 'compactMetadata': {'trigger': 'auto', 'preTokens': 9}},
+            user('<local-command-caveat>meta</local-command-caveat>', isMeta=True),
+            user(summary, isCompactSummary=True, isVisibleInTranscriptOnly=True),
+            assistant('u1', {'type': 'text', 'text': 'after'}),
+            {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2030-01-01T02:00:00Z', 'compactMetadata': {'trigger': 'manual'}},
+            user([{'type': 'text', 'text': handoff}]),
+            user('typed next'),
+            # A boundary whose text never comes: Claude's reply ends the wait.
+            {'type': 'system', 'subtype': 'compact_boundary', 'compactMetadata': {}},
+            assistant('u2', {'type': 'text', 'text': 'reply'}),
+            user('a prompt, not a compaction'),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / 's.jsonl'
+            path.write_text(''.join(json.dumps(l) + '\n' for l in lines))
+            kept = ts.TranscriptRows()
+            rows = kept.update(path)
+        self.assertEqual([(r['n'], r['kind']) for r in rows], [(1, 'prompt'), (2, 'compaction'), (3, 'text'), (4, 'compaction'), (5, 'prompt'), (6, 'compaction'), (7, 'text'), (8, 'prompt')])
+        self.assertEqual((rows[1]['trigger'], rows[1]['at'], rows[1]['summary']), ('auto', '2030-01-01T01:00:00Z', 'This session is being continued.'))
+        self.assertEqual((rows[3]['trigger'], rows[3]['summary']), ('manual', '[notes] Your context was replaced by a handoff.'))
+        self.assertEqual((rows[5]['trigger'], rows[5]['summary']), (None, ''))
+        self.assertEqual(kept.texts, {2: summary, 4: handoff}, 'the whole text, unclipped')
+        self.assertNotIn('Summary line', json.dumps(rows), 'the rows stay small')
+        self.assertEqual([r['n'] for r in kept.compactions()], [2, 4, 6])
+
+    def test_a_summary_with_no_boundary_before_it_is_still_a_compaction(self):
+        rows = self.rows(user('This session is being continued.', isCompactSummary=True))
+        self.assertEqual([(r['kind'], r['trigger'], r['summary']) for r in rows], [('compaction', None, 'This session is being continued.')])
+
     def test_a_missing_transcript_has_no_rows(self):
         self.assertEqual(ts.transcript_rows('/nonexistent/none.jsonl'), [])
 
@@ -213,7 +259,7 @@ class Web(Folder):
         self.transcript(A, {'type': 'ai-title', 'aiTitle': 'Fix the parser'}, {'type': 'user', 'cwd': '/scratch/app'})
         self.process(A, nameSource='user', name='parser work')
 
-    def test_it_lists_every_session_with_threads_across_store_files(self):
+    def test_it_lists_every_session_with_threads_and_every_running_one_across_store_files(self):
         self.fill()
         web, base = self.serve()
         status, rows = self.get(f'{base}/api/sessions')
@@ -223,6 +269,19 @@ class Web(Folder):
         self.assertEqual((by[A]['name'], by[A]['cwd'], by[A]['running'], by[A]['waiting'], by[A]['unread']), ('parser work', '/scratch/app', True, 1, 0))
         self.assertEqual((by[C]['name'], by[C]['cwd'], by[C]['running'], by[C]['waiting'], by[C]['unread']), ('9e8d7c6b', None, False, 0, 1))
         self.assertEqual([r['session'] for r in rows], [C, A], 'newest write first')
+        # Running, a session with only main is listed too.
+        self.process(B)
+        self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A, B, C})
+
+    def test_an_ended_session_whose_transcript_is_gone_is_not_listed(self):
+        self.fill()
+        (self.claude / 'projects' / '-scratch-app' / f'{C}.jsonl').unlink()
+        web, base = self.serve()
+        self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A})
+        # Running, it is listed though its transcript is gone.
+        (self.claude / 'projects' / '-scratch-app' / f'{A}.jsonl').unlink()
+        web.transcribed_at = (0.0, None)
+        self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A})
 
     def test_a_name_falls_back_from_the_users_to_the_title_to_the_short_id(self):
         self.fill()
@@ -274,6 +333,38 @@ class Web(Folder):
         web.version = '0.9.0'
         self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['behind'])
 
+    def test_a_session_is_behind_when_another_plugin_of_its_marketplace_has_a_newer_version_on_disk(self):
+        on_disk = {'threads': '0.9.0', 'linter': '1.3.0', 'notes': '2.0.0'}
+        self.enterContext(unittest.mock.patch.object(ts, 'marketplace_versions', lambda top=None: on_disk))
+        self.store('threads_one-111.json', {A: book(thread('parser')), C: book(thread('docs'))},
+                   **{f'version:{A}': '0.9.0', f'plugins:{A}': {'threads': '0.9.0', 'linter': '1.2.0', 'notes': '2.0.0', 'gone': '0.1.0'},
+                      f'version:{C}': '0.9.0', f'plugins:{C}': {'linter': '1.2.0'}, f'reloads:{A}': True})
+        self.process(A)
+        web, base = self.serve()
+        web.version = '0.9.0'
+        by = {r['session']: r for r in self.get(f'{base}/api/sessions')[1]}
+        self.assertEqual((by[A]['behind'], by[A]['versionBehind'], by[A]['behindPlugins']), (True, False, ['linter']))
+        self.assertEqual((by[C]['behind'], by[C]['behindPlugins']), (False, []), 'no process runs C, so nothing of it can reload')
+        web.version = '0.10.0'
+        found = self.get(f'{base}/api/s/{A}')[1]
+        self.assertEqual((found['versionBehind'], found['behindPlugins']), (True, ['threads', 'linter']))
+        on_disk['linter'] = '1.2.0'
+        web.version = '0.9.0'
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['behind'], False)
+
+    def test_the_marketplace_versions_are_those_of_the_plugins_listed_in_folders_inside_it(self):
+        top = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (top / '.claude-plugin').mkdir()
+        (top / '.claude-plugin' / 'marketplace.json').write_text(json.dumps({'plugins': [
+            {'name': 'linter', 'source': './linter'}, {'name': 'notes', 'source': './notes'},
+            {'name': 'outside', 'source': '../outside'}, {'name': 'remote', 'source': {'source': 'github', 'repo': 'a/b'}},
+            {'name': 'unversioned', 'source': './unversioned'}]}))
+        for name, manifest in [('linter', {'version': '1.3.0'}), ('notes', {'version': '2.0.0'}), ('unversioned', {})]:
+            (top / name / '.claude-plugin').mkdir(parents=True)
+            (top / name / '.claude-plugin' / 'plugin.json').write_text(json.dumps(manifest))
+        self.assertEqual(ts.marketplace_versions(top), {'linter': '1.3.0', 'notes': '2.0.0'})
+        self.assertEqual(ts.marketplace_versions(top / 'linter'), {}, 'a folder with no marketplace.json lists none')
+
     def test_a_session_without_a_version_names_none(self):
         self.fill()
         self.process(A)
@@ -285,6 +376,7 @@ class Web(Folder):
         path = self.claude / 'threads-dir' / 'books' / f'{session}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'session': session, 'written': written, 'book': b}))
+        self.transcribed(session)
 
     def test_a_sessions_book_file_lists_it_with_the_record_its_store_keeps_and_beats_an_older_store_book(self):
         self.store('threads_one-111.json', {B: book(thread('stale'))}, **{f'drafts:{A}': {'q1': {'note': 'hm'}}, f'version:{A}': '1.2.0'})
@@ -325,6 +417,23 @@ class Web(Folder):
         self.store('threads_two-222.json', {C: book(thread('d'))})
         self.assertEqual(self.get(f'{base}/api/s/{C}/transcript')[0], 404, 'no transcript')
         self.assertEqual(self.get(f'{base}/api/s/{A}/transcript', host='evil.example')[0], 403)
+
+    def test_it_serves_a_sessions_compactions_and_each_ones_whole_text(self):
+        self.store('threads_one-111.json', {A: book(thread('p'))})
+        text = '# Handoff\n\n' + 'Next.\n' * 4000
+        self.transcript(A, user('one'),
+                        {'type': 'system', 'subtype': 'compact_boundary', 'timestamp': '2030-01-01T01:00:00Z', 'compactMetadata': {'trigger': 'manual'}},
+                        user(text), user('two'))
+        web, base = self.serve()
+        _, s = self.get(f'{base}/api/s/{A}')
+        self.assertEqual(s['compactions'], [{'n': 2, 'kind': 'compaction', 'trigger': 'manual', 'summary': '# Handoff', 'at': '2030-01-01T01:00:00Z'}])
+        status, found = self.get(f'{base}/api/s/{A}/compaction/2')
+        self.assertEqual((status, found), (200, {'n': 2, 'at': '2030-01-01T01:00:00Z', 'trigger': 'manual', 'text': text}))
+        self.assertEqual(self.get(f'{base}/api/s/{A}/compaction/1')[0], 404, 'a prompt row')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/compaction/9')[0], 404, 'no such row')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/compaction/x')[0], 404)
+        self.assertEqual(self.get(f'{base}/api/s/{B}/compaction/2')[0], 404, 'no threads')
+        self.assertEqual(web.compactions(C), [], 'no transcript')
 
     def test_the_transcript_route_reads_only_what_was_appended(self):
         self.store('threads_one-111.json', {A: book(thread('p'))})
@@ -499,6 +608,17 @@ class Web(Folder):
         self.assertEqual(sorted(p.name for p in (self.claude / 'threads-dir' / 'outbox').glob('*.json')), sorted([f'{A}.json', f'{B}.json']))
         self.assertEqual(list((self.claude / 'plugins' / 'store').glob('*')), [])
 
+    def test_a_message_keeps_the_cards_the_page_built_it_from(self):
+        web, base = self.serve()
+        url = f'{base}/s/{A}/messages'
+        cards = [{'id': 'q1', 'picks': ['Resize, then crop'], 'notes': {'Resize, then crop': 'square'}}, {'id': 'q2', 'picks': [], 'note': 'later'}]
+        self.assertEqual(self.post(url, {'text': '[[db]]\nq1: Resize, then crop\nq2: later', 'answered': cards})[0], 200)
+        self.assertEqual(self.post(url, {'text': 'hello', 'answered': []})[0], 200)
+        for answered in ({'id': 'q1'}, [{'id': 'x1', 'picks': []}], [{'id': 'q1', 'picks': [1]}], [{'id': 'q1', 'picks': [], 'extra': 1}],
+                         [{'id': 'q1', 'picks': [], 'notes': {'a': 1}}], ['q1']):
+            self.assertEqual(self.post(url, {'text': 'x', 'answered': answered})[0], 400, answered)
+        self.assertEqual([m.get('answered') for m in web.outbox.pending(A)], [cards, None])
+
     def test_a_post_is_refused_from_another_site_host_type_or_body(self):
         web, base = self.serve()
         url = f'{base}/s/{A}/messages'
@@ -516,7 +636,7 @@ class Web(Folder):
     def test_read_marks_and_drafts_are_queued_as_entries_of_their_kind(self):
         web, base = self.serve()
         self.assertEqual(self.post(f'{base}/s/{A}/read', {'ids': [4, 7]})[0], 200)
-        draft = {'picks': ['SQLite'], 'note': 'one worker', 'revision': 2}
+        draft = {'picks': ['SQLite'], 'note': 'one worker', 'notes': {'JSON': 'too slow'}, 'revision': 2}
         self.assertEqual(self.post(f'{base}/s/{A}/drafts', {'question': 'q3', 'draft': draft})[0], 200)
         self.assertEqual(self.post(f'{base}/s/{A}/drafts', {'question': 'q4', 'draft': None})[0], 200)
         kept = [{k: v for k, v in m.items() if k != 'at'} for m in web.outbox.pending(A)]
@@ -529,7 +649,8 @@ class Web(Folder):
             self.assertEqual(self.post(f'{base}/s/{A}/read', body)[0], 400, body)
         for body in ({'draft': None}, {'question': 'x3', 'draft': None}, {'question': 'q3'}, {'question': 'q3', 'draft': {'picks': []}},
                      {'question': 'q3', 'draft': {'picks': [1], 'note': ''}}, {'question': 'q3', 'draft': {'picks': [], 'note': '', 'none': False}},
-                     {'question': 'q3', 'draft': {'picks': [], 'note': '', 'revision': -1}}, {'question': 'q3', 'draft': {'picks': [], 'note': '', 'extra': 1}}):
+                     {'question': 'q3', 'draft': {'picks': [], 'note': '', 'revision': -1}}, {'question': 'q3', 'draft': {'picks': [], 'note': '', 'extra': 1}},
+                     {'question': 'q3', 'draft': {'picks': [], 'note': '', 'notes': {'x': 1}}}, {'question': 'q3', 'draft': {'picks': [], 'note': '', 'notes': ['x']}}):
             self.assertEqual(self.post(f'{base}/s/{A}/drafts', body)[0], 400, body)
         self.assertEqual(web.outbox.pending(A), [])
 
@@ -591,6 +712,131 @@ class Web(Folder):
         # The hooks claim a message the page has not discarded.
         self.assertTrue(web.outbox.claim(A, second['id']))
 
+    def ran(self, web, run, seconds=10):
+        """The run once its runner recorded its end, and the message it queued."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            found = web.runs.get(A, run['id'])
+            if found.get('message'):
+                return found, next(m for m in web.outbox.pending(A) if m['id'] == found['message'])
+            time.sleep(0.05)
+        self.fail(f'the command did not end: {web.runs.get(A, run["id"])}')
+
+    def commands_on(self):
+        """Session A runs, in a scratch folder, and its hooks let the page run commands."""
+        self.fill()
+        cwd = self.enterContext(tempfile.TemporaryDirectory())
+        self.transcript(A, {'type': 'ai-title', 'aiTitle': 'Fix the parser'}, {'type': 'user', 'cwd': cwd})
+        self.store('threads_one-111.json', {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()}, **{f'commands:{A}': True})
+        return cwd
+
+    def upload(self, base, session, name, data, headers=None):
+        return self.post(f'{base}/s/{session}/uploads?name={urllib.parse.quote(name)}', raw=data,
+                         headers={'Content-Type': 'application/octet-stream', **(headers or {})})
+
+    def test_an_uploaded_file_is_saved_in_the_shared_folder_under_a_name_of_its_own(self):
+        self.fill()
+        web, base = self.serve()
+        uploads = web.folder / 'shared' / A / 'uploads'
+        self.assertEqual(self.upload(base, A, 'My Screenshot (1).png', b'\x89PNG one'),
+                         (200, {'path': 'uploads/My-Screenshot-1.png', 'size': 8}))
+        self.assertEqual(self.upload(base, A, 'My Screenshot (1).png', b'two'),
+                         (200, {'path': 'uploads/My-Screenshot-1-2.png', 'size': 3}), 'a taken name is not replaced')
+        self.assertEqual((uploads / 'My-Screenshot-1.png').read_bytes(), b'\x89PNG one')
+        self.assertEqual((uploads / 'My-Screenshot-1-2.png').read_bytes(), b'two')
+        for raw, saved in (('../../etc/passwd', 'passwd'), ('C:\\x\\notes.txt', 'notes.txt'), ('.bashrc', 'bashrc'),
+                           ('', 'file'), ('é.md', 'md'), ('a' * 300 + '.tar.gz', 'a' * 97 + '.gz'), ('', 'file-2')):
+            self.assertEqual(self.upload(base, A, raw, b'x')[1]['path'], f'uploads/{saved}', raw)
+        self.assertEqual(self.upload(base, A, 'empty.txt', b''), (200, {'path': 'uploads/empty.txt', 'size': 0}))
+        self.assertEqual(sorted(p.name for p in uploads.iterdir() if p.name.startswith('.')), [], 'no temporary file is left')
+
+    def test_an_upload_is_refused_when_too_large_of_another_kind_or_site_or_for_no_session(self):
+        self.fill()
+        web, base = self.serve()
+        with unittest.mock.patch.object(ts, 'UPLOAD_MAX', 4):
+            self.assertEqual(self.upload(base, A, 'big.bin', b'12345')[0], 413)
+            self.assertEqual(self.upload(base, A, 'fits.bin', b'1234')[0], 200)
+        self.assertEqual(self.post(f'{base}/s/{A}/uploads?name=x', {'a': 1})[0], 415)
+        self.assertEqual(self.upload(base, A, 'x', b'x', headers={'Origin': 'http://example.com'})[0], 403)
+        self.assertEqual(self.upload(base, 'a1b2c3d4-e5f6-4000-8000-0000000000ff', 'x', b'x')[0], 404)
+        self.assertEqual([p.name for p in (web.folder / 'shared' / A / 'uploads').iterdir()], ['fits.bin'])
+
+    def test_the_page_runs_commands_only_where_the_hooks_allow_it(self):
+        self.fill()
+        web, base = self.serve()
+        # Hooks that never allowed commands: no command mode, and the route refuses.
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['commands'])
+        self.assertEqual(self.post(f'{base}/s/{A}/runs', {'command': 'true'})[0], 403)
+        self.commands_on()
+        self.assertTrue(self.get(f'{base}/api/s/{A}')[1]['commands'])
+        for body in ({}, {'command': '  '}, {'command': 'x' * (ts.COMMAND_MAX + 1)}, {'command': 'true', 'thread': '../x'}):
+            self.assertEqual(self.post(f'{base}/s/{A}/runs', body)[0], 400, body)
+        # A session that is not running is not asked, nor one from another site.
+        self.assertEqual(self.post(f'{base}/s/{C}/runs', {'command': 'true'})[0], 409)
+        self.assertEqual(self.post(f'{base}/s/{A}/runs', {'command': 'true'}, headers={'Origin': 'http://example.com'})[0], 403)
+        self.assertEqual(web.runs.load(A)['runs'], [])
+
+    def test_a_command_runs_in_the_session_folder_and_its_output_goes_to_claude(self):
+        cwd = self.commands_on()
+        web, base = self.serve()
+        status, run = self.post(f'{base}/s/{A}/runs', {'command': 'pwd; echo to stderr >&2; exit 3', 'thread': 'parser'})
+        self.assertEqual((status, run['command'], run['thread'], run['cwd']), (200, 'pwd; echo to stderr >&2; exit 3', 'parser', cwd))
+        done, message = self.ran(web, run)
+        self.assertEqual((done['code'], done.get('signal'), done['cut']), (3, None, False))
+        log = web.runs.log_of(A, run['id'])
+        self.assertEqual(log.read_text(), f'{os.path.realpath(cwd)}\nto stderr\n')
+        self.assertTrue(message['text'].startswith(f'[[parser]] I ran a command from the web page, in {cwd}: `pwd; echo to stderr >&2; exit 3`\nIt exited with code 3 after'))
+        self.assertIn(f'```\n{os.path.realpath(cwd)}\nto stderr\n```', message['text'])
+        self.assertNotIn(str(log), message['text'], 'whole output needs no log')
+        # The page lists it, with the end of its log.
+        status, listed = self.get(f'{base}/api/s/{A}/runs')
+        self.assertEqual((status, [r['id'] for r in listed], listed[0]['tail'], listed[0]['log'], listed[0]['lost']),
+                         (200, [run['id']], log.read_text(), f'commands/{run["id"]}.log', False))
+
+    def test_a_command_run_in_a_questions_discussion_goes_to_claude_tagged_with_the_question(self):
+        self.commands_on()
+        web, base = self.serve()
+        status, run = self.post(f'{base}/s/{A}/runs', {'command': 'echo hi', 'thread': 'q1'})
+        self.assertEqual((status, run['thread']), (200, 'q1'))
+        _, message = self.ran(web, run)
+        self.assertTrue(message['text'].startswith('[[q1]] I ran a command from the web page'))
+
+    def test_long_output_goes_to_claude_as_its_first_and_last_part_with_the_log(self):
+        self.commands_on()
+        web, base = self.serve()
+        _, run = self.post(f'{base}/s/{A}/runs', {'command': 'seq 1 5000'})
+        done, message = self.ran(web, run)
+        text, log = message['text'], web.runs.log_of(A, run['id'])
+        output = ''.join(f'{n}\n' for n in range(1, 5001))
+        self.assertEqual((done['code'], done['size'], log.read_text()), (0, len(output), output))
+        self.assertTrue(text.startswith('I ran a command from the web page'), 'no thread, no tag')
+        self.assertIn(f'```\n{output[:5000]}\n```', text)
+        self.assertIn(f'```\n{output[-5000:].rstrip()}\n```', text)
+        self.assertIn(f'{len(output) - 10000:,} characters left out', text)
+        self.assertIn(f'The whole output is in {log}.', text)
+
+    def test_stop_ends_a_command_and_claude_hears_it_was_stopped(self):
+        self.commands_on()
+        web, base = self.serve()
+        _, run = self.post(f'{base}/s/{A}/runs', {'command': 'echo started; sleep 30', 'thread': 'parser'})
+        until = time.monotonic() + 10
+        while not (web.runs.get(A, run['id']).get('pid') and web.runs.log_of(A, run['id']).exists()
+                   and web.runs.log_of(A, run['id']).read_text()):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        self.assertIn(['started\n'], [[r['tail']] for r in self.get(f'{base}/api/s/{A}/runs')[1]])
+        self.assertEqual(self.post(f'{base}/s/{A}/runs/{run["id"]}/stop', {}), (200, {'stopped': True}))
+        done, message = self.ran(web, run)
+        self.assertEqual((done['signal'], done['code']), (signal.SIGTERM, None))
+        self.assertIsInstance(done['stopped'], int)
+        self.assertIn('I stopped it after', message['text'])
+        self.assertEqual(self.post(f'{base}/s/{A}/runs/{run["id"]}/stop', {}), (200, {'stopped': False}), 'it ended')
+
+    def test_a_command_with_backticks_is_fenced(self):
+        run = {'command': 'echo `date`', 'thread': None, 'cwd': '/scratch/app', 'at': 0, 'ended': 1000, 'code': 0}
+        text = ts.ran_message(run, b'', b'', 0, pathlib.Path('/x.log'), False)
+        self.assertEqual(text, 'I ran a command from the web page, in /scratch/app:\n```sh\necho `date`\n```\nIt exited with code 0 after 1 s.\nIt printed nothing.')
+
     def test_a_reload_is_queued_once_and_only_for_a_running_session(self):
         self.fill()
         web, base = self.serve()
@@ -616,6 +862,28 @@ class Web(Folder):
         web.outbox.ack(A, first['id'])
         self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['reloading'])
         self.assertGreater(self.post(f'{base}/s/{A}/reload', {})[1]['id'], first['id'])
+
+    def test_an_interrupt_is_queued_once_and_only_while_claude_works_in_a_session_whose_hooks_take_it(self):
+        self.fill()
+        web, base = self.serve()
+        books = {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()}
+        # Hooks that never said they take an interrupt get none, working or not.
+        self.store('threads_one-111.json', books, **{f'working:{A}': True})
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['interrupts'])
+        self.assertEqual(self.post(f'{base}/s/{A}/interrupt', {})[0], 409)
+        # Idle, there is no turn to stop.
+        self.store('threads_one-111.json', books, **{f'interrupts:{A}': True})
+        self.assertTrue(self.get(f'{base}/api/s/{A}')[1]['interrupts'])
+        self.assertEqual(self.post(f'{base}/s/{A}/interrupt', {})[0], 409)
+        self.store('threads_one-111.json', books, **{f'interrupts:{A}': True, f'working:{A}': True})
+        status, first = self.post(f'{base}/s/{A}/interrupt', {})
+        self.assertEqual((status, first['kind'], first['command']), (200, 'command', 'interrupt'))
+        self.assertEqual(self.post(f'{base}/s/{A}/interrupt', {})[1]['id'], first['id'])
+        _, s = self.get(f'{base}/api/s/{A}')
+        self.assertEqual((s['interrupting'], s['reloading'], s['outbox']), (True, False, []), 'a queued interrupt is no reload and no message')
+        self.assertEqual(self.post(f'{base}/s/{A}/interrupt', {}, {'Origin': 'http://evil.example'})[0], 403)
+        web.outbox.ack(A, first['id'])
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['interrupting'])
 
     def running(self):
         """A server that runs as `serve` runs it, closing its port when it stops."""
@@ -736,8 +1004,9 @@ class Web(Folder):
         with unittest.mock.patch.object(ts.Web, 'listing', side_effect=FileNotFoundError(2, 'No such file or directory')):
             self.assertEqual(self.get(f'{base}/api/sessions')[0], 500)
         log = self.claude / 'threads-dir' / 'requests.log'
-        for _ in range(50):
-            if log.exists():
+        # The server opens the log before it writes the line: wait for the line itself.
+        for _ in range(100):
+            if log.exists() and log.read_text().endswith('\n'):
                 break
             time.sleep(0.02)
         line = json.loads(log.read_text().splitlines()[-1])
@@ -829,7 +1098,10 @@ class Program(unittest.TestCase):
             args = ts.parser().parse_args(['follow', A, '--port', str(port)])
             out = io.StringIO()
             self.assertEqual(ts.follow(args, out, claude, once=True), 0)
-            self.assertEqual([json.loads(l) for l in out.getvalue().splitlines()], [{'id': 1, 'text': 'q3: Postgres'}, {'id': 2, 'text': 'second'}])
+            printed = [json.loads(l) for l in out.getvalue().splitlines()]
+            self.assertEqual([{k: v for k, v in m.items() if k != 'at'} for m in printed], [{'id': 1, 'text': 'q3: Postgres'}, {'id': 2, 'text': 'second'}])
+            # A message carries the time it was sent, in milliseconds.
+            self.assertEqual([m['at'] for m in printed], [m['at'] for m in box.pending(A)[:2]])
             # Acked, a message is not printed again; one not acked is.
             self.assertEqual(ts.ack(ts.parser().parse_args(['ack', A, '1']), io.StringIO(), claude), 0)
             again = io.StringIO()
@@ -841,7 +1113,7 @@ class Program(unittest.TestCase):
             more = io.StringIO()
             ts.follow(args, more, claude, once=True)
             self.assertEqual([json.loads(l) for l in more.getvalue().splitlines()],
-                             [{'id': 2, 'text': 'second'}, {'id': 3, 'kind': 'read', 'ids': [3]}, {'id': 4, 'kind': 'draft', 'question': 'q3', 'draft': None}])
+                             [{'id': 2, 'text': 'second', 'at': printed[1]['at']}, {'id': 3, 'kind': 'read', 'ids': [3]}, {'id': 4, 'kind': 'draft', 'question': 'q3', 'draft': None}])
             ts.ack(ts.parser().parse_args(['ack', A, '2', '3', '4']), io.StringIO(), claude)
             self.assertEqual(box.pending(A), [])
             # claim exits 1 for a message that is gone, unclaim gives a message back.
@@ -904,6 +1176,88 @@ class Program(unittest.TestCase):
                     urllib.request.urlopen(base + bad, timeout=5)
                 caught.exception.close()
                 self.assertEqual(caught.exception.code, 404)
+
+    def test_a_message_keeps_the_shared_media_it_showed_after_the_file_changes(self):
+        with tempfile.TemporaryDirectory() as claude:
+            claude = pathlib.Path(claude)
+            shared = ts.root(claude) / 'shared' / A
+            (shared / 'charts').mkdir(parents=True)
+            chart = shared / 'charts' / 'run one.png'
+            first, second = b'\x89PNG first' + bytes(range(256)), b'\x89PNG second'
+            chart.write_bytes(first)
+            (shared / 'big.webm').write_bytes(b'x' * 20)
+
+            def snap(*paths):
+                out = io.StringIO()
+                self.assertEqual(ts.snap(ts.parser().parse_args(['snap', A, '--', *paths]), out, claude), 0)
+                return json.loads(out.getvalue())
+
+            shown = snap('shared:charts/run%20one.png', 'shared:big.webm', 'shared:gone.png', 'shared:../x.png', 'shared:charts')
+            sha1 = hashlib.sha256(first).hexdigest()
+            self.assertEqual(shown, {'shared:charts/run%20one.png': {'sha': sha1, 'size': len(first)},
+                                     'shared:big.webm': {'sha': hashlib.sha256(b'x' * 20).hexdigest(), 'size': 20},
+                                     'shared:gone.png': {'missing': True}, 'shared:../x.png': {'error': 'outside'},
+                                     'shared:charts': {'error': 'not a file'}})
+            # Claude writes the changed chart under the same name, in place (opened with truncate), and shows it
+            # again.
+            with open(chart, 'wb') as f:
+                f.write(second)
+            sha2 = hashlib.sha256(second).hexdigest()
+            self.assertEqual(snap('shared:charts/run one.png'), {'shared:charts/run one.png': {'sha': sha2, 'size': len(second)}})
+
+            web = ts.Web(0, claude)
+            threading.Thread(target=web.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+            self.addCleanup(web.server_close)
+            self.addCleanup(web.shutdown)
+            base = f'http://127.0.0.1:{web.server_address[1]}/api/s/{A}/media/'
+
+            def get(path, headers=None):
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers or {}), timeout=5) as r:
+                        return r.status, r.headers, r.read()
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, e.headers, e.read()
+
+            # The first message's copy still holds the first bytes, typed by its name, and never changes.
+            status, headers, body = get(f'{sha1}/run%20one.png')
+            self.assertEqual((status, body), (200, first))
+            self.assertEqual(headers['Content-Type'], 'image/png')
+            self.assertEqual(headers['Cache-Control'], 'public, max-age=31536000, immutable')
+            self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+            self.assertEqual(get(f'{sha2}/run%20one.png')[2], second)
+            status, headers, body = get(f'{sha1}/clip.webm', {'Range': 'bytes=0-4'})
+            self.assertEqual((status, headers['Content-Type'], headers['Content-Range'], body),
+                             (206, 'video/webm', f'bytes 0-4/{len(first)}', first[:5]))
+            # A name the page draws as no image is sent as a download.
+            self.assertIn('attachment', get(f'{sha1}/page.html')[1]['Content-Disposition'])
+            for bad in (f'{"0" * 64}/x.png', f'{sha1.upper()}/x.png', f'{sha1}'):
+                self.assertEqual(get(bad)[0], 404)
+
+    def test_a_copy_is_a_reflink_where_the_filesystem_makes_one_else_a_copy_and_never_shares_a_rewrite(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = pathlib.Path(work)
+            src, data = work / 'a.bin', bytes(range(256)) * 300
+            src.write_bytes(data)
+            for clones in (True, False):
+                dst = work / f'b-{clones}.bin'
+                real = fcntl.ioctl
+
+                def ioctl(fd, request, arg, *rest):
+                    if request == ts.FICLONE and not clones:
+                        raise OSError(errno.EOPNOTSUPP, 'Operation not supported')
+                    return real(fd, request, arg, *rest)
+
+                with unittest.mock.patch.object(ts.fcntl, 'ioctl', ioctl), open(src, 'rb') as s, open(dst, 'wb') as d:
+                    ts.clone_or_copy(s, d)
+                self.assertEqual(dst.read_bytes(), data)
+                self.assertNotEqual(os.stat(dst).st_ino, os.stat(src).st_ino)
+            # A rewrite of the file in place, opened with truncate as most writers open it, leaves the copies
+            # as they were.
+            with open(src, 'wb') as f:
+                f.write(b'changed')
+            self.assertEqual((work / 'b-False.bin').read_bytes(), data)
+            self.assertEqual((work / 'b-True.bin').read_bytes(), data)
 
     def test_shared_makes_the_session_folder_prints_it_and_drops_old_ones_no_live_process_runs(self):
         with tempfile.TemporaryDirectory() as claude:

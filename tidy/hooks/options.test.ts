@@ -3,8 +3,10 @@ import { readConfig } from "./options";
 import { MINUTE } from "./time";
 
 const MANIFEST_DEFAULTS = {
-  compactNudgeTokens: 300000,
+  compactNudgeTokens: 350000,
+  handoffUrgeTokens: 500000,
   keepaliveBudget: 1,
+  handoffEveryCompaction: true,
 };
 
 test("the manifest's defaults and unset options give the same config, with nothing to report", () => {
@@ -14,19 +16,35 @@ test("the manifest's defaults and unset options give the same config, with nothi
   expect(unset.problems).toEqual([]);
   expect(fromDefaults.config).toEqual(unset.config);
   expect(unset.config).toEqual({
-    nudgeTokens: 300_000,
+    nudgeTokens: 350_000,
+    urgeTokens: 500_000,
     cacheTtlOverride: undefined,
     keepaliveBudget: 1,
+    isEveryCompaction: true,
   });
+});
+
+test("handoffEveryCompaction is off only when set false", () => {
+  expect(
+    readConfig({ handoffEveryCompaction: false }).config.isEveryCompaction,
+  ).toBe(false);
+  expect(
+    readConfig({ handoffEveryCompaction: "false" }).config.isEveryCompaction,
+  ).toBe(false);
+  expect(
+    readConfig({ handoffEveryCompaction: true }).config.isEveryCompaction,
+  ).toBe(true);
 });
 
 test("valid values are used as given, and an empty number stands for its default", () => {
   const { config, problems } = readConfig({
     compactNudgeTokens: 0,
+    handoffUrgeTokens: 0,
     keepaliveBudget: 2,
   });
   expect(problems).toEqual([]);
   expect(config.nudgeTokens).toBe(0);
+  expect(config.urgeTokens).toBe(0);
   expect(config.keepaliveBudget).toBe(2);
 });
 
