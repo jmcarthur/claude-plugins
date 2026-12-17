@@ -7,7 +7,8 @@ import type { Card } from "./model";
 // running turn, and the messages the person discarded before the hooks claimed them.
 // `threads-server follow` prints each entry as a line of JSON: `{"id": n, "text": ..., "at": ms}` for a
 // message, with the time the person sent it and, for answers sent from cards, `"answered": [{"id": "q3",
-// "picks": [...], "note": ..., "notes": {...}}, ...]`, `{"id": n, "kind": "read", "ids": [...]}` and `{"id": n,
+// "picks": [...], "note": ..., "notes": {...}}, ...]`, or for the first message of a thread the person
+// started on the page, `"newThread": true`, `{"id": n, "kind": "read", "ids": [...]}` and `{"id": n,
 // "kind": "draft", "question": "q3", "draft": {...} or null}`, `{"id": n, "kind": "command", "command":
 // "reload-plugins" or "interrupt"}` and `{"id": n, "kind": "discarded", "text": ...}`; the hooks submit
 // or apply it, then `threads-server ack` drops it from the queue. A message may carry `"taken": true`,
@@ -21,6 +22,8 @@ export type Queued =
       text: string;
       at?: number;
       answered?: Card[];
+      // The person started a new thread with it: Claude opens and names the thread.
+      newThread?: true;
     }
   | { id: number; kind: "read"; ids: number[] }
   | { id: number; kind: "draft"; question: string; draft: Draft | null }
@@ -109,6 +112,7 @@ const entryOf = (line: string): Queued[] => {
             ...(cardsOf(m.answered).length > 0
               ? { answered: cardsOf(m.answered) }
               : {}),
+            ...(m.newThread === true ? { newThread: true as const } : {}),
           },
         ]
       : [];

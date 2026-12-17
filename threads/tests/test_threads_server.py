@@ -33,6 +33,7 @@ ts = importlib.util.module_from_spec(_spec)
 _loader.exec_module(ts)
 
 A, B, C = 'a1b2c3d4-e5f6-4000-8000-000000000001', '3f2a9c1e-7b4d-4000-8000-000000000002', '9e8d7c6b-5a4f-4000-8000-000000000003'
+D = '7c1e4b2a-9d3f-4000-8000-000000000004'
 
 
 def thread(id, status='open', events=()):
@@ -44,7 +45,7 @@ def event(kind, at, **more):
 
 
 def book(*threads, questions=(), messages=()):
-    return {'threads': [thread('main'), *threads], 'messages': list(messages), 'questions': list(questions), 'nextQuestion': 1, 'turn': {'n': 1}}
+    return {'threads': list(threads), 'messages': list(messages), 'questions': list(questions), 'nextQuestion': 1, 'turn': {'n': 1}}
 
 
 def question(id, thread, status='open', **more):
@@ -88,11 +89,11 @@ class Folder(unittest.TestCase):
 
 class Derived(unittest.TestCase):
     def test_a_question_waits_on_the_user_unless_its_answer_was_sent(self):
-        b = book(questions=[question('q1', 'main'), question('q2', 'main', sent=1), question('q3', 'main', status='answered')])
+        b = book(questions=[question('q1', 'db'), question('q2', 'db', sent=1), question('q3', 'db', status='answered')])
         self.assertEqual(ts.waiting_count(b), 1)
 
     def test_a_question_on_hold_waits_on_nobody(self):
-        b = book(questions=[question('q1', 'main'), question('q2', 'main', hold={'reason': 'Until the build is green', 'at': 5})])
+        b = book(questions=[question('q1', 'db'), question('q2', 'db', hold={'reason': 'Until the build is green', 'at': 5})])
         self.assertEqual(ts.waiting_count(b), 1)
 
     def test_a_thread_is_unread_by_the_plugins_rule(self):
@@ -254,7 +255,10 @@ class Web(Folder):
             return e.code, None
 
     def fill(self):
-        self.store('threads_one-111.json', {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()})
+        # D's book holds only the thread for the session as a whole that a book could start with, which
+        # Claude never gave a status.
+        self.store('threads_one-111.json', {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book(),
+                                            D: book(thread('main'))})
         self.store('threads_two-222.json', {C: book(thread('docs', events=[event('asked', 5, question='q1')]))})
         self.transcript(A, {'type': 'ai-title', 'aiTitle': 'Fix the parser'}, {'type': 'user', 'cwd': '/scratch/app'})
         self.process(A, nameSource='user', name='parser work')
@@ -265,11 +269,11 @@ class Web(Folder):
         status, rows = self.get(f'{base}/api/sessions')
         self.assertEqual(status, 200)
         by = {r['session']: r for r in rows}
-        self.assertEqual(set(by), {A, C}, 'a session with only main is not listed')
+        self.assertEqual(set(by), {A, C}, 'a session with no thread, or only a main with no status, is not listed')
         self.assertEqual((by[A]['name'], by[A]['cwd'], by[A]['running'], by[A]['waiting'], by[A]['unread']), ('parser work', '/scratch/app', True, 1, 0))
         self.assertEqual((by[C]['name'], by[C]['cwd'], by[C]['running'], by[C]['waiting'], by[C]['unread']), ('9e8d7c6b', None, False, 0, 1))
         self.assertEqual([r['session'] for r in rows], [C, A], 'newest write first')
-        # Running, a session with only main is listed too.
+        # Running, a session with no thread is listed too.
         self.process(B)
         self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A, B, C})
 
@@ -386,15 +390,15 @@ class Web(Folder):
         rows = {r['session']: r for r in self.get(f'{base}/api/sessions')[1]}
         self.assertEqual((rows[A]['updated'], rows[A]['version']), (5000, '1.2.0'))
         _, s = self.get(f'{base}/api/s/{A}')
-        self.assertEqual(([t['id'] for t in s['book']['threads']], s['drafts']), (['main', 'parser'], {'q1': {'note': 'hm'}}))
+        self.assertEqual(([t['id'] for t in s['book']['threads']], s['drafts']), (['parser'], {'q1': {'note': 'hm'}}))
         _, s = self.get(f'{base}/api/s/{B}')
-        self.assertEqual([t['id'] for t in s['book']['threads']], ['main', 'fresh'])
+        self.assertEqual([t['id'] for t in s['book']['threads']], ['fresh'])
 
     def test_it_serves_one_sessions_book_and_the_pages(self):
         self.fill()
         web, base = self.serve()
         status, s = self.get(f'{base}/api/s/{A}')
-        self.assertEqual((status, s['name'], [t['id'] for t in s['book']['threads']]), (200, 'parser work', ['main', 'parser']))
+        self.assertEqual((status, s['name'], [t['id'] for t in s['book']['threads']]), (200, 'parser work', ['parser']))
         self.assertEqual(self.get(f'{base}/api/s/{B}'), (404, None))
         self.assertEqual(self.get(f'{base}/api/s/..%2Fx')[0], 404)
         self.assertIn('<title>threads</title>', self.get(base)[1])
@@ -618,6 +622,16 @@ class Web(Folder):
                          [{'id': 'q1', 'picks': [], 'notes': {'a': 1}}], ['q1']):
             self.assertEqual(self.post(url, {'text': 'x', 'answered': answered})[0], 400, answered)
         self.assertEqual([m.get('answered') for m in web.outbox.pending(A)], [cards, None])
+
+    def test_a_message_that_starts_a_thread_is_queued_marked_so(self):
+        web, base = self.serve()
+        url = f'{base}/s/{A}/messages'
+        self.assertEqual(self.post(url, {'text': 'Sort the photos by date', 'newThread': True})[0], 200)
+        self.assertEqual(self.post(url, {'text': 'and by place', 'newThread': False})[0], 200)
+        self.assertEqual(self.post(url, {'text': 'x', 'newThread': 'yes'})[0], 400)
+        self.assertEqual([m.get('newThread') for m in web.outbox.pending(A)], [True, None])
+        # follow prints it with its mark.
+        self.assertEqual([ts.followed(m).get('newThread') for m in web.outbox.pending(A)], [True, None])
 
     def test_a_post_is_refused_from_another_site_host_type_or_body(self):
         web, base = self.serve()

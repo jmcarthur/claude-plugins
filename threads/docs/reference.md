@@ -36,8 +36,9 @@ The rest of this page uses these names.
 
 ## How it works
 
-- **Threads.** A session has a flat set of threads. `main` is the session as a
-  whole and is always open.
+- **Threads.** A session has a flat set of threads, and none of them stands for
+  the session as a whole: every message belongs to the thread of the work it is
+  about.
   - Claude opens a thread for each question or piece of work that can be settled
     on its own.
   - It keeps a summary of what the thread is, and a one-line status of what is
@@ -46,9 +47,9 @@ The rest of this page uses these names.
     one line of at most 60 characters.
   - While questions of a thread wait on you, its status is yours, derived from
     them ("Waiting on q3, q6"), and Claude cannot set it; asking drops the
-    status Claude had set. Every other open thread but `main` has a status
-    Claude sets: the turn's end is held while one has none, as when your answer
-    leaves nothing waiting. Setting a status again unchanged confirms it.
+    status Claude had set. Every other open thread has a status Claude sets.
+    Setting a status again unchanged confirms it. A status alone does not let a
+    turn end: see the turn's end, below.
   - A question you defer ("later") still waits on you: Claude asks it again, so
     that it keeps counting as waiting. A question you send back to Claude with
     work to do first goes on hold, with that work as the reason ("Until the fix
@@ -59,16 +60,42 @@ The rest of this page uses these names.
     its way from the browser before holding the question, and a later reply to
     it asks to be handled again. Claude lifts the hold by asking it again (a
     revision) when its time comes.
-  - A thread that cannot go on until other threads close, or questions of other
-    threads are settled, is blocked on them (`blocked_by` in the `thread` tool).
-    Its status is derived from them ("Blocked on [[parser]], q12"), which drops
-    the status Claude had set, and Claude cannot set it while they are open. A
-    blocked thread is never named idle, its questions are never flagged stale,
-    and the list shows it in a group of its own after the open threads. When the
-    last of them closes or is settled, the result of that call tells Claude to
-    take the thread up then, and each prompt says so until Claude changes the
-    thread; it has no status until Claude sets one, so the turn's end is held
-    until it does. Reopening a blocker does not block the thread again, and an
+  - A thread that cannot go on until other threads close, questions of other
+    threads are settled, background work ends, a scheduled job fires or another
+    Claude session sends its next message, is blocked on them (`blocked_by` in
+    the `thread` tool). Background work is named by the id its tool's result
+    gives: a background command's, a monitor's or a workflow's task id, or a
+    background subagent's agent id. A cron job is named by the id CronCreate
+    gives, the session's pending ScheduleWakeup by `wakeup`, and another session
+    by `session:` and the name ListAgents prints (`session:docs-site`). A
+    one-shot job ends when it fires, when CronDelete or a ScheduleWakeup with
+    `stop` ends it, or when Claude Code's list of the session's scheduled jobs
+    at a turn's end no longer holds it. A recurring cron job unblocks the
+    threads waiting on it at each firing and goes on, so Claude blocks a thread
+    on it again to wait for the next. Claude Code's hooks see a firing as a
+    prompt with no job id, so the plugin tells which job fired by its prompt; a
+    firing whose prompt no job has is the pending wakeup's. A thread blocked on
+    another session is unblocked by that session's next message, and the list
+    shows it under Waits on other sessions. Something Claude means to check by
+    hand later needs a wakeup or a cron job to bring Claude back to it, so
+    Claude schedules one and blocks on it. Claude blocks a thread this way
+    rather than give it a status that says it waits on them. Its status is
+    derived from them ("Blocked on [[parser]], q12, "Run the test suite"", a
+    task by its description), which drops the status Claude had set, and Claude
+    cannot set it while they are open. A blocked thread is never named idle, its
+    questions are never flagged stale, and the list shows it in a group of its
+    own: Waits on other sessions (right after Waits on you) when it waits on
+    another session, Background work (after Claude working) when it waits only
+    on background work and scheduled jobs, and Blocked otherwise. A group with
+    no threads is not shown. When the last of them closes or is settled, the
+    result of that call tells Claude to take the thread up then; when the last
+    is a background task that ends, the prompt of its notification says so. Each
+    prompt says so until Claude changes the thread. A background task ends when
+    its notification says it ended, when its subagent stops, or when Claude
+    Code's list of the background work in flight at a turn's end no longer holds
+    it. Only the main conversation's background work counts: the threads plugin
+    notes each task when the tool call that starts it returns, and each list at
+    a turn's end. Reopening a blocker does not block the thread again, and an
     empty `blocked_by` unblocks it. No thread can wait on itself through the
     threads it waits on: a call that would make such a cycle is refused, and a
     closed thread can be blocked only by the call that reopens it, so that every
@@ -96,8 +123,11 @@ The rest of this page uses these names.
   - A thread's age is that of its latest entry.
   - A message is filed under the threads it opens with: its tags or a question's
     id. Typed while the main view is filtered, a message with neither opens with
-    the filter's tag, as Claude reads it. One with none of these is filed under
-    `main` alone.
+    the filter's tag, as Claude reads it. One with none of these is in no thread
+    until Claude files it: its context tells Claude to file it under each thread
+    it is about before the turn ends, opening a thread for it when none fits.
+    The book keeps the latest 300 such messages for Claude to file, and a
+    message taken out of every thread it was filed under goes back among them.
   - When a message is about other threads as well, Claude files it there too,
     and the main view filtered to any of them shows it. The book keeps when it
     was filed under each such thread.
@@ -128,6 +158,8 @@ The rest of this page uses these names.
     box for the second option. The answer carries each note beside its option,
     picked or not:
     `q3: SQLite [note: one worker for now]; not picked: Redis [note: no new services]`.
+    A note keeps its line breaks: its later lines go on lines of their own under
+    the answer's line, indented by two spaces.
   - The question does not block the turn; your answer comes as a later message.
   - The question draws where Claude asked it in the main view. Filtered to its
     thread, it is a card with its options. In the whole conversation it is one
@@ -188,11 +220,11 @@ The rest of this page uses these names.
     session with the same words.
 - **Upkeep.** Each of your prompts carries the open threads and questions for
   Claude.
-  - A thread other than `main` is named idle after three prompts with no tag or
-    change, so that Claude closes it if its work is done or updates a status
-    that no longer holds. Claude confirms a status that still holds by setting
-    it again unchanged, and is told never to write a message in a thread only to
-    say that nothing changed.
+  - A thread is named idle after three prompts with no tag or change, so that
+    Claude closes it if its work is done or updates a status that no longer
+    holds. Claude confirms a status that still holds by setting it again
+    unchanged, and is told never to write a message in a thread only to say that
+    nothing changed.
   - Each time Claude sets or confirms the status of an idle thread, the thread
     stays quiet twice as long before it is named again: 6, 12, 24 prompts, up
     to 48. A tag starts it over at three. So a thread parked for long still gets
@@ -212,7 +244,7 @@ The rest of this page uses these names.
   - Claude is told to say in a thread's summary what finishes it. When work
     finishes, it is told to check every open thread the work finishes, not only
     the ones the turn is tagged with.
-  - A turn is held once at its end when it leaves one of these, so that Claude
+  - The end of a turn is refused while it leaves one of these, so that Claude
     deals with it:
     - Reply text with no tag: Claude files the text.
     - A tag that opened a thread without a title.
@@ -222,9 +254,25 @@ The rest of this page uses these names.
     - A thread whose status says it waits on you ("Waiting on the user's look")
       with no open question. Only questions show as waiting on you, so Claude
       asks one or changes the status.
-    - A thread the reply worked under whose status Claude has not set for three
-      prompts or more, with no question waiting on you: Claude updates the
-      status, or sets it again unchanged to confirm it.
+    - An update to you that came as narration rather than reply text, with no
+      reply text after it. Under Claude Code's thinking display "updates", the
+      API can return Claude's message to you as a thinking block of the kind
+      narration, which the terminal shows but no thread holds. The next tool
+      result quotes it to Claude too, and Claude writes it again as reply text
+      under its thread's tag.
+    - A message of yours from the turn that is in no thread.
+    - An open thread that is neither blocked nor waiting on a question to you,
+      whatever its status, including one whose work is done. Claude does the
+      work it can do now, then closes the thread, blocks it on what it waits
+      for, or asks you what it waits on you for.
+
+    The refusal is made again at each end of the turn, until nothing is left or
+    three ends of the turn come in a row with no tool call between them: the
+    third ends the turn whatever is left, and the refusal tells Claude so. A
+    tool call starts the count again. A subagent's end is never refused, and an
+    interrupted turn or a failed request ends without the check. Claude Code
+    also ends a turn itself after a hook refuses its end nine times in a row
+    (checked against Claude Code 2.1.352).
 
 The model's tools serve the main session only: a subagent's or background job's
 work belongs to the thread of the reply that started it.
@@ -310,8 +358,7 @@ work belongs to the thread of the reply that started it.
   count of questions waiting on you (a `?` on a subthread row that waits),
   beside the toggle that unfolds them, then id, title, status and age.
   - The status is cut to fit. Its column is dropped when no thread has one or
-    the band is too narrow. `main` has no status, and a closed thread shows its
-    outcome.
+    the band is too narrow. A closed thread shows its outcome.
   - A status's leading verb takes a color hashed from the word, one of 24 (12
     hues at two lightnesses). Verbs in use never share one: a new verb whose
     color is taken moves on to the next free one. A verb keeps its color for as
@@ -413,7 +460,7 @@ work belongs to the thread of the reply that started it.
 A session's threads, with their questions and messages, are kept in the
 session's plugin state and in a file of the session's own,
 `~/.claude/threads/books/<session id>.json`, so `--resume` brings them back.
-`/clear` starts a new session with only `main`.
+`/clear` starts a new session with no threads.
 
 - The file is written at the end of each turn, at the session's end, and a few
   seconds after a change in between. It takes up to 64 MiB, and no session's
@@ -452,11 +499,11 @@ server already runs).
   computer's MagicDNS name; the UI is then at `https://<that name>:7402/` on
   every device of your tailnet, and nowhere else. Anyone on a listed name can
   read every session's threads and send Claude messages as you.
-- It knows every session whose book holds a thread besides `main` or a question,
-  and every running session whose book holds only `main`, but not an ended
-  session whose transcript is gone, which has no conversation to show: in its
-  book file, or in the plugin store, across the store files of every install of
-  the plugin. Where two hold a session, the one written last wins.
+- It knows every session whose book holds a thread or a question, and every
+  running session whose book holds neither, but not an ended session whose
+  transcript is gone, which has no conversation to show: in its book file, or in
+  the plugin store, across the store files of every install of the plugin. Where
+  two hold a session, the one written last wins.
 - A session's name is the one you or Claude Code gave it, else its title, else
   its first eight characters of id; its working directory comes from its
   transcript and Claude Code's registry of live processes. It runs while a
@@ -494,63 +541,71 @@ server already runs).
   do not say so gets `run /reload-plugins in it` instead. The button runs
   `/reload-plugins` in the session as if typed there: at once while the session
   is idle, and once the turn ends while Claude works. Until then the button
-  reads _Reloading when idle…_; a second press asks for nothing more.
+  reads _Reloading when idle…_; a second press asks for nothing more. The
+  messages you send meanwhile wait in the queue until the reload has run, so the
+  reloaded hooks take them in. A `/reload-plugins` typed in the terminal holds
+  nothing back: Claude Code queues it until the session is idle without telling
+  any hook, so the page's messages go in under the hooks that run until then.
 
 Routes:
 
 - `/`: the web UI's entry page, which lists the sessions, each linking to
   `/s/<session id>`, that session's inbox: its threads grouped by what they wait
-  on, each with how many questions of its own wait on you. `[[main]]` joins the
-  threads that wait on you while a question asked in it waits, with a status
-  naming the question, as another thread's does; its line also counts the
-  questions of the whole session, the number the entry page shows. It shows one
-  thread read at a time with its question cards (a question's discussion shows
-  in its card, and the thread draws each message of it as one line that leads
-  there), and an Inbox | Conversation switch to the whole conversation. The
-  whole conversation and `[[main]]` show each compaction where it came, as a
-  rule naming its trigger (manual or auto), its time and the first line of what
-  it left in Claude's context: Claude Code's summary, or a text that another
-  plugin put in its place, such as a handoff. **Show the text** under the rule
-  opens that whole text, and **Hide the text** closes it. Grips resize the
-  layout, each by drag or by arrow keys once focused. On a wide screen, one is
-  the divider between the thread list and the open thread, one the divider
-  between a card's question and its discussion, and one the bar under a card,
-  which makes every card taller or shorter. The top edge of a message box sets
-  its height at rest: one for the thread's and the whole conversation's boxes,
-  one for the discussions'. The page remembers each of these in the browser. An
-  image or video has a grip in its corner, shown on hover, that drags it taller
-  or shorter for the visit. A thread's or the whole conversation's message box
-  is centered, up to 900 pixels wide, with its Send button beside it on the
-  right; where both do not fit, the box moves left, then narrows. Every message
-  box (a thread's, a question's discussion and the whole conversation's) sends
-  on Enter and starts a new line on Shift-Enter. On a touch screen, Enter starts
-  a new line and the Send button sends. Ctrl-Enter or Cmd-Enter sends on any
-  device. An entry that has been in view for a second is read. An unread
-  thread's blue dot in the inbox is a button that marks all of that thread read,
-  and with two or more closed threads unread, a **Mark all N read** row under
-  them marks them all read at once. What was unread when a view opened keeps a
-  blue bar at its left for the visit. While the view holds unread entries, a **↓
-  N unread** button, at the foot of the pane or in a phone's header, or the `n`
-  key, goes to the next one in order, inside a question's discussion as well,
-  and puts it in view; a press marks read the entry the last press showed. After
-  a scroll by hand it starts again from the first unread entry below the top of
-  the view. It stays within the thread and hides when the thread has none left.
-  On a phone it follows the thread's line to a question's discussion page, and
-  from there leads back to the thread while it has more. A message or answer
-  sent there shows from the press on: its box empties, its Send button says
-  **Sending…** and does nothing more until the server has it, and the message is
-  listed as **Sending…**, then as **Waiting to be delivered**, until the session
-  takes it, and then as **Going in…**, in its thread, on its question's card and
-  in the whole conversation. While Claude works, it reads **Goes in at Claude's
-  next step, after any message typed in the terminal** instead: the session
-  hands it to Claude Code at once, and Claude reads it after the tool calls
-  under way, once no message typed in the terminal waits to go first (below). A
-  **Send interruptively** button beside it stops Claude's turn, so that the
-  message goes in now, and reads _Stopping Claude…_ until the session takes the
-  request. Until the session takes the message, a **Discard** button beside it
-  takes it out of the queue, so that it never goes in; a discarded message stays
-  where it was sent, dim, marked **Discarded** with the time. A send that fails
-  gives the text and the drafts back and says so.
+  on, each with how many questions of its own wait on you. **New thread**, in
+  the page's header (on a phone, beside the session's name), opens a box for a
+  new thread's first message: sent, it goes to Claude marked as starting a
+  thread, and its context tells Claude to open a thread for it, with an id and a
+  title Claude chooses, and file it there. Until Claude does, the list shows a
+  placeholder for it under **New, waiting for Claude**, and the page shows the
+  placeholder with the message; once Claude files the message, a page showing
+  the placeholder shows the thread it is in. The inbox shows one thread read at
+  a time with its question cards (a question's discussion shows in its card, and
+  the thread draws each message of it as one line that leads there), and an
+  Inbox | Conversation switch to the whole conversation. The whole conversation
+  shows each compaction where it came, as a rule naming its trigger (manual or
+  auto), its time and the first line of what it left in Claude's context: Claude
+  Code's summary, or a text that another plugin put in its place, such as a
+  handoff. **Show the text** under the rule opens that whole text, and **Hide
+  the text** closes it. Grips resize the layout, each by drag or by arrow keys
+  once focused. On a wide screen, one is the divider between the thread list and
+  the open thread, one the divider between a card's question and its discussion,
+  and one the bar under a card, which makes every card taller or shorter. The
+  top edge of a message box sets its height at rest: one for the thread's and
+  the whole conversation's boxes, one for the discussions'. The page remembers
+  each of these in the browser. An image or video has a grip in its corner,
+  shown on hover, that drags it taller or shorter for the visit. A thread's or
+  the whole conversation's message box is centered, up to 900 pixels wide, with
+  its Send button beside it on the right; where both do not fit, the box moves
+  left, then narrows. Every message box (a thread's, a question's discussion and
+  the whole conversation's) sends on Enter and starts a new line on Shift-Enter.
+  On a touch screen, Enter starts a new line and the Send button sends.
+  Ctrl-Enter or Cmd-Enter sends on any device. An entry that has been in view
+  for a second is read. An unread thread's blue dot in the inbox is a button
+  that marks all of that thread read, and with two or more closed threads
+  unread, a **Mark all N read** row under them marks them all read at once. What
+  was unread when a view opened keeps a blue bar at its left for the visit.
+  While the view holds unread entries, a **↓ N unread** button, at the foot of
+  the pane or in a phone's header, or the `n` key, goes to the next one in
+  order, inside a question's discussion as well, and puts it in view; a press
+  marks read the entry the last press showed. After a scroll by hand it starts
+  again from the first unread entry below the top of the view. It stays within
+  the thread and hides when the thread has none left. On a phone it follows the
+  thread's line to a question's discussion page, and from there leads back to
+  the thread while it has more. A message or answer sent there shows from the
+  press on: its box empties, its Send button says **Sending…** and does nothing
+  more until the server has it, and the message is listed as **Sending…**, then
+  as **Waiting to be delivered**, until the session takes it, and then as
+  **Going in…**, in its thread, on its question's card and in the whole
+  conversation. While Claude works, it reads **Goes in at Claude's next step,
+  after any message typed in the terminal** instead: the session hands it to
+  Claude Code at once, and Claude reads it after the tool calls under way, once
+  no message typed in the terminal waits to go first (below). A **Send
+  interruptively** button beside it stops Claude's turn, so that the message
+  goes in now, and reads _Stopping Claude…_ until the session takes the request.
+  Until the session takes the message, a **Discard** button beside it takes it
+  out of the queue, so that it never goes in; a discarded message stays where it
+  was sent, dim, marked **Discarded** with the time. A send that fails gives the
+  text and the drafts back and says so.
 
   With the `commands` setting on, the page also runs shell commands in the
   session's folder, as you, through no permission check of Claude Code's. A
@@ -563,54 +618,54 @@ Routes:
   with `$SHELL -c` in a process group of its own, with no time limit, and shows
   where it was run, as **Running**, until it ends. Then Claude gets a message
   from you under that thread, or that question's discussion (none from the whole
-  conversation or `[[main]]`), as any message sent from the page does: the
-  command, the folder, how it ended (its exit code, a signal, or that you
-  stopped it) and its output, stdout and stderr together. Output of at most
-  10,000 characters goes whole; longer output goes as its first and last 5,000
-  characters, with how much was left out between them and the path of the whole
-  log, which Claude can read. The **Commands** view, beside Inbox and
-  Conversation (on a phone, at the bottom of the inbox), lists the session's
-  commands, newest first: each with its thread, when it started and how long it
-  took, its state, the last 16 KiB of its output as it comes, a link to its log
-  in the shared folder, and, while it runs, **Stop**, which sends its process
-  group SIGTERM and SIGKILL 5 seconds later. A session keeps its last 50
-  commands that ended, and their logs. With the setting off, a message that
-  starts with `!` is a message, and `! cmd` is code. Read marks, drafted answers
-  and messages made there go to the session through the outbox (below), so the
-  browser and the terminal agree. The page follows the system's light or dark
-  theme; the theme button in its header cycles Auto, Light and Dark, and the
-  browser keeps the choice. A unified diff (a ` ```diff ` or ` ```patch ` block,
-  an unlabeled block that starts like one, or an option's preview that is one)
-  draws as a diff: a header per file with its added and removed counts, line
-  numbers where hunk headers give them, removed and added lines colored, and the
-  words that changed marked. The words of each run of removed lines are compared
-  with those of the added lines after it as one stream by histogram diff
-  (below), line breaks read as spaces, so a paragraph that was edited and
-  wrapped again marks only the words that changed, wherever they moved. The text
-  both sides share is dimmed on the removed rows and kept at full strength on
-  the added ones, so the changed words stand out. In a run of as many added
-  lines as removed ones, each removed line and the added line in its place draw
-  as one row, marked ±, with the removed words struck out beside the added ones
-  and the rest of the line at full strength, when the two keep the same
-  unchanged words in the same order; a pair that does not, such as one where
-  text moved to another line, draws as two rows, and so does a run whose two
-  sides share too little to read as one. Side by side always draws two. A
-  wrapped line's continuation hangs under its start. A diff longer than 60 lines
-  shows its first 40 and a button for the rest, and each file's lines scroll
-  within a sixth of the window's height, which the grip below them drags taller
-  or shorter. **Pop out** shows any diff whole in a window over the page, nearly
-  as wide as it, with the same controls, each file's header staying at the top
-  while its lines scroll by; Escape, Close, a press outside it or the browser's
-  Back closes it. **Wrap** breaks long lines at the box's width instead of
-  scrolling them sideways, in every diff at once; the page remembers the choice
-  in the browser. **Ignore whitespace** hides changes that only move spaces or
-  line breaks, in every diff at once, and the page remembers it too: a removed
-  line whose words match an added line's, such as one indented anew, draws as
-  that added line, unchanged, and so does a run of changed lines whose words,
-  run together, match on both sides, such as a paragraph wrapped again with no
-  word changed. A blank line added or removed stays a change. **Side by side**
-  puts the removed lines on the left and the added lines on the right, each run
-  facing the run that replaced it; side by side, the two columns always wrap.
+  conversation), as any message sent from the page does: the command, the
+  folder, how it ended (its exit code, a signal, or that you stopped it) and its
+  output, stdout and stderr together. Output of at most 10,000 characters goes
+  whole; longer output goes as its first and last 5,000 characters, with how
+  much was left out between them and the path of the whole log, which Claude can
+  read. The **Commands** view, beside Inbox and Conversation (on a phone, at the
+  bottom of the inbox), lists the session's commands, newest first: each with
+  its thread, when it started and how long it took, its state, the last 16 KiB
+  of its output as it comes, a link to its log in the shared folder, and, while
+  it runs, **Stop**, which sends its process group SIGTERM and SIGKILL 5 seconds
+  later. A session keeps its last 50 commands that ended, and their logs. With
+  the setting off, a message that starts with `!` is a message, and `! cmd` is
+  code. Read marks, drafted answers and messages made there go to the session
+  through the outbox (below), so the browser and the terminal agree. The page
+  follows the system's light or dark theme; the theme button in its header
+  cycles Auto, Light and Dark, and the browser keeps the choice. A unified diff
+  (a ` ```diff ` or ` ```patch ` block, an unlabeled block that starts like one,
+  or an option's preview that is one) draws as a diff: a header per file with
+  its added and removed counts, line numbers where hunk headers give them,
+  removed and added lines colored, and the words that changed marked. The words
+  of each run of removed lines are compared with those of the added lines after
+  it as one stream by histogram diff (below), line breaks read as spaces, so a
+  paragraph that was edited and wrapped again marks only the words that changed,
+  wherever they moved. The text both sides share is dimmed on the removed rows
+  and kept at full strength on the added ones, so the changed words stand out.
+  In a run of as many added lines as removed ones, each removed line and the
+  added line in its place draw as one row, marked ±, with the removed words
+  struck out beside the added ones and the rest of the line at full strength,
+  when the two keep the same unchanged words in the same order; a pair that does
+  not, such as one where text moved to another line, draws as two rows, and so
+  does a run whose two sides share too little to read as one. Side by side
+  always draws two. A wrapped line's continuation hangs under its start. A diff
+  longer than 60 lines shows its first 40 and a button for the rest, and each
+  file's lines scroll within a sixth of the window's height, which the grip
+  below them drags taller or shorter. **Pop out** shows any diff whole in a
+  window over the page, nearly as wide as it, with the same controls, each
+  file's header staying at the top while its lines scroll by; Escape, Close, a
+  press outside it or the browser's Back closes it. **Wrap** breaks long lines
+  at the box's width instead of scrolling them sideways, in every diff at once;
+  the page remembers the choice in the browser. **Ignore whitespace** hides
+  changes that only move spaces or line breaks, in every diff at once, and the
+  page remembers it too: a removed line whose words match an added line's, such
+  as one indented anew, draws as that added line, unchanged, and so does a run
+  of changed lines whose words, run together, match on both sides, such as a
+  paragraph wrapped again with no word changed. A blank line added or removed
+  stays a change. **Side by side** puts the removed lines on the left and the
+  added lines on the right, each run facing the run that replaced it; side by
+  side, the two columns always wrap.
 
   A ` ```mermaid ` block draws as a Mermaid diagram, in the page's light or dark
   theme, with **Source** for its text; one Mermaid cannot read shows its text
@@ -875,7 +930,8 @@ session and is never reused, and an `at`. Delivery is at least once:
   the page can run, and only in a session that is running (409 otherwise). The
   session acks it before it runs `/reload-plugins`, since the reload replaces
   the hooks that run it, and a session's answer from `GET /api/s/<session id>`
-  says `"reloading": true` while one is queued.
+  says `"reloading": true` while one is queued. The session claims none of the
+  messages queued after it until the reload has run.
 - `POST /s/<session id>/interrupt` (any JSON body) queues an interrupt,
   `{"id", "kind": "command", "command": "interrupt", "at"}`, unless one is
   queued already, which it answers with instead: only while Claude works in the
@@ -900,7 +956,10 @@ session and is never reused, and an `at`. Delivery is at least once:
   the entry again, so it keeps the ids it handled and skips repeats. The threads
   hooks keep the messages they submitted and have not acked in the session's
   state, which outlives a reload of the plugin: a message is submitted once,
-  even when the plugin reloads while it waits to enter the running turn.
+  even when the plugin reloads while it waits to enter the running turn. Each
+  submitted message stays there until its row comes, so the reloaded hooks still
+  give it its context, and a **New thread** message keeps its placeholder until
+  Claude files it.
 - `POST /s/<session id>/runs` with `{"command": "...", "thread": "parser"}`
   (`thread` may be `null`) runs a command, and answers with its run: only in a
   session that is running and whose hooks say its `commands` setting is on (in
@@ -1020,4 +1079,6 @@ Each session delivers its own messages:
 - The tags are plain text in the replies, so a session without the plugin shows
   them as typed.
 - Text Claude only thinks, and never writes as reply text, files nothing. When a
-  turn is held for untagged text, the hold quotes that text.
+  turn is held for untagged text, the hold quotes that text. A narration is told
+  apart from other thinking by the kind its signature's header names, which the
+  API does not document.

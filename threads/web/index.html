@@ -578,7 +578,9 @@
         background: var(--work-bg);
         color: var(--ink);
       }
-      .g-blocked {
+      .g-blocked,
+      .g-sessions,
+      .g-background {
         background: var(--work-bg);
         color: var(--t2);
       }
@@ -675,8 +677,14 @@
         min-width: 0;
       }
       .rstatus .qc,
-      .rstatus .tc {
+      .rstatus .tc,
+      .rstatus .taskname,
+      .rstatus .moreblk {
         pointer-events: auto;
+      }
+      .rstatus a.taskname {
+        color: inherit;
+        text-decoration: none;
       }
       .forme {
         flex: none;
@@ -1463,6 +1471,7 @@
         width: calc(100% - 44px);
       }
       .onsent {
+        white-space: pre-wrap;
         font-size: 13px;
         color: var(--t2);
         margin-left: 44px;
@@ -1995,6 +2004,18 @@
         display: flex;
         justify-content: flex-end;
         gap: 8px;
+      }
+      /* The box New thread opens, for the thread's first message. */
+      .askpop textarea {
+        display: block;
+        width: 100%;
+        min-height: 120px;
+        margin: 0 0 10px;
+        padding: 8px 10px;
+        border-radius: var(--r);
+        border: 1px solid var(--input);
+        background: var(--card);
+        resize: vertical;
       }
       .cmdlink {
         padding: 0;
@@ -3058,6 +3079,15 @@
         font-family: var(--mono);
         overflow-wrap: anywhere;
       }
+      .ph .psess {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .ph .psess .newbtn {
+        flex: none;
+      }
       .ph .psearch {
         position: relative;
       }
@@ -3435,12 +3465,12 @@
     ></button>
     <div id="toast" class="toast" role="status" hidden></div>
     <div id="cmdask"></div>
+    <div id="newthread"></div>
     <input type="file" id="filepick" multiple hidden />
     <script>
       "use strict";
 
       // ---------------------------------------------------------------- basics
-      const MAIN = "main";
       const $ = (s, r = document) => r.querySelector(s);
       const $$ = (s, r = document) => [...r.querySelectorAll(s)];
       const esc = (s) =>
@@ -5524,13 +5554,74 @@
           (q) => q.sent === undefined && q.hold,
         );
 
-      // As the hooks' blockersOf: the threads and questions a thread is blocked on that are still open.
+      // As the hooks' blockerKind, blockersOf and blockerRef: what an id in blocked_by names (a question,
+      // else another Claude session, else a thread of that id, else a background task or scheduled job of
+      // that id), which of them are still open, running or not yet heard from, and how a status names each.
+      const taskOf = (book, id) => (book.tasks || []).find((x) => x.id === id);
+      const SESSION_BLOCKER = "session:";
+      const blockerKind = (book, id) =>
+        /^q\d+$/.test(id)
+          ? "question"
+          : id.startsWith(SESSION_BLOCKER)
+            ? "session"
+            : !book.threads.some((x) => x.id === id) && taskOf(book, id)
+              ? "task"
+              : "thread";
       const blockersOf = (book, t) =>
-        (t.blockedBy || []).filter((id) =>
-          /^q\d+$/.test(id)
+        (t.blockedBy || []).filter((id) => {
+          const kind = blockerKind(book, id);
+          return kind === "question"
             ? book.questions.some((q) => q.id === id && q.status === "open")
-            : book.threads.some((x) => x.id === id && x.status === "open"),
+            : kind === "session"
+              ? true
+              : kind === "task"
+                ? taskOf(book, id).ended === undefined
+                : book.threads.some((x) => x.id === id && x.status === "open");
+        });
+      const sessionName = (id) => id.slice(SESSION_BLOCKER.length);
+      const TASK_NAME_MAX = 30;
+      // A background task's whole description, as the thread's header and the hover show it.
+      const taskWhole = (x) =>
+        x.description.trim().replace(/\s+/g, " ").replace(/"/g, "'") || x.id;
+      // A blocker named in full, for a hover: a thread by its tag, a task by its whole description.
+      function blockerFull(id) {
+        const kind = blockerKind(BOOK, id);
+        return kind === "task"
+          ? `"${taskWhole(taskOf(BOOK, id))}"`
+          : kind === "thread"
+            ? `[[${id}]]`
+            : kind === "session"
+              ? `the session ${sessionName(id)}`
+              : id;
+      }
+      // A blocker as a status draws it: a thread or a question as a chip, a background task as its
+      // description, cut unless `full`, with the whole description on hover. Cut, it is in a list's row,
+      // whose link covers the row: the name is a link to the thread `t` of its own, so that the pointer
+      // reaches it for the hover and a press on it still opens the thread.
+      function blockerHtml(id, full, t) {
+        const kind = blockerKind(BOOK, id);
+        if (kind === "question") return qchip(id);
+        if (kind === "thread") return tchip(id);
+        if (kind === "session")
+          return `<span class="taskname" title="${esc(`Another Claude session: ${sessionName(id)}`)}">${esc(`the session ${sessionName(id)}`)}</span>`;
+        const x = taskOf(BOOK, id);
+        const title = esc(
+          `${x.scheduled ? "Scheduled job" : "Background task"} ${x.id}: ${taskWhole(x)}`,
         );
+        return full
+          ? `<span class="taskname" title="${title}">${esc(`"${taskWhole(x)}"`)}</span>`
+          : `<a class="taskname" href="#/t/${esc(t)}" title="${title}">${esc(blockerRef(BOOK, id))}</a>`;
+      }
+      function blockerRef(book, id) {
+        const kind = blockerKind(book, id);
+        if (kind === "question") return id;
+        if (kind === "thread") return `[[${id}]]`;
+        if (kind === "session") return `the session ${sessionName(id)}`;
+        const x = taskOf(book, id);
+        const d =
+          x.description.trim().replace(/\s+/g, " ").replace(/"/g, "'") || x.id;
+        return `"${d.length > TASK_NAME_MAX ? `${d.slice(0, TASK_NAME_MAX - 1).trimEnd()}…` : d}"`;
+      }
       function namedStatus(verb, names) {
         for (let n = names.length; n > 1; n--) {
           const more = names.length - n;
@@ -5547,37 +5638,40 @@
           .filter((q) => (q.sent === undefined && !q.hold) || q.onItsWay)
           .map((q) => q.id);
         if (ids.length) return namedStatus("Waiting", ids);
-        if (t.id === MAIN) return undefined;
         const blockers = blockersOf(book, t);
         return blockers.length
           ? namedStatus(
               "Blocked",
-              blockers.map((id) => (/^q\d+$/.test(id) ? id : `[[${id}]]`)),
+              blockers.map((id) => blockerRef(book, id)),
             )
           : undefined;
       }
-      // [[main]] has no status of its own: only the questions asked in it, while they wait.
       const stateOf = (book, t) =>
-        t.id === MAIN
-          ? (derivedStatus(book, t) ?? "")
-          : t.status === "closed"
-            ? (t.outcome ?? t.state ?? "")
-            : (derivedStatus(book, t) ?? t.state ?? "");
+        t.status === "closed"
+          ? (t.outcome ?? t.state ?? "")
+          : (derivedStatus(book, t) ?? t.state ?? "");
       const statusParts = (text) => {
         const verb = /^[\p{L}'’-]+/u.exec(text)?.[0] ?? "";
         return { verb, rest: text.slice(verb.length) };
       };
 
       const optionsOf = (q) => q.options || [];
-      const oneLine = (text) => (text || "").trim().replace(/\s*\n\s*/g, " ");
-      // The notes a draft holds on the question's options, each as one line, in the options' order.
+      // A note as typed, trimmed, with its line breaks and no spaces at the ends of its lines.
+      const noteText = (text) =>
+        (text || "")
+          .trim()
+          .split(/\r?\n/)
+          .map((l) => l.trimEnd())
+          .join("\n");
+      // The notes a draft holds on the question's options, in the options' order.
       const optionNotes = (q, d) =>
         optionsOf(q).flatMap((o) => {
-          const note = oneLine(d?.notes?.[o.label]);
+          const note = noteText(d?.notes?.[o.label]);
           return note === "" ? [] : [[o.label, note]];
         });
-      // A draft's answer as one line: the picks, each with its note as `[note: …]`, then the note in
-      // parentheses, then the options not picked that have a note (answerOf in hooks/model.ts).
+      // A draft's answer: the picks, each with its note as `[note: …]`, then the note in parentheses,
+      // then the options not picked that have a note. A note's later lines go on lines of their own,
+      // indented by two spaces, under the answer's line (answerOf in hooks/model.ts).
       const answerOf = (q, d) => {
         if (!d) return undefined;
         const labels = new Set(optionsOf(q).map((o) => o.label));
@@ -5588,15 +5682,27 @@
         const picks =
           picked.map(withNote).join(", ") ||
           (q.multiSelect && d.none === true ? "none checked" : "");
-        const note = oneLine(d.note);
+        const note = noteText(d.note);
         const head = picks && note ? `${picks} (${note})` : picks || note;
         const others = [...notes.keys()].filter((l) => !picked.includes(l));
         const tail = others.length
           ? `${q.multiSelect ? "not checked" : "not picked"}: ${others.map(withNote).join(", ")}`
           : "";
         const text = head && tail ? `${head}; ${tail}` : head || tail;
-        return text === "" ? undefined : text;
+        return text === "" ? undefined : text.replace(/\n/g, "\n  ");
       };
+      // The answer that the line at lines[i] starts (rest, the words after its "q3:"), with the
+      // indented lines under it that carry a note's later lines (answerOf), as its lines; and the index
+      // of the line after it.
+      const answerLines = (lines, i, rest) => {
+        const out = [rest.trim()];
+        let j = i + 1;
+        for (; j < lines.length && /^ {2}/.test(lines[j]); j++)
+          out.push(lines[j].slice(2).trimEnd());
+        while (out.length > 1 && out[out.length - 1] === "") out.pop();
+        return { out, next: j };
+      };
+      const answerHtml = (lines) => lines.map((l) => inline(l)).join("<br>");
       const versionOf = (revision) => `v${(revision ?? 0) + 1}`;
       const draftedOn = (q) => (!q.revision ? {} : { revision: q.revision });
       const isStaleDraft = (q, d) =>
@@ -5620,7 +5726,7 @@
           const text = answerOf(q, d);
           if (text === undefined || !d) return [];
           const labels = new Set(optionsOf(q).map((o) => o.label));
-          const note = (d.note || "").trim();
+          const note = noteText(d.note);
           const notes = optionNotes(q, d);
           const stamp = q.revision ? ` (${versionOf(d.revision)})` : "";
           lines.push(`${q.id}${stamp}: ${text}`);
@@ -5870,6 +5976,8 @@
         nextEntry: 1,
         nextQuestion: 1,
       };
+      // Each question's current draft: the server's, with the page's own drafts (S.draftsLocal) laid over
+      // them. prepare rebuilds it on each render, and setDraft, the only writer of drafts, at once.
       let DRAFTS = {};
       let OUT = [];
       // The messages sent from the page and discarded there, oldest first, which it keeps showing, dim.
@@ -6069,7 +6177,10 @@
       // A status as drawn: the verb in its colour, then the rest; a waiting thread's
       // status names its questions as chips. Questions on hold follow it, dim: open, but waiting on
       // nobody.
-      function statusHtml(t) {
+      // `full`, as in a thread's own header, names every blocker, each background task by its whole
+      // description; else, as in the list, as many as the status holds, each task's description cut, with
+      // the whole one shown on hover.
+      function statusHtml(t, full = false) {
         const held = t.status === "open" ? heldQuestions(BOOK, t.id) : [];
         const text = stateOf(BOOK, t);
         const after = held.length
@@ -6080,6 +6191,25 @@
         const v = verb
           ? `<span class="verb" style="${verbStyle(verb)}">${esc(verb)}</span>`
           : "";
+        if (
+          t.status === "open" &&
+          verb === "Blocked" &&
+          derivedStatus(BOOK, t) !== undefined
+        ) {
+          // Threads and questions as chips; a background task by its description in quotes, as text.
+          const blockers = blockersOf(BOOK, t);
+          const shown = full
+            ? blockers
+            : blockers.slice(
+                0,
+                (rest.match(/\[\[[^\]]+\]\]|q\d+|"[^"]*"/g) || []).length,
+              );
+          const left = blockers.slice(shown.length);
+          const more = left.length
+            ? ` <span class="moreblk" title="${esc(left.map(blockerFull).join(", "))}">and ${left.length} more</span>`
+            : "";
+          return `${v} on ${shown.map((id) => blockerHtml(id, full, t.id)).join(" ")}${more}${after}`;
+        }
         if (t.status === "open" && derivedStatus(BOOK, t) !== undefined) {
           const ids = rest.match(/\[\[[^\]]+\]\]|q\d+/g) || [];
           const more = /and (\d+) more/.exec(rest);
@@ -6154,6 +6284,9 @@
       // message. The Commands view lists them, with their output as it comes, and stops one.
       S.runs = [];
       S.ask = null;
+      // The box New thread opens, while it is open: {text}. Its message goes with newThread, which tells
+      // Claude to open a thread for it, named by Claude, and file it there.
+      S.newThread = null;
       const commandsOn = () => S.data?.commands === true;
       const isCommand = (text) => commandsOn() && /^\s*!/.test(text);
       const commandOf = (text) => text.replace(/^\s*!\s*/, "").trim();
@@ -6288,6 +6421,41 @@
           `<div class="dpback" data-act="cmdcancel"></div><div class="askpop" role="dialog" aria-label="Run a command" aria-modal="true"><h2>Run this command?</h2><pre class="code"><code>${esc(S.ask.command)}</code></pre><p class="muted">in <code>${esc(S.data?.cwd || "")}</code></p><div class="askbtns"><button type="button" class="btn light" data-act="cmdcancel">Cancel</button><button type="button" class="btn" data-act="cmdrun" id="cmdrun">Run</button></div></div>`,
         );
       }
+      function renderNewThread() {
+        const host = $("#newthread");
+        if (!host) return;
+        if (!S.newThread) {
+          if (host.firstChild) host.replaceChildren();
+          return;
+        }
+        const text = S.newThread.text;
+        const empty = !text.trim() || isSending("new");
+        morph(
+          host,
+          `<div class="dpback" data-act="newcancel" data-k="newback"></div><div class="askpop" role="dialog" aria-label="New thread" aria-modal="true" data-k="newpop"><h2>New thread</h2><p class="muted">Write its first message. Claude opens the thread for it, names it and files the message there.</p>${textBox(`id="newtext" data-k="newtext" data-bind="newthread" aria-label="First message of the new thread" placeholder="What is the thread about?"`, text)}<div class="askbtns"><button type="button" class="btn light" data-act="newcancel">Cancel</button>${sendButton("new", "btn", 'data-act="newsend"', empty, "Start thread")}</div></div>`,
+        );
+      }
+      function openNewThread() {
+        S.newThread = { text: S.newThread?.text ?? "" };
+        render();
+        setTimeout(() => $("#newtext")?.focus(), 0);
+      }
+      async function sendNewThread() {
+        if (!S.newThread || isSending("new")) return;
+        const kept = S.newThread.text;
+        const text = kept.trim();
+        if (!text) return;
+        const m = await queue(text, {
+          from: "new",
+          newThread: true,
+          clear: () => (S.newThread = null),
+          restore: () => (S.newThread = { text: kept }),
+          failed: "Could not start the thread.",
+        });
+        // Its placeholder shows until Claude opens the thread for it, which the page then shows.
+        if (m?.id !== undefined) go(`#/new/${m.id}`);
+      }
+
       // Each command's output, as it grows, scrolled to its end.
       const SEEN_SIZE = new Map();
       function scrollRuns() {
@@ -6457,14 +6625,18 @@
         const about = leadTags(text).filter(
           (id) => /^q\d+$/.test(id) && questionOf(id) && id !== o.skip,
         );
-        for (const line of stripLead(text).split("\n")) {
+        const lines = stripLead(text).split("\n");
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
           const m = re.exec(
             line.replace(/^[ \t]*(?:\[\[[^\]]+\]\][ \t]*)+/, ""),
           );
           if (m && questionOf(m[2])) {
             flush();
+            const a = answerLines(lines, i, m[4]);
+            i = a.next - 1;
             out.push(
-              `<div class="ans">${m[2] === o.skip ? "" : qchip(m[2])}${m[3] ? `<span class="stamp">picked on v${m[3]}</span>` : ""}<span>${inline(m[4].trim())}</span></div>`,
+              `<div class="ans">${m[2] === o.skip ? "" : qchip(m[2])}${m[3] ? `<span class="stamp">picked on v${m[3]}</span>` : ""}<span>${answerHtml(a.out)}</span></div>`,
             );
           } else buf.push(line);
         }
@@ -6487,7 +6659,15 @@
         return S.uf[key];
       }
       const unreadLine = (n, id) =>
-        `<div class="unreadline" role="separator" aria-label="Unread from here"${id ? ` id="${id}"` : ""}>Unread${n ? ` · ${n}` : ""}</div>`;
+        `<div class="unreadline" role="separator" aria-label="Unread from here" data-k="${id || "unread"}"${id ? ` id="${id}"` : ""}>Unread${n ? ` · ${n}` : ""}</div>`;
+      // A day's rule between the rows of a flow, keyed by its date. Every row of a flow carries a key
+      // (data-k), so that when a thread at its history bound loses its oldest entry the morph removes that
+      // row alone: rows matched by their place would each be rewritten with the next row's content, and
+      // Chromium's scroll anchoring, which holds a node in place, would move the view by a row.
+      const dayRule = (ms) => {
+        const d = new Date(ms);
+        return `<div class="day" data-k="day-${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}">${dayFmt.format(ms)}</div>`;
+      };
       const dataUnread = (ids) =>
         ids.length ? ` data-unread="${ids.join(",")}"` : "";
 
@@ -6496,7 +6676,7 @@
         if (lead) return questionOf(lead[1])?.thread ?? lead[1];
         const a = new RegExp(ANSWER, "m").exec(text);
         if (a && questionOf(a[2])) return questionOf(a[2]).thread;
-        return MAIN;
+        return null;
       }
 
       // Whether a question's revision number rev (1 for the revision to v2) reopened it: the version it
@@ -6781,13 +6961,18 @@
         }
         for (const m of OUT) {
           const lead = /^[ \t]*\[\[([a-z0-9][a-z0-9-]*)\]\]/.exec(m.text);
-          const a = [...m.text.matchAll(new RegExp(ANSWER, "gm"))].find(
-            (x) => x[2] === q.id,
+          const lines = m.text.split("\n");
+          const at = lines.findIndex(
+            (l) => new RegExp(ANSWER).exec(l)?.[2] === q.id,
           );
+          const a =
+            at < 0
+              ? undefined
+              : answerLines(lines, at, new RegExp(ANSWER).exec(lines[at])[4]);
           if ((lead && lead[1] === q.id) || a) {
             const body =
               a && !(lead && lead[1] === q.id)
-                ? `<div class="ans"><span>${inline(a[4].trim())}</span></div>`
+                ? `<div class="ans"><span>${answerHtml(a.out)}</span></div>`
                 : promptBody(m.text, { skip: q.id, about: false });
             out.push(
               `<div class="dm mine answer"><span class="wh"><strong>You</strong>${phone ? " · " : ""}${shortClock(m.at)}</span><span class="tx">${body}<div class="aline">${outState(m)}</div></span></div>`,
@@ -6877,7 +7062,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             .trim(),
           90,
         );
-        return `<div class="ev stub${unread || isNew ? " unr" : ""}" data-mid="${m.id}"${unread ? " data-qunread" : ""}><span>${clock(m.at)}</span><span class="evb"><i class="bul"></i><span>${mine ? "You wrote" : m.kind === "relayed" ? `A message from ${esc(m.source || "elsewhere")}` : "Claude replied"} about ${qchip(qid)}</span><button type="button" class="stubgo" data-act="goqm" data-q="${qid}" data-m="${m.id}">${esc(words)}</button></span></div>`;
+        return `<div class="ev stub${unread || isNew ? " unr" : ""}" data-k="stub-${m.id}" data-mid="${m.id}"${unread ? " data-qunread" : ""}><span>${clock(m.at)}</span><span class="evb"><i class="bul"></i><span>${mine ? "You wrote" : m.kind === "relayed" ? `A message from ${esc(m.source || "elsewhere")}` : "Claude replied"} about ${qchip(qid)}</span><button type="button" class="stubgo" data-act="goqm" data-q="${qid}" data-m="${m.id}">${esc(words)}</button></span></div>`;
       }
 
       function msgHtml(t, m, afterLine, uf) {
@@ -6909,8 +7094,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           ? promptBody(m.text)
           : `<div class="prose">${mdWith(stripTagLines(m.text), m.files)}</div>`;
         if (S.phone)
-          return `<div class="pm${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><div class="hd"><strong>${esc(whoOf(m))}</strong> · ${clock(m.at)}</div>${body}${also}</div>`;
-        return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${esc(whoOf(m))}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
+          return `<div class="pm${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-k="m-${m.id}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><div class="hd"><strong>${esc(whoOf(m))}</strong> · ${clock(m.at)}</div>${body}${also}</div>`;
+        return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-k="m-${m.id}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${esc(whoOf(m))}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
       }
 
       // Where a message sent from the page is: still being sent to the server, queued there until the
@@ -6974,11 +7159,16 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const rev = revisionIndex(t);
         const out = [];
         let evs = [];
+        // A run of events is keyed by its first entry.
+        let evsKey = null;
         let prev = null;
         let after = false;
         const done = new Set();
         const flush = () => {
-          if (evs.length) out.push(`<div class="evs">${evs.join("")}</div>`);
+          if (evs.length)
+            out.push(
+              `<div class="evs" data-k="evs-${evsKey}">${evs.join("")}</div>`,
+            );
           evs = [];
         };
         const gone = GONE.filter((m) => pendingThread(m.text) === t.id);
@@ -6988,25 +7178,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           flush();
           while (gone.length && gone[0].at <= at)
             out.push(goneHtml(gone.shift()));
-        };
-        // [[main]], the session as a whole, shows where the conversation was compacted.
-        const cmps =
-          t.id === MAIN
-            ? (S.data?.compactions || [])
-                .map((c) => ({ c, at: c.at ? Date.parse(c.at) : NaN }))
-                .filter((x) => !Number.isNaN(x.at))
-            : [];
-        const cmpUntil = (at) => {
-          while (cmps.length && cmps[0].at <= at) {
-            const { c, at: when } = cmps.shift();
-            flush();
-            if (
-              prev === null ? !sameDay(when, Date.now()) : !sameDay(prev, when)
-            )
-              out.push(`<div class="day">${dayFmt.format(when)}</div>`);
-            prev = when;
-            out.push(compactionHtml(c, "t"));
-          }
         };
         // A long thread's history keeps only its latest entries, so a question may be left whose asked
         // event is gone. Its card goes where it was asked among the entries left: before the first,
@@ -7030,7 +7201,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
                 ? !sameDay(when, Date.now())
                 : !sameDay(prev, when))
             ) {
-              out.push(`<div class="day">${dayFmt.format(when)}</div>`);
+              out.push(dayRule(when));
               prev = when;
             }
             done.add(q.id);
@@ -7039,13 +7210,12 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         };
         for (const x of entries) {
           goneUntil(x.at);
-          cmpUntil(x.at);
           askedUntil(x.at);
           if (
             prev === null ? !sameDay(x.at, Date.now()) : !sameDay(prev, x.at)
           ) {
             flush();
-            out.push(`<div class="day">${dayFmt.format(x.at)}</div>`);
+            out.push(dayRule(x.at));
           }
           prev = x.at;
           if (uf.id === x.id) {
@@ -7055,8 +7225,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
           if (x.kind === "event") {
             const unr = !isRead(BOOK, t, x);
+            if (!evs.length) evsKey = x.id;
             evs.push(
-              `<div class="ev${uf.ids.has(x.id) ? " isnew" : ""}"${dataUnread(unr ? [x.id] : [])}><span>${clock(x.at)}</span><span class="evb"><i class="bul"></i><span>${eventHtml(x, rev[x.id])}</span></span></div>`,
+              `<div class="ev${uf.ids.has(x.id) ? " isnew" : ""}" data-k="ev-${x.id}"${dataUnread(unr ? [x.id] : [])}><span>${clock(x.at)}</span><span class="evb"><i class="bul"></i><span>${eventHtml(x, rev[x.id])}</span></span></div>`,
             );
             const q = x.event === "asked" ? questionOf(x.question) : undefined;
             if (q && !done.has(q.id)) {
@@ -7066,6 +7237,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             }
           } else if (aboutQuestion(t, x)) {
             const unr = x.kind !== "prompt" && !isRead(BOOK, t, x);
+            if (!evs.length) evsKey = x.id;
             evs.push(
               stubHtml(x, aboutQuestion(t, x), unr, unr || uf.ids.has(x.id)),
             );
@@ -7075,7 +7247,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
         }
         flush();
-        cmpUntil(Infinity);
         goneUntil(Infinity);
         askedUntil(Infinity);
         out.push(pendingHtml(t));
@@ -7112,13 +7283,77 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
 
       function threadHead(t) {
-        const st = statusHtml(t);
+        const st = statusHtml(t, true);
         return `<div class="thead"><span class="tid">${metaLine(t)}</span><h1>${esc(titleOf(t))}</h1>${t.summary ? `<div class="sum prose">${md(t.summary)}</div>` : ""}${st ? `<div class="tstatus">${st}</div>` : ""}</div>`;
       }
 
       function threadPane(t) {
         // The header stays put above the scrolling messages.
         return `<main class="pane" data-k="pane">${threadHead(t)}<div class="scroll" id="flow" data-k="flow-${esc(t.id)}"><div class="flow">${flowHtml(t, cardHtml)}</div></div>${composeHtml(t)}</main>`;
+      }
+
+      // ---------------------------------------------------------------- new threads
+      // The threads the person started with New thread that Claude has not opened yet, each by its
+      // message's outbox id: queued in the outbox, or in the book as a message no thread holds yet.
+      function newPlaceholders() {
+        const out = [];
+        for (const m of OUT)
+          if (m.newThread && typeof m.id === "number")
+            out.push({ id: m.id, text: m.text, at: m.at, m });
+        for (const u of BOOK.unfiled || [])
+          if (
+            u.newThread !== undefined &&
+            !out.some((p) => p.id === u.newThread)
+          )
+            out.push({ id: u.newThread, text: u.text, at: u.at });
+        return out;
+      }
+      // The thread Claude opened for a message started with New thread, once its message is filed there.
+      const newThreadOf = (id) =>
+        BOOK.messages
+          .find(
+            (m) => m.newThread === id && m.threads?.some((t) => threadOf(t)),
+          )
+          ?.threads.find((t) => threadOf(t));
+      // A placeholder's route shows the thread Claude opened for it as soon as there is one.
+      function followNewThread() {
+        const id = S.route.newId;
+        if (id === null) return;
+        const t = newThreadOf(id);
+        if (t && S.followedNew !== id) {
+          S.followedNew = id;
+          setTimeout(() => go(`#/t/${encodeURIComponent(t)}`), 0);
+        }
+      }
+      const newTitle = (p) => clip(plain(p.text), 80) || "New thread";
+      function newRowsHtml() {
+        const ps = newPlaceholders();
+        if (!ps.length) return "";
+        return `<div class="ghead g-new" data-k="gh-new"><span>New, waiting for Claude</span><span>${ps.length}</span></div>${ps
+          .map(
+            (p) =>
+              `<div class="row${S.route.newId === p.id ? " sel" : ""}" data-k="newrow-${p.id}"><a class="rowlink" href="#/new/${p.id}" aria-label="${esc(newTitle(p))}"${S.route.newId === p.id ? ' aria-current="page"' : ""}></a><span class="dot"></span><span class="rbody"><span class="rtop"><span class="rtitle">${esc(newTitle(p))}</span><span class="age">${ago(p.at || 0)}</span></span><span class="rbot"><span class="rstatus">Waiting for Claude to open and name it</span></span></span><span class="hashtag" aria-hidden="true">new</span></div>`,
+          )
+          .join("")}`;
+      }
+      // The pane of a placeholder: its message, waiting until Claude opens the thread.
+      function newBodyHtml(id) {
+        const p = newPlaceholders().find((x) => x.id === id);
+        if (!p)
+          return '<div class="empty">This thread is no longer waiting. Claude may have filed its message elsewhere: the <a href="#/conv">Conversation</a> view has every message.</div>';
+        const state = p.m
+          ? outState(p.m)
+          : "<span>Claude has it, and has not opened its thread yet</span>";
+        return S.phone
+          ? `<div class="pm mine pending" data-k="newmsg-${p.id}"><div class="hd"><strong>You</strong> · ${clock(p.at)}</div>${promptBody(p.text)}<div class="also">${state}</div></div>`
+          : `<div class="msg mine pending" data-k="newmsg-${p.id}"><strong class="who">You</strong><span class="when">${clock(p.at)}</span><div class="body">${promptBody(p.text)}<div class="also">${state}</div></div></div>`;
+      }
+      const NEW_HEAD = `<span class="tid">new thread · waiting for Claude to open and name it</span><h1>New thread</h1>`;
+      function newPane(id) {
+        return `<main class="pane" data-k="pane"><div class="thead">${NEW_HEAD}</div><div class="scroll" id="flow" data-k="flow-new-${id}"><div class="flow">${newBodyHtml(id)}</div></div></main>`;
+      }
+      function phoneNew(id) {
+        return `<div class="ph thread-view" data-k="ph-new"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a>${NEW_HEAD}</header><div class="scroll" id="flow" data-k="flow-new-${id}"><div class="pflow">${newBodyHtml(id)}</div></div></div>`;
       }
 
       // ---------------------------------------------------------------- thread list
@@ -7151,12 +7386,21 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           );
         };
         const order = (a, b) =>
-          (a.t.id === MAIN) - (b.t.id === MAIN) ||
           (b.unread > 0) - (a.unread > 0) ||
           (b.t.updatedAt || 0) - (a.t.updatedAt || 0);
         const rows = info.filter(hit).sort(order);
         const open = (r) => r.t.status === "open";
         const blocked = (r) => open(r) && r.blocked;
+        // Blocked on another Claude session's next message, among whatever else.
+        const onSession = (r) =>
+          blocked(r) &&
+          blockersOf(BOOK, r.t).some(
+            (id) => blockerKind(BOOK, id) === "session",
+          );
+        // Blocked only on background work or scheduled jobs, which go on without anyone acting.
+        const onBackground = (r) =>
+          blocked(r) &&
+          blockersOf(BOOK, r.t).every((id) => blockerKind(BOOK, id) === "task");
         const waits = (r) => open(r) && r.derived !== undefined && !r.blocked;
         return [
           {
@@ -7165,14 +7409,26 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             rows: rows.filter(waits),
           },
           {
+            key: "sessions",
+            label: "Waits on other sessions",
+            rows: rows.filter(onSession),
+          },
+          {
             key: "work",
             label: "Claude working",
             rows: rows.filter((r) => open(r) && !waits(r) && !blocked(r)),
           },
           {
+            key: "background",
+            label: "Background work",
+            rows: rows.filter(onBackground),
+          },
+          {
             key: "blocked",
             label: "Blocked",
-            rows: rows.filter(blocked),
+            rows: rows.filter(
+              (r) => blocked(r) && !onSession(r) && !onBackground(r),
+            ),
           },
           {
             key: "closed",
@@ -7184,17 +7440,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 
       function rowHtml(r, sel, first) {
         const t = r.t;
-        const isMain = t.id === MAIN;
         const n = forYou(t.id);
-        let status;
-        if (isMain) {
-          const opens = BOOK.threads.filter(
-            (x) => x.id !== MAIN && x.status === "open",
-          ).length;
-          const qs = forYou();
-          const own = statusHtml(t);
-          status = `${own ? `${own} · ` : ""}${plural(opens, "open thread", "open threads")} · ${plural(qs, "question", "questions")} for you`;
-        } else status = statusHtml(t);
+        const status = statusHtml(t);
         const unread = r.unread > 0;
         return `<div class="row${sel ? " sel" : ""}${unread ? " unread" : ""}${first ? " firstread" : ""}" data-k="row-${esc(t.id)}"><a class="rowlink" href="#/t/${esc(t.id)}" aria-label="${esc(titleOf(t))}"${sel ? ' aria-current="page"' : ""}></a>${unread ? `<button type="button" class="dot" data-act="markread" data-id="${esc(t.id)}" title="Mark read" aria-label="Mark ${esc(titleOf(t))} read"></button><span class="sr">Unread.</span>` : '<span class="dot"></span>'}<span class="rbody"><span class="rtop"><span class="rtitle">${esc(titleOf(t))}</span><span class="age">${ago(t.updatedAt || 0)}</span></span><span class="rbot"><span class="rstatus">${status}</span>${n ? `<span class="forme">${n} for you</span>` : ""}</span></span><span class="hashtag" aria-hidden="true">${esc(t.id)}</span></div>`;
       }
@@ -7202,9 +7449,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function listHtml(sel) {
         const groups = buildGroups();
         const q = S.find.trim();
-        const out = [];
+        const out = q ? [] : [newRowsHtml()];
         for (const g of groups) {
-          if (!g.rows.length && q) continue;
+          // A group with no threads is not drawn.
+          if (!g.rows.length) continue;
           const open = !S.collapsed[g.key];
           out.push(
             `<button type="button" class="ghead g-${g.key}" data-act="group" data-g="${g.key}" aria-expanded="${open}" data-k="gh-${g.key}">${CHEV}<span>${g.label}</span><span>${g.rows.length}</span></button>`,
@@ -7374,14 +7622,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         let items = convItems().filter(
           (it) => it.type !== "row" || S.notices || it.r.kind !== "notice",
         );
-        const any = BOOK.threads[0] || { id: MAIN };
+        // A message's read state is its own, whatever thread holds it.
         const unrOf = (it) =>
           it.type === "ev"
             ? isRead(BOOK, it.t, it.e)
               ? []
               : [it.e]
             : it.msgs.filter(
-                (m) => m.kind !== "prompt" && !isRead(BOOK, any, m),
+                (m) => m.kind !== "prompt" && !isRead(BOOK, { id: "" }, m),
               );
         const unread = items.flatMap(unrOf);
         const uf = frozen("conv", unread);
@@ -7398,7 +7646,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           const names = run.map((it) => it.r.summary || it.r.name || "tool");
           const sum = `${plural(run.length, "tool run", "tool runs")}`;
           out.push(
-            `<div class="crow"><span class="tc0"></span><div class="tool">${
+            `<div class="crow" data-k="ctools-${run[0].r.uuid || run[0].r.n}"><span class="tc0"></span><div class="tool">${
               S.tools
                 ? `<div class="tbox"><button type="button" data-act="tools" aria-expanded="true">${CHEV_D}${sum}</button><ul>${run.map((it) => `<li${it.r.error ? ' class="err"' : ""}>${esc(it.r.name || "tool")}${it.r.summary ? ` · ${esc(it.r.summary)}` : ""}${it.r.error ? " (failed)" : ""}</li>`).join("")}</ul></div>`
                 : `<button type="button" class="tfold" data-act="tools" aria-expanded="false">${CHEV_R}${sum} · ${esc(clip(names.slice(0, 3).join(", "), 90))}</button>`
@@ -7432,7 +7680,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
               ? !sameDay(at, Date.now())
               : !sameDay(lastDay, at))
           )
-            out.push(`<div class="day">${dayFmt.format(at)}</div>`);
+            out.push(dayRule(at));
           if (at) lastDay = at;
           const un = unrOf(it);
           if (uf.id != null && un.some((x) => x.id === uf.id))
@@ -7440,7 +7688,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           const du = dataUnread(un.map((x) => x.id));
           if (it.type === "ev") {
             out.push(
-              `<div class="crow ev2"${du}><span>${clock(it.at)}</span><div class="cb">${eventHtml(it.e, (revs[it.t.id] ||= revisionIndex(it.t))[it.e.id], it.t.id)}</div></div>`,
+              `<div class="crow ev2" data-k="cev-${it.e.id}"${du}><span>${clock(it.at)}</span><div class="cb">${eventHtml(it.e, (revs[it.t.id] ||= revisionIndex(it.t))[it.e.id], it.t.id)}</div></div>`,
             );
             continue;
           }
@@ -7452,7 +7700,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           }
           if (r.kind === "notice") {
             out.push(
-              `<div class="crow note"><span class="tc0">${time}</span><div class="cb">${inline(r.text)}</div></div>`,
+              `<div class="crow note" data-k="cnote-${r.uuid || r.n}"><span class="tc0">${time}</span><div class="cb">${inline(r.text)}</div></div>`,
             );
             continue;
           }
@@ -7466,7 +7714,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
               : "";
           const mine = r.kind === "prompt";
           out.push(
-            `<div class="crow${mine ? " you" : ""}"${du}><span class="tc0"><strong>${mine ? "You" : "Claude"}</strong>${time}</span><div class="cb">${chips ? `<div class="chips">${chips}</div>` : ""}${mine ? promptBody(r.text || "", { about: false }) : `<div class="prose">${mdWith(stripTagLines(r.text || ""), Object.assign({}, ...it.msgs.map((m) => m.files)))}</div>`}</div></div>`,
+            `<div class="crow${mine ? " you" : ""}" data-k="crow-${r.uuid || r.n}"${du}><span class="tc0"><strong>${mine ? "You" : "Claude"}</strong>${time}</span><div class="cb">${chips ? `<div class="chips">${chips}</div>` : ""}${mine ? promptBody(r.text || "", { about: false }) : `<div class="prose">${mdWith(stripTagLines(r.text || ""), Object.assign({}, ...it.msgs.map((m) => m.files)))}</div>`}</div></div>`,
           );
         }
         flushTools();
@@ -7629,13 +7877,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function desktopPage() {
         const d = S.data;
         const meta = [d.cwd, startedText()].filter(Boolean).join(" · ");
-        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}</div><div class="hright">${workingHtml()}${themeHtml()}</div></header>`;
+        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}</div><div class="hright"><button type="button" class="btn sm newbtn" data-act="newthread" data-k="newthread">+ New thread</button>${workingHtml()}${themeHtml()}</div></header>`;
         if (S.route.conv)
           return `<div class="shell" data-k="shell">${header}${convHtml()}</div>`;
         if (S.route.runs)
           return `<div class="shell" data-k="shell">${header}${runsView()}</div>`;
-        const t = selectedThread();
-        return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span><span class="grip"></span></button>${t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet.</div></main>'}</div></div>`;
+        const t = S.route.newId === null ? selectedThread() : null;
+        followNewThread();
+        return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span><span class="grip"></span></button>${S.route.newId !== null ? newPane(S.route.newId) : t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet. Start one with New thread, or write to Claude in the <a href="#/conv">Conversation</a> view.</div></main>'}</div></div>`;
       }
 
       function entryPage() {
@@ -7676,11 +7925,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function phoneInbox() {
         const d = S.data;
         const groups = listHtml(null);
-        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${themeHtml()}</span></div><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}</div></div>`;
+        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${themeHtml()}</span></div><div class="psess"><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div><button type="button" class="btn sm newbtn" data-act="newthread" data-k="newthread">+ New thread</button></div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}</div></div>`;
       }
 
       function phoneThread(t) {
-        const st = statusHtml(t);
+        const st = statusHtml(t, true);
         return `<div class="ph thread-view" data-k="ph-thread"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a><span class="tid">${esc(t.id)}</span><h1>${esc(titleOf(t))}</h1>${st ? `<div class="tstatus">${st}</div>` : ""}</header><div class="scroll" id="flow" data-k="flow-${esc(t.id)}"><div class="pflow">${flowHtml(t, pcardHtml)}</div></div>${composeHtml(t)}</div>`;
       }
 
@@ -7723,6 +7972,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (r.conv) return phoneConv();
         if (r.runs)
           return `<div class="ph" data-k="ph-runs" style="background:var(--read)"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a></header>${runsView()}</div>`;
+        if (r.newId !== null) {
+          followNewThread();
+          return phoneNew(r.newId);
+        }
         const t = r.thread && threadOf(r.thread);
         if (!t) return phoneInbox();
         const q = r.q && questionOf(r.q);
@@ -7745,13 +7998,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           const un = unreadOf(BOOK, t).length;
           const hist = historyOf(BOOK, t.id).filter((x) => x.kind !== "event");
           const last = hist[hist.length - 1];
-          let status = statusHtml(t);
-          if (t.id === MAIN) {
-            const opens = BOOK.threads.filter(
-              (x) => x.id !== MAIN && x.status === "open",
-            ).length;
-            status = `${status ? `${status} · ` : ""}${plural(opens, "open thread", "open threads")} · ${plural(forYou(), "question", "questions")} for you`;
-          }
+          // A preview names every blocker in full, as the thread's own header does.
+          const status = statusHtml(t, true);
           return {
             label: `Preview of ${t.id}`,
             html: `<div class="pk-th"><span class="l"><span class="mono" style="display:inline-flex;gap:3px;align-items:center">${GLYPH_T}${esc(t.id)}</span>${un ? `<span class="u">${un} unread</span>` : ""}</span><b>${esc(titleOf(t))}</b><span class="s">${status}</span></div>${last ? `<div class="pk-latest"><small>Latest · ${clock(last.at)}</small>${last.kind === "prompt" ? "You: " : ""}${esc(clip(plain(last.text), 220))}</div>` : ""}`,
@@ -7905,8 +8153,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       // ---------------------------------------------------------------- routes
       function parseRoute() {
         const p = location.hash.replace(/^#\/?/, "").split("/");
-        const r = { conv: false, runs: false, thread: null, q: null, m: null };
+        const r = {
+          conv: false,
+          runs: false,
+          thread: null,
+          q: null,
+          m: null,
+          newId: null,
+        };
         if (p[0] === "conv") r.conv = true;
+        // A thread the person started on the page, until Claude opens it: by its message's outbox id.
+        else if (p[0] === "new" && /^\d+$/.test(p[1] || "")) r.newId = +p[1];
         else if (p[0] === "runs") r.runs = true;
         else if (p[0] === "t" && p[1]) {
           r.thread = decodeURIComponent(p[1]);
@@ -7925,6 +8182,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const r = S.route;
         if (r.conv) return `conv|${S.tr.loaded}`;
         if (r.runs) return "runs";
+        if (r.newId !== null) return `new|${r.newId}`;
         const t = S.phone ? r.thread && threadOf(r.thread) : selectedThread();
         if (!t) return "inbox";
         return `t|${t.id}|${S.phone ? r.q || "" : ""}`;
@@ -7939,7 +8197,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (
           old.thread !== S.route.thread ||
           old.conv !== S.route.conv ||
-          old.runs !== S.route.runs
+          old.runs !== S.route.runs ||
+          old.newId !== S.route.newId
         ) {
           S.uf = {};
           S.scrolled = null;
@@ -8019,6 +8278,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         renderDiffPop();
         renderShared();
         renderCmdAsk();
+        renderNewThread();
         scrollRuns();
         measureCharts();
         if (S.sessionId && S.data) {
@@ -8316,6 +8576,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           !nd.none &&
           !Object.values(nd.notes || {}).some((n) => n.trim());
         S.draftsLocal[q.id] = empty ? null : nd;
+        // An edit that comes before the next render builds on this one, not on the draft of the last.
+        if (empty) delete DRAFTS[q.id];
+        else DRAFTS[q.id] = nd;
         clearTimeout(S.draftTimers[q.id]);
         S.draftTimers[q.id] = setTimeout(async () => {
           delete S.draftTimers[q.id];
@@ -8441,6 +8704,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           queued = () => {},
           failed,
           answered,
+          newThread = false,
         },
       ) {
         const local = {
@@ -8448,6 +8712,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           text,
           at: Date.now(),
           sending: true,
+          ...(newThread ? { newThread: true } : {}),
         };
         S.pending.push(local);
         S.sending.add(from);
@@ -8456,7 +8721,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         try {
           const m = await post(
             `/s/${encodeURIComponent(S.sessionId)}/messages`,
-            answered?.length ? { text, answered } : { text },
+            {
+              text,
+              ...(answered?.length ? { answered } : {}),
+              ...(newThread ? { newThread: true } : {}),
+            },
           );
           local.sending = false;
           if (m?.id !== undefined) {
@@ -8537,7 +8806,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           clear: () => (S.compose[id] = ""),
           restore: () => (S.compose[id] = kept),
         };
-        if (runTyped(typed, id === MAIN ? null : id, box)) return;
+        if (runTyped(typed, id, box)) return;
         const am =
           typed || filesOf(bind).length
             ? undefined
@@ -8856,7 +9125,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
                 el.closest("[data-disc]")?.dataset.disc ??
                 (S.route.conv || S.route.runs ? null : selectedThreadId()),
             };
-            if (S.ask.thread === MAIN) S.ask.thread = null;
             render();
             setTimeout(() => $("#cmdrun")?.focus(), 0);
             break;
@@ -8878,6 +9146,16 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "cmdcancel":
             S.ask = null;
             render();
+            break;
+          case "newthread":
+            openNewThread();
+            break;
+          case "newcancel":
+            S.newThread = null;
+            render();
+            break;
+          case "newsend":
+            if (el.getAttribute("aria-disabled") !== "true") sendNewThread();
             break;
           case "cmdrun": {
             const ask = S.ask;
@@ -9070,6 +9348,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (kind === "find") S.find = el.value;
         else if (kind === "compose") S.compose[id] = el.value;
         else if (kind === "conv") S.convText = el.value;
+        else if (kind === "newthread" && S.newThread)
+          S.newThread.text = el.value;
         else if (kind === "chat") S.chat[id] = el.value;
         else if (kind === "note") {
           const q = questionOf(id);
@@ -9097,6 +9377,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         if (e.key === "Escape" && S.ask) {
           S.ask = null;
+          return render();
+        }
+        if (e.key === "Escape" && S.newThread) {
+          S.newThread = null;
           return render();
         }
         if (e.key === "Escape" && S.diffPop !== null) return closePop();
@@ -9142,6 +9426,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           } else if (b === "conv") {
             e.preventDefault();
             sendConv();
+          } else if (b === "newthread") {
+            e.preventDefault();
+            sendNewThread();
           }
         }
       });

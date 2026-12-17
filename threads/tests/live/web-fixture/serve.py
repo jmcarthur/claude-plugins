@@ -93,7 +93,7 @@ def build(live=False):
         return e
 
     def message(kind, minutes, text, held, home=None, sub=None, read=None, uuid=None, filed=None):
-        m = {'id': ids.take(), 'kind': kind, 'text': text, 'at': ago(minutes), 'threads': held, 'home': home or held[:1]}
+        m = {'id': ids.take(), 'kind': kind, 'text': text, 'at': ago(minutes), 'threads': held, 'home': held[:1] if home is None else home}
         if sub:
             m['sub'] = sub
         if read is not None:
@@ -112,7 +112,6 @@ def build(live=False):
         questions[id] = q
         return q
 
-    thread('main', 'Session', 300)
     thread('parser', 'CSV parser drops quoted newlines', 120, 'Find why quoted newlines split rows and fix it.', state='Testing the fix')
     thread('flaky-ci', 'Flaky integration test on CI', 70, 'Find the commit that made the test flaky.', state='Bisecting 14 commits')
     # ---- db-choice: a choice on its third version, an unsent pick from the first, a free-text question
@@ -127,7 +126,8 @@ def build(live=False):
     event('db-choice', 'status', 174, 'Comparing options')
     message('reply', 160, 'The importer writes its jobs one row at a time and never deletes them, which matters for whichever queue we pick.', ['db-choice', 'parser'], home=['db-choice'], uuid='u-dbc-2', filed={'db-choice': 40})
     event('db-choice', 'asked', 150, 'Which store should the job queue use?', 'q3', read=True)
-    message('prompt', 140, 'Whatever we pick has to survive a restart.', ['main', 'db-choice'], home=['main'])
+    # Sent with no tag, and filed by Claude under the thread it was about.
+    message('prompt', 140, 'Whatever we pick has to survive a restart.', ['db-choice'], home=[], filed={'db-choice': 139})
     message('prompt', 130, '[[q3]] Does SQLite cope if we run two workers?', ['db-choice'], sub=['q3'])
     message('reply', 118, 'Not well: one writer at a time, so the second worker waits on a lock. The importer already keeps its jobs in Postgres, so I now recommend Postgres.', ['db-choice'], sub=['q3'], uuid='u-dbc-3', read=True)
     event('db-choice', 'revised', 118, 'Reworded; recommendation SQLite → Postgres; SQLite notes the single writer.', 'q3', read=True)
@@ -181,13 +181,18 @@ def build(live=False):
     event('publish', 'asked', 70, 'Which dist-tag should it publish under?', 'q10', read=True)
     question('q10', 'publish', 'Which dist-tag should it publish under?', 70, onItsWay=True, sent={'text': 'next', 'at': ago(1), 'picks': ['next']},
              options=[{'label': 'latest', 'description': 'What `npm install` picks by default.'}, {'label': 'next', 'description': 'Opt-in testing channel.', 'recommended': True}])
-    # ---- announce: blocked on a thread and on a question of another thread
+    # ---- announce: blocked on a thread, on a question of another thread and on a background task
     announce = thread('announce', 'Announce v2.4', 75, 'Post the release announcement. Done when it is on the blog.')
-    announce['blockedBy'] = ['publish', 'q4']
+    announce['blockedBy'] = ['publish', 'q4', 'b5m1', 'b2x9']
     event('announce', 'opened', 75, read=True)
-    event('announce', 'status', 74, 'Blocked on [[publish]], q4', read=True)
+    event('announce', 'status', 74, 'Blocked on [[publish]], q4, "Watch the registry mirror until it has v2.4", "Build the docs"', read=True)
     relayed = message('relayed', 73, 'The release manager says the announcement waits for the registry mirror to catch up, about an hour after publishing.', ['announce'], read=True)
     relayed['source'] = 'another Claude session'
+    # ---- mirror: blocked on a background task alone, so it sits under Background work
+    mirror = thread('mirror', 'Mirror the docs', 70, 'Copy the v2.4 docs to the mirror. Done when the mirror serves them.')
+    mirror['blockedBy'] = ['b5m1']
+    event('mirror', 'opened', 70, read=True)
+    event('mirror', 'status', 69, 'Blocked on "Watch the registry mirror until it has v2.4"', read=True)
     relayed['home'] = []
     relayed['filedAt'] = {'announce': ago(72)}
     # ---- parser: Claude is working; an unread reply; a retracted question
@@ -261,6 +266,8 @@ def build(live=False):
     event('parser', 'status', 12, 'Testing the fix')
     # ---- flaky-ci: working, an answer that Claude has but has not settled
     event('flaky-ci', 'opened', 70)
+    # The message the person started the thread with from the page, by its outbox id, which Claude filed here.
+    message('prompt', 70, 'The integration test fails about one run in five on CI.', ['flaky-ci'], home=[], filed={'flaky-ci': 70})['newThread'] = 77
     event('flaky-ci', 'asked', 60, 'Where should the bisect start?', 'q8', read=True)
     question('q8', 'flaky-ci', 'Where should the bisect start?', 60, options=[{'label': 'v2.2', 'description': 'The last release that was green all week.', 'recommended': True}, {'label': 'v2.3'}],
              sent={'text': 'v2.2 (go as far back as needed)', 'at': ago(30), 'picks': ['v2.2'], 'note': 'go as far back as needed'})
@@ -324,14 +331,19 @@ def build(live=False):
         event(id, 'opened', mins, read=True)
         # One closing left unread: two closed threads with news, which can be marked read together.
         event(id, 'closed', mins - 5, outcome, read=id != 'cache-bug')
-    # A question asked in [[main]] itself, which has no status to derive: it waits on the user all the same.
-    # Its entry comes after the entries from before it, as a real book's ids follow time.
-    event('main', 'asked', 45, 'Should I restart the dev server on its old port?', 'q12')
-    question('q12', 'main', 'Should I restart the dev server on its old port?', 45)
+    # A thread that holds only a question waiting on the user. Its entries come after the entries from
+    # before them, as a real book's ids follow time.
+    thread('dev-server', 'Dev server port', 46, 'Get the dev server back on a port the proxy reaches.')
+    event('dev-server', 'opened', 46)
+    event('dev-server', 'asked', 45, 'Should I restart the dev server on its old port?', 'q12')
+    question('q12', 'dev-server', 'Should I restart the dev server on its old port?', 45)
     for t in threads.values():
         t['events'].sort(key=lambda e: e['id'])
-    # every thread's `read` flags: the closed ones read; main has none
+    # every thread's `read` flags: the closed ones read
     book = {'threads': list(threads.values()), 'messages': messages, 'questions': list(questions.values()), 'nextEntry': ids.next, 'nextQuestion': 12, 'turn': {'n': 12}}
+    # The background work a thread can be blocked on: one task still running, one that ended.
+    book['tasks'] = [{'id': 'b5m1', 'description': 'Watch the registry mirror until it has v2.4'},
+                     {'id': 'b2x9', 'description': 'Build the docs', 'ended': 'completed'}]
     drafts = {'q3': {'picks': ['SQLite'], 'note': 'only one worker for now'}}
     return book, drafts
 
@@ -498,8 +510,7 @@ def append_forever(path, stop):
 
 def small_book(title):
     t = {'id': 'only', 'title': title, 'summary': '', 'status': 'open', 'createdAt': ago(3000), 'updatedAt': ago(2900), 'touchedTurn': 1, 'state': 'Reading the logs', 'events': [{'id': 1, 'kind': 'event', 'event': 'opened', 'at': ago(3000)}]}
-    main = {'id': 'main', 'title': 'Session', 'summary': '', 'status': 'open', 'createdAt': ago(3100), 'updatedAt': ago(3100), 'touchedTurn': 1, 'events': []}
-    return {'threads': [main, t], 'messages': [], 'questions': [], 'nextEntry': 2, 'nextQuestion': 1, 'turn': {'n': 1}}
+    return {'threads': [t], 'messages': [], 'questions': [], 'nextEntry': 2, 'nextQuestion': 1, 'turn': {'n': 1}}
 
 
 # The session's shared folder: an invented benchmark report, with a chart, a table, notes and a binary file.

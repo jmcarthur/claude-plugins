@@ -79,12 +79,15 @@ press it, check what runs and where, and its output goes to Claude.
 
 **Keeping up.** When Claude mentions another thread, the page turns its name
 into a link. Hover over it, or tap it on a phone, to peek at that thread without
-losing your place. A thread that waits on other threads or on a question sits
-under Blocked and names what it waits on, and goes back to work once they are
-done. To find a thread, start typing in the search box.
+losing your place. A thread that waits only on background work or a scheduled
+job sits under Background work, one that waits on other threads or a question
+sits under Blocked, and each names what it waits on and goes back to work once
+they are done. One that waits on another Claude session's next message sits
+under Waits on other sessions. A group with no threads is not shown. To find a
+thread, start typing in the search box.
 
 <table><tr>
-<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; a thread blocked on two others returns to work once they close; typing in search narrows the list."></td>
+<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; the person starts a thread with New thread, Claude opens it blocked on two others, and it returns to work once they close; typing in search narrows the list."></td>
 <td><img src="../media/threads-tour/4-keeping-up-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
@@ -127,8 +130,10 @@ to see the numbers as a table.
 
 - Claude opens a thread for each question or piece of work that can be settled
   on its own, keeps a one-line status of what is happening on it, and closes it
-  with its outcome ("Merged in #212"), which then stands in for the status.
-  `main` is the session as a whole.
+  with its outcome ("Merged in #212"), which then stands in for the status. No
+  thread stands for the session as a whole: Claude files each message under the
+  thread of the work it is about. **New thread** on the page starts one with a
+  first message of yours, and Claude opens and names it.
 - A thread holds every reply section tagged with it, your messages filed under
   it, and its events. A message you start with `[[parser]]` or `q3:` goes to
   that thread.
@@ -144,18 +149,20 @@ to see the numbers as a table.
   for unread news, and sorts them by any column. A closed thread moves into a
   fold once you have read it. Taller than its half of the screen, the band
   scrolls.
-- Each prompt reminds Claude of the open threads and questions. If a turn leaves
-  text untagged, leaves one of your answers unsettled, or works under a thread
-  whose status Claude has not set for a few prompts, threads holds the turn once
-  so that Claude can file, settle, or update or confirm the status.
+- Each prompt reminds Claude of the open threads and questions. If a turn would
+  end with text or a message of yours untagged, one of your answers unsettled,
+  or an open thread that is neither blocked nor waiting on you, threads refuses
+  the end so that Claude files, settles, closes, blocks or asks. Three ends in a
+  row with no tool call between them end the turn anyway.
 - A question you send back with work for Claude to do first goes on hold: it
   stays open for your answer, but no longer counts as waiting on you, so the
   thread's status says what Claude is doing meanwhile. One you only put off
   keeps waiting on you.
-- A thread that waits on other threads, or on questions in them, can be marked
-  blocked on them. Its status names them, it gets no idle reminders, and it sits
-  in its own group in the list. Once they are done, Claude is told to take the
-  thread up right away.
+- A thread that waits on other threads, on questions in them, or on background
+  work Claude started (a background command, a monitor, a workflow or a
+  subagent) can be marked blocked on them. Its status names them, it gets no
+  idle reminders, and it sits in its own group in the list. Once they are done,
+  Claude is told to take the thread up right away.
 
 Threads are saved with the session, so `--resume` brings them back. Resumed
 after a compaction, the conversation no longer holds what came before it; a

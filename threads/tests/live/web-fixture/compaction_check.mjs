@@ -5,9 +5,9 @@
 //   NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/compaction_check.mjs http://127.0.0.1:7493
 //
 // The fixture's transcript holds two compactions: Claude Code's summary, and a handoff in its place. The
-// whole conversation draws each as a rule, never as a message of the person's, and so does [[main]],
-// placed by time among its messages; another thread draws none. Show the text opens a compaction's whole
-// text, drawn as Markdown, and Hide the text closes it, at desktop and at phone width.
+// whole conversation draws each as a rule, never as a message of the person's; a thread draws none. Show
+// the text opens a compaction's whole text, drawn as Markdown, and Hide the text closes it, at desktop and
+// at phone width.
 // COMPACTION_CHECK_BROWSERS lists the Playwright browsers to run, `chromium` by default. It prints what
 // failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
@@ -81,30 +81,15 @@ for (const name of browsers) {
       "At-least-once delivery",
     );
 
-    // [[main]]: the rules among its messages, by time.
-    await desk.goto(`${base}/s/${SESSION}#/t/main`);
-    await desk.locator(".flow .cmp").nth(1).waitFor();
-    const order = await desk.evaluate(() =>
-      [...document.querySelectorAll(".flow .cmp, .flow .msg")].map((el) =>
-        el.classList.contains("cmp")
-          ? `rule ${el.querySelector(".cmpl").textContent.split(" · ")[1]}`
-          : el.textContent.includes("survive a restart")
-            ? "restart"
-            : "message",
-      ),
+    await openAndClose(
+      desk,
+      `${name}: conversation`,
+      "[handoff]",
+      "code",
+      "jobs",
     );
-    const at = (x) => order.indexOf(x);
-    if (
-      at("rule auto") < 0 ||
-      at("rule manual") < 0 ||
-      !(at("rule auto") < at("restart") && at("restart") < at("rule manual"))
-    )
-      problems.push(
-        `${name}: main: the rules and the message about a restart come in the order ${JSON.stringify(order)}`,
-      );
-    await openAndClose(desk, `${name}: main`, "[handoff]", "code", "jobs");
 
-    // Another thread draws no compaction.
+    // A thread draws no compaction.
     await desk.goto(`${base}/s/${SESSION}#/t/db-choice`);
     await desk.waitForSelector(".flow .msg");
     if (await desk.locator(".cmp").count())
@@ -115,11 +100,11 @@ for (const name of browsers) {
     const phone = await browser.newPage({
       viewport: { width: 390, height: 844 },
     });
-    await phone.goto(`${base}/s/${SESSION}#/t/main`);
-    await phone.locator(".pflow .cmp").nth(1).waitFor();
+    await phone.goto(`${base}/s/${SESSION}#/conv`);
+    await phone.locator(".cmp").nth(1).waitFor();
     await openAndClose(
       phone,
-      `${name}: phone main`,
+      `${name}: phone conversation`,
       "[handoff]",
       "h2",
       "Next steps",

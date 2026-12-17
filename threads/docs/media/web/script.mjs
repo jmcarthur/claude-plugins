@@ -478,7 +478,7 @@ const steps = [
   { video: "2-answer", title: "Answering a question" },
   {
     desktop: [
-      // The inbox keeps showing the thread it showed before, main: open the one that waits.
+      // Open the thread that waits.
       { click: T("html-report"), hold: 1200 },
       {
         scroll: '[data-act="pick"][data-q="q1"][data-i="0"]',
@@ -704,8 +704,28 @@ const steps = [
     phone: [{ click: "a.back", hold: 1200 }],
   },
   {
+    caption: "To start a thread of your own, press New thread",
+    at: '[data-act="newthread"] >> visible=true',
+  },
+  { click: '[data-act="newthread"] >> visible=true', hold: 800 },
+  { type: "Once both fixes are in, tag 0.5.", into: "#newtext", hold: 600 },
+  { click: '[data-act="newsend"]', hold: 1200 },
+  {
+    desktop: [
+      {
+        caption: "It waits in the list until Claude opens and names it",
+        at: '[data-k^="newrow-"] >> visible=true',
+      },
+    ],
+    phone: [
+      {
+        caption: "It waits here until Claude opens and names it",
+        at: ".phead >> visible=true",
+      },
+    ],
+  },
+  {
     claude: [
-      { says: "Once both fixes are in, tag 0.5." },
       { wait: "30s" },
       {
         thread: {
@@ -724,7 +744,6 @@ const steps = [
     ],
     hold: 1200,
   },
-  { click: '[data-k="row-release-05"] .rtitle', hold: 1500 },
   {
     caption: "A thread that waits on other work says what it waits on",
     at: ".tstatus >> visible=true",

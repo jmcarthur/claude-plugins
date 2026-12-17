@@ -604,7 +604,7 @@ test("each prompt carries the open threads and questions for the model", async (
   );
 });
 
-test("settle puts a question on hold, which frees its thread's status, and the turn's end asks to confirm a status gone stale", async ($, on) => {
+test("settle puts a question on hold, which frees its thread's status, and the turn's end is refused while the thread is unblocked", async ($, on) => {
   world(on);
   await start($);
   await $.tool.call({
@@ -636,41 +636,79 @@ test("settle puts a question on hold, which frees its thread's status, and the t
     status: "Reading the log.",
   } as never);
   expect(JSON.stringify(set)).toContain("Updated [[ci]]");
-  // A few prompts on, a reply under the thread holds the turn's end once, naming its status.
-  for (let i = 1; i <= 3; i++) await prompt($, `go on ${i}`, `u${i}`);
+  // A status of Claude's alone does not let the turn end: the thread is open and unblocked.
+  await prompt($, "[[ci]] go on", "u1");
   await reply($, "[[ci]]\nFour commits left.", "r1");
   const stop = await $.classic.Stop({ stop_hook_active: false } as never);
   expect(stop.block).toContain("- [[ci]]: “Reading the log.”");
+  expect(stop.block).toContain("(this is 1 of 3)");
+  // Refused again with stop_hook_active set, until three ends in a row with no tool call between them.
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toContain("(this is 2 of 3)");
   expect(
     (await $.classic.Stop({ stop_hook_active: true } as never)).block,
   ).toBeUndefined();
+  // The next turn starts the count again, and a tool call clears it.
+  await prompt($, "[[ci]] and now?", "u2");
+  expect(
+    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
+  ).toContain("(this is 1 of 3)");
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toContain("(this is 2 of 3)");
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "ci",
     status: "Reading the log.",
   } as never);
   expect(
-    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toContain("(this is 1 of 3)");
+  // Waiting on the user again, it lets the turn end.
+  const asked = await $.tool.call({
+    tool: "mcp__threads__ask",
+    revise: "q1",
+    thread: "ci",
+    question: "Quarantine the test?",
+    changed: "Asks again now that the bisect ended.",
+  } as never);
+  expect(JSON.stringify(asked)).toContain("q1");
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
   ).toBeUndefined();
 });
 
-test("the turn's end is held once for an untagged reply, and not after it is filed", async ($, on) => {
+test("the turn's end is held for an untagged reply until it is filed", async ($, on) => {
   world(on);
   await start($);
-  await prompt($, "hi", "u1");
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+    status: "Planning.",
+  } as never);
+  await prompt($, "[[plan]] hi", "u1");
   await reply($, "Untagged words.", "r1");
   const held = await $.classic.Stop({ stop_hook_active: false } as never);
   expect(held.block).toContain("mcp__threads__file");
   expect(
     (await $.classic.Stop({ stop_hook_active: true } as never)).block,
-  ).toBeUndefined();
+  ).toContain("mcp__threads__file");
   const filed = await $.tool.call({
     tool: "mcp__threads__file",
-    threads: ["main"],
+    threads: ["plan"],
   } as never);
-  expect(JSON.stringify(filed)).toContain("Filed under [[main]]");
+  expect(JSON.stringify(filed)).toContain("Filed under [[plan]]");
+  const after = await $.classic.Stop({ stop_hook_active: true } as never);
+  expect(after.block).not.toContain("tag line, so no thread holds");
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    close: "Planned.",
+  } as never);
   expect(
-    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
   ).toBeUndefined();
 });
 
@@ -689,7 +727,6 @@ test("the band lists every thread, and folded, one line names those waiting on t
   world(on);
   await start($);
   const band = await $.ui.mount(LIST);
-  expect(await band.find({ type: "Button", key: "t:main" })).toBeDefined();
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
@@ -735,25 +772,25 @@ test("the book is kept in the store under the session at each turn's end, a few 
   // Each change is not a write of its own: the store holds one file for every session's book.
   expect(saved()).toBeUndefined();
   await $.classic.Stop({ stop_hook_active: false } as never);
-  expect(saved()).toEqual(["main", "plan"]);
+  expect(saved()).toEqual(["plan"]);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "lexer",
     title: "Lexer",
   } as never);
-  expect(saved()).toEqual(["main", "plan"]);
+  expect(saved()).toEqual(["plan"]);
   await clock.advance(5_000);
-  expect(saved()).toEqual(["main", "plan", "lexer"]);
+  expect(saved()).toEqual(["plan", "lexer"]);
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "docs",
     title: "Docs",
   } as never);
   await $.session.end({ reason: "exit" } as never);
-  expect(saved()).toEqual(["main", "plan", "lexer", "docs"]);
+  expect(saved()).toEqual(["plan", "lexer", "docs"]);
 });
 
-test("after /clear, main's age is blank until the new session's first change dates it, and the store's index lists the new session", async ($, on) => {
+test("after /clear, the new session starts with no threads, and the store's index lists the new session", async ($, on) => {
   const { store, seen, clock } = world(on);
   on("session.end", async () => ({ sessionId: ID }) as never);
   // The engine gives the session after /clear the state's initial values, which the kit does not: here
@@ -788,23 +825,19 @@ test("after /clear, main's age is blank until the new session's first change dat
   seen.sessionId = "session-2";
   const rows = async () => {
     const pane = await $.ui.mount(LIST);
-    const main = (await pane.find({ type: "Button", key: "t:main" }))?.text;
+    const lexer = (await pane.find({ type: "Button", key: "t:lexer" }))?.text;
     const plan = await pane.find({ type: "Button", key: "t:plan" });
     await pane.unmount();
-    return { main: main?.trimEnd(), hasPlan: plan !== undefined };
+    return { lexer: lexer?.trimEnd(), hasPlan: plan !== undefined };
   };
-  // Undated, main draws no age rather than one counted from 1970.
-  expect(await rows()).toEqual({
-    main: expect.stringMatching(/main The session as a whole$/),
-    hasPlan: false,
-  });
+  expect(await rows()).toEqual({ lexer: undefined, hasPlan: false });
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "lexer",
     title: "Lexer",
   } as never);
   await clock.advance(2 * 60_000);
-  expect((await rows()).main).toMatch(/ 2m$/);
+  expect((await rows()).lexer).toMatch(/ 2m$/);
   await $.classic.Stop({ stop_hook_active: false } as never);
   expect(Object.keys(store.get("sessions") as object)).toContain("session-2");
 });
@@ -885,6 +918,12 @@ test("the transcript draws a reply's tag lines as links, and a summary's as mark
     const { Text } = $.ui.resolve(e);
     return <Text>engine</Text>;
   });
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "lexer",
+    title: "Lexer",
+  } as never);
   const mount = (isSummary?: true) =>
     $.ui.mount({
       plugin: "threads",
@@ -892,7 +931,7 @@ test("the transcript draws a reply's tag lines as links, and a summary's as mark
       requestId: "r1",
       surface: "terminal",
       props: {
-        text: "[[plan]]\nThe plan, see [[main]].",
+        text: "[[plan]]\nThe plan, see [[lexer]].",
         isFirstOfReply: true,
         ...(isSummary ? { isSummary } : {}),
       },
@@ -901,11 +940,11 @@ test("the transcript draws a reply's tag lines as links, and a summary's as mark
   // The bullet every terminal draws as text, never as an emoji.
   expect(await row.find({ type: "Text", text: "●" })).toBeDefined();
   expect((await row.find({ key: "tags" }))?.text).toBe(
-    "[▸ plan](https://threads.invalid/0/plan)\nThe plan, see [\\[\\[main\\]\\]](https://threads.invalid/ref/main).",
+    "[▸ plan](https://threads.invalid/0/plan)\nThe plan, see [\\[\\[lexer\\]\\]](https://threads.invalid/ref/lexer).",
   );
   await row.unmount();
   const summary = await mount(true);
-  expect(drawn).toBe("`▸ plan`\nThe plan, see [[main]].");
+  expect(drawn).toBe("`▸ plan`\nThe plan, see [[lexer]].");
   await summary.unmount();
 });
 
@@ -1020,14 +1059,14 @@ test("the band lists every thread whatever its rows, for the engine to scroll, a
     (await pane.findAll({ type: "Button" })).filter((x) =>
       x.key?.startsWith("t:"),
     );
-  expect(await rows()).toHaveLength(31);
+  expect(await rows()).toHaveLength(30);
   expect(
     await pane.find({ type: "Text", text: /open · .* closed/ }),
   ).toBeDefined();
   expect(await pane.find({ type: "Button", key: "sort:age" })).toBeDefined();
   await pane.press({ key: "t:t30" });
   expect(await showing(pane)).toBe("[[t30]]");
-  expect(await rows()).toHaveLength(31);
+  expect(await rows()).toHaveLength(30);
   await pane.unmount();
 });
 
@@ -1215,6 +1254,11 @@ test("the thread list lines its rows up in columns sized to the band", async ($,
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
     id: "db",
     title: "A very long title that will not fit the column",
   } as never);
@@ -1225,7 +1269,7 @@ test("the thread list lines its rows up in columns sized to the band", async ($,
   } as never);
   const pane = await $.ui.mount(LIST);
   const rows = [
-    (await pane.find({ type: "Button", key: "t:main" }))!.text,
+    (await pane.find({ type: "Button", key: "t:plan" }))!.text,
     (await pane.find({ type: "Button", key: "t:db" }))!.text,
   ];
   expect(rows[0].length).toBe(rows[1].length);
@@ -1242,6 +1286,11 @@ test("the thread list shows each thread's status in a column, cut to fit, and dr
   await start($);
   await $.tool.call({
     tool: "mcp__threads__thread",
+    id: "notes",
+    title: "Notes on the whole of the session",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
     id: "db",
     title: "Database",
     status: "Waiting on the migration review, then the release.",
@@ -1251,10 +1300,10 @@ test("the thread list shows each thread's status in a column, cut to fit, and dr
     props: { ...LIST.props, bodyColumns: 80 },
   });
   const db = (await wide.find({ type: "Button", key: "t:db" }))!.text;
-  const main = (await wide.find({ type: "Button", key: "t:main" }))!.text;
+  const notes = (await wide.find({ type: "Button", key: "t:notes" }))!.text;
   expect(db).toContain("Database");
   expect(db).toContain("Waiting on the migration");
-  expect(db.length).toBe(main.length);
+  expect(db.length).toBe(notes.length);
   expect(db.length).toBeLessThanOrEqual(80);
   expect(JSON.stringify(await wide.drawn())).toMatch(/"status +"/);
   await wide.unmount();
@@ -1265,8 +1314,8 @@ test("the thread list shows each thread's status in a column, cut to fit, and dr
   // Too narrow for a useful status beside the whole longest title: the titles keep the room.
   const cut = (await narrow.find({ type: "Button", key: "t:db" }))!.text;
   expect(cut).not.toContain("Waiting");
-  const whole = (await narrow.find({ type: "Button", key: "t:main" }))!.text;
-  expect(whole).toContain("The session as a whole");
+  const whole = (await narrow.find({ type: "Button", key: "t:notes" }))!.text;
+  expect(whole).toContain("Notes on the whole of the session");
   expect(JSON.stringify(await narrow.drawn())).not.toMatch(/"status +"/);
   await narrow.unmount();
 });
@@ -1292,14 +1341,14 @@ test("pressing a column title sorts the list by it, again turns it round, and th
     (await pane.findAll({ type: "Button" }))
       .map((x) => (x as { key?: string }).key ?? "")
       .filter((k) => k.startsWith("t:"));
-  expect(await order()).toEqual(["t:main", "t:beta", "t:alpha"]);
+  expect(await order()).toEqual(["t:beta", "t:alpha"]);
   await pane.press({ key: "sort:id" });
-  expect(await order()).toEqual(["t:main", "t:alpha", "t:beta"]);
+  expect(await order()).toEqual(["t:alpha", "t:beta"]);
   expect((await pane.find({ type: "Button", key: "sort:id" }))!.text).toContain(
     "id▲",
   );
   await pane.press({ key: "sort:id" });
-  expect(await order()).toEqual(["t:main", "t:beta", "t:alpha"]);
+  expect(await order()).toEqual(["t:beta", "t:alpha"]);
   expect((await pane.find({ type: "Button", key: "sort:id" }))!.text).toContain(
     "id▼",
   );
@@ -1328,6 +1377,7 @@ test("real row shapes: the prompt row's own text, a context row, a turn of think
       threads: string[];
       home: string[];
     }[];
+    unfiled?: { text: string; uuid?: string }[];
   };
   let held: Kept = undefined as never;
   const book = () => held;
@@ -1418,20 +1468,17 @@ test("real row shapes: the prompt row's own text, a context row, a turn of think
   const heldBy = (id: string) =>
     book().messages.filter((m) => m.threads.includes(id));
   await look();
-  // Untagged, the prompt and the mid-turn message go under main alone.
+  // Untagged, the prompt and the mid-turn message are in no thread yet.
   expect(heldBy("plan").at(-1)).toEqual(
     expect.objectContaining({ kind: "reply", text: "Drafting.", uuid: "r2" }),
   );
-  expect(
-    heldBy("main")
-      .filter((x) => x.kind === "prompt")
-      .map((x) => [x.text, x.uuid]),
-  ).toEqual([
+  expect(book().messages.some((x) => x.kind === "prompt")).toBe(false);
+  expect(book().unfiled?.map((x) => [x.text, x.uuid])).toEqual([
     ["Plan the parser", "p1"],
     ["Keep the old lexer", "q1row"],
   ]);
-  // Filed under plan as well, they show there as from the main session. The turn holds two of the
-  // user's messages, so each is named by quote.
+  // Claude files them under plan, where they show as added to it. The turn holds two of the user's
+  // messages, so each is named by quote.
   for (const quote of ["Plan the parser", "Keep the old lexer"])
     await $.tool.call({
       tool: "mcp__threads__file",
@@ -1442,12 +1489,13 @@ test("real row shapes: the prompt row's own text, a context row, a turn of think
   await look();
   expect(
     heldBy("plan")
-      .filter((x) => !x.home.includes("plan"))
+      .filter((x) => x.kind === "prompt")
       .map((x) => [x.text, x.home]),
   ).toEqual([
-    ["Plan the parser", ["main"]],
-    ["Keep the old lexer", ["main"]],
+    ["Plan the parser", []],
+    ["Keep the old lexer", []],
   ]);
+  expect(book().unfiled).toEqual([]);
   await look();
   expect(book().turn.untagged).toEqual([]);
   // A card's answer reaches the plugin as a row alone: its prompt.submit hook does not run on it.
@@ -1686,21 +1734,11 @@ test("the thread list marks a thread unread until its replies have been on scree
   await pane.unmount();
 });
 
-test("folded, the band names unread threads other than main and the one the main view is filtered to", async ($, on) => {
+test("folded, the band names unread threads other than the one the main view is filtered to", async ($, on) => {
   world(on);
   await start($);
-  // Main gains entries with every reply, so it alone is never named.
-  await $.tool.call({
-    tool: "mcp__threads__thread",
-    id: "main",
-    summary: "Going.",
-  } as never);
   const band = await $.ui.mount(LIST);
   await band.press({ key: "band:fold" });
-  expect(
-    await band.find({ type: "Text", text: /1 open thread/ }),
-  ).toBeDefined();
-  expect(await band.find({ type: "Button", key: "band:main" })).toBeUndefined();
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "plan",
@@ -1719,9 +1757,14 @@ test("folded, the band names unread threads other than main and the one the main
 test("the thread list redraws its ages as time passes, with nothing else changing", async ($, on) => {
   const { clock } = world(on);
   await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "plan",
+    title: "Plan",
+  } as never);
   const pane = await $.ui.mount(LIST);
   const age = async () =>
-    (await pane.find({ type: "Button", key: "t:main" }))?.text ?? "";
+    (await pane.find({ type: "Button", key: "t:plan" }))?.text ?? "";
   expect(await age()).toContain("now");
   await clock.advance(5 * 60_000);
   expect(await age()).toContain("5m");
@@ -1742,7 +1785,7 @@ test("a reply in the transcript shows a mark per thread it is unread in, gone on
   } as never);
   await clock.advance(1000);
   await prompt($, "go", "p1");
-  await reply($, "[[plan]]\nStep one.\n\n[[main]]\nAside.", "r1");
+  await reply($, "[[plan]]\nStep one.\n\n[[aside]]\nAside.", "r1");
   await clock.advance(1000);
   await prompt($, "more", "p2");
   await reply($, "[[plan]]\nStep two.", "r2");
@@ -1764,21 +1807,21 @@ test("a reply in the transcript shows a mark per thread it is unread in, gone on
     (await r.find({ type: "Button", key: `read:${id}` }))?.text;
   // A mark per thread the reply files an unread section under, each on its own.
   expect(await mark(r1, "plan")).toBe("○ plan");
-  expect(await mark(r1, "main")).toBe("○ main");
+  expect(await mark(r1, "aside")).toBe("○ aside");
   expect(await r1.find({ type: "Text", text: "unread:" })).toBeDefined();
   await r1.press({ key: "read:plan" });
   expect(await mark(r1, "plan")).toBeUndefined();
-  expect(await mark(r1, "main")).toBe("○ main");
+  expect(await mark(r1, "aside")).toBe("○ aside");
   // The plan's opening event and its first reply are read; its second reply is not yet.
   expect(await planRow()).toContain("●");
   const r2 = await row("r2");
-  expect(await mark(r2, "main")).toBeUndefined();
+  expect(await mark(r2, "aside")).toBeUndefined();
   await r2.press({ key: "read:plan" });
   expect(await planRow()).not.toContain("●");
   // With every thread's sections read, the row draws no marks at all.
   expect(await r2.find({ type: "Text", text: "unread:" })).toBeUndefined();
-  // Marking plan left main's own section of r1 unread, until its own mark is pressed.
-  await r1.press({ key: "read:main" });
+  // Marking plan left aside's own section of r1 unread, until its own mark is pressed.
+  await r1.press({ key: "read:aside" });
   expect(await r1.find({ type: "Text", text: "unread:" })).toBeUndefined();
   // A row no thread holds gets no mark.
   const other = await row("x9");
@@ -2753,7 +2796,7 @@ test("a save writes the book to the session's own file and takes it out of the s
   const kept = JSON.parse(files.get(path(ID))!) as {
     book: { threads: { id: string }[] };
   };
-  expect(kept.book.threads.map((t) => t.id)).toEqual(["main", "plan"]);
+  expect(kept.book.threads.map((t) => t.id)).toEqual(["plan"]);
   expect(store.has(`book:${ID}`)).toBe(false);
   expect(store.has("book:old1")).toBe(true);
   expect(Object.keys(store.get("sessions") as object).sort()).toEqual(
@@ -3630,9 +3673,9 @@ test("filtered, the Unread line marks the first message that was unread when the
 
 test("filtering moves the main view: the first unread message near the middle, the latest at the foot, and back, the top row it had", () => {
   const book: Book = {
-    ...emptyBook(0),
+    ...emptyBook(),
     threads: [
-      ...emptyBook(0).threads,
+      ...emptyBook().threads,
       {
         id: "plan",
         title: "Plan",
@@ -3741,7 +3784,7 @@ test("a process that starts on a compacted session draws, while filtered, the en
     const { Text } = $.ui.resolve(e);
     return <Text>engine</Text>;
   });
-  let b = emptyBook(1);
+  let b = emptyBook();
   b = changeThread(b, { id: "plan", title: "Plan" }, 1).book;
   b = startTurn(b, "[[plan]] start", "p1", 2);
   b = recordReply(b, "[[plan]]\nOld step.", "r1", 3);
@@ -3949,8 +3992,12 @@ test("a reload the page asks for is acked before it runs, and runs once though t
     if (e.argv.includes("ack")) order.push(`ack ${e.argv.at(-1)}`);
     return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
   });
+  // The reload replaces the module: the old follower's call settles only once the new module started.
+  let reloaded = () => {};
+  const reloading = new Promise<void>((resolve) => (reloaded = resolve));
   on("command.run", async ($, e) => {
     order.push(`run ${e.command}`);
+    await reloading;
     return { text: "" } as never;
   });
   await start($);
@@ -3958,9 +4005,86 @@ test("a reload the page asks for is acked before it runs, and runs once though t
     await wait(10);
   // The reload starts the module again, whose follower is printed the entry once more.
   await start($);
+  reloaded();
   for (let i = 0; i < 200 && spawns < 2; i++) await wait(10);
   await wait(50);
   expect(order).toEqual(["ack 9", "run reload-plugins", "ack 9"]);
+});
+
+// A follower printed the page's reload, then a message the person sent after it, and a read mark: what
+// each follower is printed, what the outbox heard, and the reload's run, which Claude Code holds until
+// the session is idle, as it does while a turn runs, until the test lets it run.
+function reloadThenMessage(on: On) {
+  const seen = { spawns: 0, outbox: [] as string[], runs: 0 };
+  const acked = new Set<number>();
+  // Each follower is printed what nobody has acked yet.
+  on("process.spawn", async function* () {
+    seen.spawns++;
+    const entries = [
+      { id: 9, kind: "command", command: "reload-plugins" },
+      { id: 10, text: "Sort the photos by date", newThread: true },
+      { id: 11, kind: "read", ids: [1] },
+    ].filter((m) => !acked.has(m.id));
+    yield {
+      stream: "stdout",
+      text: entries.map((m) => `${JSON.stringify(m)}\n`).join(""),
+    } as never;
+    for (;;) await wait(1000);
+  });
+  on("process.run", async ($, e) => {
+    const verb = ["claim", "unclaim", "ack"].find((v) => e.argv.includes(v));
+    if (verb !== undefined) {
+      const ids = e.argv.slice(e.argv.indexOf(verb) + 2);
+      seen.outbox.push(`${verb} ${ids.join(" ")}`);
+      if (verb === "ack") for (const id of ids) acked.add(Number(id));
+    }
+    // No book file: the book stays in the store.
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  let ran = () => {};
+  const running = new Promise<void>((resolve) => (ran = resolve));
+  on("command.run", async () => {
+    seen.runs++;
+    await running;
+    return { text: "" } as never;
+  });
+  return { seen, ran };
+}
+
+test("a message the page sends after its reload waits, unclaimed, until the reload has run, and the reloaded module's follower submits it", async ($, on) => {
+  const { seen } = world(on);
+  const reload = reloadThenMessage(on);
+  await start($);
+  for (let i = 0; i < 200 && reload.seen.runs === 0; i++) await wait(10);
+  await wait(50);
+  // The read mark applies meanwhile; the message is neither claimed nor submitted.
+  expect(reload.seen.outbox).toEqual(["ack 9", "ack 11"]);
+  expect(seen.begun).toEqual([]);
+  // The reload runs, and starts the module again, whose follower is printed the message.
+  await start($);
+  reload.ran();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  await wait(50);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+  expect(reload.seen.outbox).toEqual(["ack 9", "ack 11", "claim 10", "ack 10"]);
+  expect(reload.seen.runs).toBe(1);
+});
+
+test("a message the page sends after its reload goes in once the reload has run, when the reload leaves the module loaded", async ($, on) => {
+  const { seen } = world(on);
+  const reload = reloadThenMessage(on);
+  await start($);
+  for (let i = 0; i < 200 && reload.seen.runs === 0; i++) await wait(10);
+  await wait(50);
+  expect(seen.begun).toEqual([]);
+  reload.ran();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  await wait(50);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+  expect(reload.seen.outbox).toEqual(["ack 9", "ack 11", "claim 10", "ack 10"]);
+  expect(reload.seen.spawns).toBe(2);
+  expect(reload.seen.runs).toBe(1);
 });
 
 test("a reload the page asks for names the versions of the plugins it loaded", async ($, on) => {
@@ -4016,6 +4140,206 @@ test("a reload the page asks for names the versions of the plugins it loaded", a
     threads: "1.4.0",
     tidy: "0.6.0",
   });
+});
+
+test("a message the page started a thread with says so in its context, and keeps its outbox id once in the book", async ($, on) => {
+  const { seen, store } = world(on);
+  const session = mock.session(on);
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  on("process.spawn", async function* () {
+    await printing;
+    yield {
+      stream: "stdout",
+      text: '{"id": 7, "text": "Sort the photos by date", "newThread": true}\n',
+    } as never;
+    return { value: { code: 0 } } as never;
+  });
+  // The book cannot get its own file, so the store keeps it.
+  on(
+    "process.run",
+    async ($, e) =>
+      ({
+        value: {
+          exitCode: e.argv.includes("book") ? 1 : 0,
+          stdout: "",
+          stderr: "",
+        },
+      }) as never,
+  );
+  await start($);
+  print();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+  await $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: "Sort the photos by date" }],
+    },
+    door: "prompt",
+    origin: { kind: "plugin", name: "threads", asUser: true },
+    uuid: "n1",
+  } as never);
+  const notes = session
+    .appended()
+    .filter((r) => r.door === "note")
+    .map((r) =>
+      r.message.content
+        .map((c) => (c as unknown as { text: string }).text)
+        .join("\n"),
+    );
+  expect(notes).toHaveLength(1);
+  expect(notes[0]).toContain("New thread button");
+  expect(notes[0]).toContain("has no tag, so it is in no thread yet");
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  type Kept = { unfiled?: { text: string; newThread?: number }[] };
+  expect((store.get(`book:${ID}`) as Kept).unfiled).toEqual([
+    expect.objectContaining({ text: "Sort the photos by date", newThread: 7 }),
+  ]);
+  // Filed under the thread Claude opened for it, the message keeps the id.
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "photos",
+    title: "Sort the photos",
+    status: "Sorting.",
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__file",
+    threads: ["photos"],
+    prompts: true,
+  } as never);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  type Filed = {
+    messages: { text: string; threads: string[]; newThread?: number }[];
+  };
+  expect(
+    (store.get(`book:${ID}`) as Filed).messages.find(
+      (m) => m.text === "Sort the photos by date",
+    ),
+  ).toMatchObject({ threads: ["photos"], newThread: 7 });
+});
+
+// The submitted record as the follower writes it when it submits the message the person started a
+// thread with, entry 7, before the ack lands.
+const SUBMITTED_NEW_THREAD = {
+  shape: "submitted-1",
+  value: {
+    session: ID,
+    ids: [7],
+    texts: [{ id: 7, text: "Sort the photos by date", newThread: 7 }],
+  },
+};
+
+// Each value the module writes to one of its state keys, in order.
+function stateWrites(on: On, key: string) {
+  const writes: unknown[] = [];
+  on("state.set", { plugin: "threads", key } as never, async ($, e, next) => {
+    writes.push((e as never as { value: unknown }).value);
+    return next(e);
+  });
+  return writes;
+}
+
+// A reload of the module between two steps of a test. The kit loads the module once per test, its
+// memory empty, so a test stands for the module a reload loads by starting it over the state value an
+// earlier load left: the key reads as that value until the module writes it. It reads at version 0, the
+// kit's own for a key nobody wrote, so that the module's first write over it lands.
+function leftByEarlierLoad(on: On, key: string, value: unknown) {
+  let isLeft = true;
+  on("state.get", { plugin: "threads", key } as never, async ($, e, next) =>
+    isLeft ? ({ value: { value, version: 0 } } as never) : next(e),
+  );
+  on("state.set", { plugin: "threads", key } as never, async ($, e, next) => {
+    isLeft = false;
+    return next(e);
+  });
+}
+
+// The page's New thread message, printed to every follower until it is acked.
+function newThreadMessage(on: On) {
+  const outbox: string[] = [];
+  let isAcked = false;
+  on("process.spawn", async function* () {
+    if (!isAcked)
+      yield {
+        stream: "stdout",
+        text: '{"id": 7, "text": "Sort the photos by date", "newThread": true}\n',
+      } as never;
+    for (;;) await wait(1000);
+  });
+  on("process.run", async ($, e) => {
+    const verb = ["claim", "ack"].find((v) => e.argv.includes(v));
+    if (verb !== undefined) {
+      outbox.push(`${verb} ${e.argv.at(-1)}`);
+      if (verb === "ack") isAcked = true;
+    }
+    // No book file: the book stays in the store, where the test reads it.
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  return outbox;
+}
+
+const newThreadRow = ($: Dollar) =>
+  $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: "Sort the photos by date" }],
+    },
+    door: "prompt",
+    origin: { kind: "plugin", name: "threads", asUser: true },
+    uuid: "n1",
+  } as never);
+
+test("a submitted message stays in the submitted record after its ack, until its row comes", async ($, on) => {
+  const { seen } = world(on);
+  const writes = stateWrites(on, "submitted");
+  const outbox = newThreadMessage(on);
+  await start($);
+  for (let i = 0; i < 200 && !outbox.includes("ack 7"); i++) await wait(10);
+  await wait(30);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+  // Written before the message is submitted: what a reload of the module finds.
+  expect(writes).toContainEqual(SUBMITTED_NEW_THREAD);
+  const acked = {
+    ...SUBMITTED_NEW_THREAD,
+    value: { ...SUBMITTED_NEW_THREAD.value, ids: [] },
+  };
+  expect(writes.at(-1)).toEqual(acked);
+  await newThreadRow($);
+  expect(writes.at(-1)).toEqual({
+    ...acked,
+    value: { ...acked.value, texts: [] },
+  });
+});
+
+test("a message submitted before a reload of the module, whose row comes after it, still gets its context and keeps its New thread mark", async ($, on) => {
+  const { store } = world(on);
+  const session = mock.session(on);
+  leftByEarlierLoad(on, "submitted", SUBMITTED_NEW_THREAD);
+  const outbox = newThreadMessage(on);
+  await start($);
+  // The reloaded module's follower is printed the message, which the earlier one submitted.
+  for (let i = 0; i < 200 && !outbox.includes("ack 7"); i++) await wait(10);
+  expect(outbox).toEqual(["ack 7"]);
+  await newThreadRow($);
+  const notes = session
+    .appended()
+    .filter((r) => r.door === "note")
+    .map((r) =>
+      r.message.content
+        .map((c) => (c as unknown as { text: string }).text)
+        .join("\n"),
+    );
+  expect(notes).toHaveLength(1);
+  expect(notes[0]).toContain("New thread button");
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  type Kept = { unfiled?: { text: string; newThread?: number }[] };
+  expect((store.get(`book:${ID}`) as Kept).unfiled).toEqual([
+    expect.objectContaining({ text: "Sort the photos by date", newThread: 7 }),
+  ]);
 });
 
 test("a message the browser queued reaches Claude with the context a typed prompt gets, as a row its turn carries", async ($, on) => {
@@ -4074,7 +4398,7 @@ test("a message the browser queued reaches Claude with the context a typed promp
     );
   expect(notes).toHaveLength(1);
   const [threads, diffs] = notes[0];
-  expect(threads).toContain("[threads] Open threads: [[main]]");
+  expect(threads).toContain("[threads] Open threads: [[db]] Cache store.");
   expect(threads).toContain("[[db]] Cache store");
   expect(threads).toContain("q1 in [[db]]: Which store?");
   expect(threads).toContain("under [[db]]");
@@ -4413,7 +4737,7 @@ test("a browser message that joins the running turn is filed at the row that bri
         .join("\n"),
     );
   expect(notes).toHaveLength(1);
-  expect(notes[0]).toContain("[threads] Open threads: [[main]]");
+  expect(notes[0]).toContain("[threads] Open threads: [[db]] Cache store.");
   expect(notes[0]).toContain("q1 in [[db]]");
   // Sent before Claude opened the thread and asked q1, it says so.
   expect(notes[0]).toContain(
@@ -4751,9 +5075,11 @@ test("the text Claude Code shows in place of a reply when a request fails is no 
     },
   } as never);
   await $.classic.StopFailure({ error: "authentication_failed" } as never);
-  expect(
-    (await $.classic.Stop({ stop_hook_active: false } as never)).block,
-  ).toBeUndefined();
+  // The stop check asks only to file the user's message, not the stand-in.
+  const stop = (await $.classic.Stop({ stop_hook_active: false } as never))
+    .block;
+  expect(stop).toContain("- “Carry on”");
+  expect(stop).not.toContain("Login reached");
   const kept = store.get(`book:${ID}`) as {
     messages: { uuid?: string }[];
     turn: { untagged: unknown[] };
@@ -4821,4 +5147,356 @@ test("the ask tool reopens a settled question only with reopen: true", async ($,
     await $.tool.call({ ...again, reopen: true } as never),
   );
   expect(twice).toContain("q1 is open: revise it without reopen");
+});
+
+test("a thread blocked on background work is unblocked when its notification comes, when its subagent stops, or when a turn's end no longer lists it", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "Bash" },
+    async () =>
+      ({
+        result: {
+          stdout: "",
+          stderr: "",
+          interrupted: false,
+          backgroundTaskId: "b7k2",
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: "a9f3",
+          description: "Review",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  const { seen } = world(on);
+  let agents: unknown[] = [];
+  on("agent.list", async () => ({ value: agents }) as never);
+  on("turn.complete", async () => ({ text: "" }));
+  const logged: string[] = [];
+  on("ui.log", async ($, e) => {
+    logged.push(String(e.text));
+    return { value: undefined } as never;
+  });
+  await start($);
+  const thread = async (args: object) =>
+    JSON.stringify(
+      await $.tool.call({ tool: "mcp__threads__thread", ...args } as never),
+    );
+  await $.tool.call({
+    tool: "Bash",
+    command: "make test",
+    description: "Run the test suite",
+    run_in_background: true,
+  } as never);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Review",
+    prompt: "Review it.",
+    run_in_background: true,
+  } as never);
+  // A subagent's own background command is not the main conversation's.
+  await $.tool.call({
+    tool: "Bash",
+    command: "make",
+    description: "Sub",
+    agentId: "a9f3",
+  } as never);
+  for (const id of ["tests", "review", "docs"])
+    await thread({ id, title: id, summary: `The ${id}.`, status: "Starting." });
+  expect(await thread({ id: "tests", blocked_by: ["b7k2"] })).toContain(
+    'Blocked on \\"Run the test suite\\"',
+  );
+  expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
+    "Updated [[review]]",
+  );
+  expect(await thread({ id: "docs", blocked_by: ["c1"] })).toContain(
+    "no running background task or scheduled job c1",
+  );
+  // The command's notification ends it: the notification's prompt says to take the thread up.
+  await $.prompt.submit({
+    text: "<task-notification>\n<task-id>b7k2</task-id>\n<status>completed</status>\n</task-notification>",
+    origin: { kind: "task-notification" },
+  } as never);
+  expect(seen.contexts.at(-1)?.join("\n")).toContain(
+    'Unblocked threads: [[tests]] (the background task "Run the test suite" completed)',
+  );
+  // A subagent that stops while its own background work runs is notified as completed, but the engine
+  // lists it as waiting: it has not ended.
+  agents = [
+    {
+      id: "a9f3",
+      description: "Review",
+      type: "general-purpose",
+      status: "waiting",
+    },
+  ];
+  await $.prompt.submit({
+    text: '<task-notification>\n<task-id>a9f3</task-id>\n<status>completed</status>\n<summary>Agent "Review" is waiting on its own background work</summary>\n</task-notification>',
+    origin: { kind: "task-notification" },
+  } as never);
+  expect(seen.contexts.at(-1)?.join("\n")).not.toContain("[[review]] (");
+  expect(await thread({ id: "review", status: "Reading." })).toContain(
+    "blocked_by",
+  );
+  // The subagent's turn ends while it still runs, then it completes.
+  agents = [
+    {
+      id: "a9f3",
+      description: "Review",
+      type: "general-purpose",
+      status: "running",
+    },
+  ];
+  await $.turn.complete({
+    turnId: "sub-1",
+    agentId: "a9f3",
+    reason: "answer",
+    answer: "",
+  } as never);
+  agents = [
+    {
+      id: "a9f3",
+      description: "Review",
+      type: "general-purpose",
+      status: "completed",
+    },
+  ];
+  await $.turn.complete({
+    turnId: "sub-2",
+    agentId: "a9f3",
+    reason: "answer",
+    answer: "",
+  } as never);
+  const stop = await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [],
+  } as never);
+  expect(JSON.stringify(stop)).toContain(
+    '[[review]]: unblocked (the background task \\"Review\\" completed)',
+  );
+  expect(JSON.stringify(stop)).toContain("[[tests]]");
+  expect(logged.filter((t) => /background|subagents/.test(t))).toEqual([]);
+});
+
+test("a turn's end ends the background work it no longer lists, and unblocks what waited on it", async ($, on) => {
+  world(on);
+  await start($);
+  await $.classic.Stop({
+    stop_hook_active: true,
+    background_tasks: [
+      {
+        id: "m4",
+        type: "monitor",
+        status: "running",
+        description: "Watch the deploy",
+      },
+    ],
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ship",
+    title: "Ship",
+    summary: "Ship it.",
+    blocked_by: ["m4"],
+  } as never);
+  const stop = await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [],
+  } as never);
+  expect(JSON.stringify(stop)).toContain(
+    '[[ship]]: unblocked (the background task \\"Watch the deploy\\" ended)',
+  );
+});
+
+test("a thread blocked on a cron job, the pending wakeup or another session is unblocked when it fires, ends or sends", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "CronCreate" },
+    async () =>
+      ({
+        result: {
+          id: "c41a",
+          humanSchedule: "Feb 28 2:30pm",
+          recurring: false,
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "ScheduleWakeup" },
+    async () =>
+      ({
+        result: {
+          scheduledFor: 1_000_000,
+          clampedDelaySeconds: 600,
+          wasClamped: false,
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "CronDelete" },
+    async () => ({ result: { id: "c41a" } }) as never,
+  );
+  const { seen } = world(on);
+  const logged: string[] = [];
+  on("ui.log", async ($, e) => {
+    logged.push(String(e.text));
+    return { value: undefined } as never;
+  });
+  await start($);
+  const thread = async (args: object) =>
+    JSON.stringify(
+      await $.tool.call({ tool: "mcp__threads__thread", ...args } as never),
+    );
+  for (const id of ["deploy", "ci", "api"])
+    await thread({ id, title: id, summary: `The ${id}.`, status: "Starting." });
+  await $.tool.call({
+    tool: "CronCreate",
+    cron: "30 14 28 2 *",
+    prompt: "Check the deploy.",
+    recurring: false,
+  } as never);
+  await $.tool.call({
+    tool: "ScheduleWakeup",
+    delaySeconds: 600,
+    prompt: "Check the CI run.",
+    reason: "watching the CI run",
+  } as never);
+  expect(await thread({ id: "deploy", blocked_by: ["c41a"] })).toContain(
+    'Blocked on \\"Check the deploy.\\"',
+  );
+  await thread({ id: "ci", blocked_by: ["wakeup"] });
+  await thread({ id: "api", blocked_by: ["session:docs-site"] });
+  // Background work at the turn's end leaves the scheduled jobs be; the engine still lists them.
+  await $.classic.Stop({
+    stop_hook_active: true,
+    background_tasks: [],
+    session_crons: [
+      {
+        id: "c41a",
+        schedule: "30 14 28 2 *",
+        recurring: false,
+        prompt: "Check the deploy.",
+      },
+      {
+        id: "w1",
+        schedule: "40 14 28 2 *",
+        recurring: false,
+        prompt: "Check the CI run.",
+      },
+    ],
+  } as never);
+  await $.prompt.submit({
+    text: "Check the deploy.",
+    origin: { kind: "scheduled-trigger" },
+    // Claude Code marks a firing, and another session's message, as the engine's own.
+    isMeta: true,
+  } as never);
+  const fired = seen.contexts.at(-1)?.join("\n") ?? "";
+  expect(fired).toContain(
+    'Unblocked threads: [[deploy]] (the scheduled job \\"Check the deploy.\\" fired)'.replace(
+      /\\"/g,
+      '"',
+    ),
+  );
+  expect(fired).not.toContain("[[ci]] (");
+  await $.prompt.submit({
+    text: '<cross-session-message from="uds:/tmp/p.sock" from-name="docs-site" from-mode="prompting">\nThe docs are up.\n</cross-session-message>',
+    origin: { kind: "peer", name: "docs-site" },
+    isMeta: true,
+  } as never);
+  expect(seen.contexts.at(-1)?.join("\n")).toContain(
+    "[[api]] (a message came from the session docs-site)",
+  );
+  // Another prompt of the engine's gets no threads context.
+  const before = seen.contexts.length;
+  await $.prompt.submit({
+    text: "The session was idle.",
+    origin: { kind: "unclassified" },
+    isMeta: true,
+  } as never);
+  expect(seen.contexts.slice(before).flat().join("\n")).not.toContain(
+    "[threads]",
+  );
+  // Gone from the engine's list, the wakeup has ended.
+  const stop = await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [],
+    session_crons: [],
+  } as never);
+  expect(JSON.stringify(stop)).toContain(
+    '[[ci]]: unblocked (the scheduled job \\"watching the CI run\\" ended)',
+  );
+  expect(logged.filter((t) => /scheduled|session|background/.test(t))).toEqual(
+    [],
+  );
+});
+
+test("an update that came as narration is told on the next tool result and holds the turn's end until reply text comes; a subagent's end is never held", async ($, on) => {
+  on("tool.call", { tool: "Bash" }, async () => ({ result: "done" }) as never);
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "build",
+    title: "Build",
+    status: "Building.",
+  } as never);
+  await prompt($, "[[build]] go", "u1");
+  // Ordinary thinking has no text; a narration's signature names its kind.
+  const head = (kind: string) =>
+    btoa(
+      `\x08\x04\x12\x40\x0a\x11\x08\x24\x18\x02\x38\x01\x42${String.fromCharCode(kind.length)}${kind}\x12\x0cABCDEFGHIJKLMNOPQRSTUVWXYZ`,
+    );
+  for (const [uuid, thinking, kind] of [
+    ["t1", "", "thinking"],
+    ["t2", "The build is out; press Reload on the page.", "narration"],
+  ])
+    await $.session.append({
+      message: {
+        type: "assistant",
+        role: "assistant",
+        content: [{ type: "thinking", thinking, signature: head(kind) }],
+      },
+      door: "response",
+      origin: { kind: "model", model: "claude-opus-5-5" },
+      uuid,
+    } as never);
+  const ran = await $.tool.call({ tool: "Bash", command: "true" } as never);
+  expect(JSON.stringify(ran)).toContain("came as narration");
+  expect(JSON.stringify(ran)).toContain("press Reload on the page");
+  const again = await $.tool.call({ tool: "Bash", command: "true" } as never);
+  expect(JSON.stringify(again)).not.toContain("narration");
+  // A subagent's end is not the main conversation's.
+  expect(
+    (await $.classic.Stop({ stop_hook_active: false, agent_id: "a1" } as never))
+      .block,
+  ).toBeUndefined();
+  const held = await $.classic.Stop({ stop_hook_active: false } as never);
+  expect(held.block).toContain(
+    "- “The build is out; press Reload on the page.”",
+  );
+  await reply(
+    $,
+    "[[build]]\nThe build is out: press Reload on the page.",
+    "r1",
+  );
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "build",
+    close: "Built.",
+  } as never);
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toBeUndefined();
 });

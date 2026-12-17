@@ -145,6 +145,16 @@ npx prettier --check .
   contents, so a browser never keeps an old copy. The folder's own `.prettierrc`
   sets `requirePragma`, so Prettier leaves the files alone from any working
   directory; the root `.prettierignore` alone covers only runs from the root.
+- A thread can be blocked on the main conversation's background work by the
+  task's id. Checked on Claude Code 2.1.348: a background command's result
+  carries `backgroundTaskId`, a background subagent's `agentId` with status
+  `async_launched`, a workflow's `taskId`, a monitor's `taskId`; the Stop hook's
+  `background_tasks` lists each task in flight with the same `id`; a task's
+  notification is a prompt of origin `task-notification` holding `<task-id>` and
+  `<status>`; a background subagent's report is a meta prompt of origin `peer`,
+  which the plugin gives no context, so the stop check tells Claude of a thread
+  it unblocked. `threads/tests/live/background_block.py` checks this against the
+  installed Claude Code.
 - Claude Code puts the plugin's name before each line of `$.ui.log` in the
   transcript (`threads: …`, checked on Claude Code 2.1.332), so a logged text
   does not start with it.

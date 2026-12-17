@@ -1,14 +1,14 @@
 # Live checks and the threads server
 
 A live check that loads the threads plugin, `filter_view.py`,
-`midturn_command.py` and `reload_button.py`, starts its Claude Code session with
-`THREADS_PORT` set to a scratch port (`live_server.py`), so the session's
-threads server runs there and the run never reaches the server on 7402 that your
-own sessions use. When it ends, it stops the scratch server and checks that the
-server on 7402 has the version and process it had before the run; if not, the
-run fails. It only reads 7402, with `GET /api/version`. Another session that
-starts a newer threads during the run also changes that server, and fails the
-check too.
+`midturn_command.py`, `reload_button.py` and `background_block.py`, starts its
+Claude Code session with `THREADS_PORT` set to a scratch port
+(`live_server.py`), so the session's threads server runs there and the run never
+reaches the server on 7402 that your own sessions use. When it ends, it stops
+the scratch server and checks that the server on 7402 has the version and
+process it had before the run; if not, the run fails. It only reads 7402, with
+`GET /api/version`. Another session that starts a newer threads during the run
+also changes that server, and fails the check too.
 
 # Live filter check
 
@@ -136,6 +136,39 @@ that show it joining the turn as text, and, with `--plugin`, whether the toast
 showed. Exit 0 means the command waited and ran once, with no toast; 1 means the
 engine or the plugin did something else, so the plugin's route and
 `docs/reference.md` need updating; 2 means the run itself failed.
+
+# Live background block check
+
+`background_block.py` checks that a thread blocked on background work is
+unblocked when the work ends, and that Claude is told so, against the real
+engine: what a tool call's result holds, which prompt a task's notification
+arrives as, and what each turn's end lists as still in flight. It loads the
+threads plugin and asks Claude for one turn that opens two threads, starts a
+background command (`sleep 15`) and a background subagent, and blocks one thread
+on each by the id its tool's result gave. Once both have ended, it reads the
+session's transcript for the thread tool's answers, which name each task by its
+description, and for what told Claude that each thread is unblocked: the context
+of the task notification's prompt, or the check at a turn's end.
+
+Checked against Claude Code 2.1.348: a background command's notification arrives
+as a prompt of its own, which carries the context; a background subagent's
+report arrives as a prompt the plugin gives no context, so the check at the end
+of that turn tells Claude.
+
+It needs `tmux` and a working `claude` on the `PATH`, and spends a few small
+turns of your usage, on Sonnet by default: Claude on Haiku often skips a step or
+unblocks a thread itself. Even so, a failed run prints the thread tool's
+answers, to tell a step Claude skipped from a fault of the plugin's. It writes
+to `/tmp/background-block-scratch` and `projects/-tmp-background-block-scratch`
+under the Claude Code config folder, and removes both, and any plugin store the
+run made, when it ends, unless you pass `--keep`.
+
+```
+python3 -I threads/tests/live/background_block.py [--plugin DIR] [--model MODEL] [--keep]
+```
+
+Exit 0 means both threads were blocked and then unblocked with Claude told; 1
+means something else happened; 2 means the run itself failed.
 
 # Web page fixture
 

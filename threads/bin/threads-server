@@ -23,7 +23,7 @@ plugin version or a newer one runs (one of a lower version makes way for it),
 then prints each entry the outbox holds for the session as a line of
 JSON, once, until it is killed: {"id": n, "text": ..., "at": ms} for a message
 (with "answered": [{"id": "q3", "picks": [...], ...}] when the page built it
-from cards),
+from cards, and "newThread": true when the person started a thread with it),
 {"id": n, "kind": "read", "ids": [...]} for entries the person read, {"id": n,
 "kind": "draft", "question": "q3", "draft": {...} or null} for an answer drafted
 or cleared on a card, {"id": n, "kind": "discarded", "text": ...} for a message
@@ -75,7 +75,7 @@ the session's shared folder (the first LOG_CAP bytes, then the last TAIL_KEEP), 
   GET /api/s/<session id>/raw/<path>      a file of the shared folder itself: an image or a video (with byte ranges), or a download
   GET /api/s/<session id>/runs            the commands the page ran in the session, newest first, each with the end of its log
   GET /events               server-sent events: what changed of each session (book, row, drafts, outbox, transcript, runs)
-  POST /s/<id>/messages     queue {"text": ..., "answered"?: [...]} for the session's agent
+  POST /s/<id>/messages     queue {"text": ..., "answered"?: [...], "newThread"?: true} for the session's agent
   POST /s/<id>/reload       queue /reload-plugins, run in the session once it is idle
   POST /s/<id>/interrupt    queue an interrupt: the session's hooks stop its running turn, so that its queued messages go in
   POST /s/<id>/read         queue {"ids": [...]}: the person read these entries
@@ -1074,8 +1074,11 @@ class Web(http.server.ThreadingHTTPServer):
 
     @staticmethod
     def has_threads(book):
-        """A session that only has main has nothing to list once it ends."""
-        return len(book['threads']) > 1 or bool(book.get('questions'))
+        """A session with no thread and no question has nothing to list once it ends. A book may hold a
+        thread for the session as a whole, main, that Claude never gave a status: that one alone counts
+        as none."""
+        return any(t['id'] != 'main' or t.get('state') or t.get('status') == 'closed'
+                   for t in book['threads']) or bool(book.get('questions'))
 
     def transcribed(self):
         """The sessions that have a transcript, read again at most every TRANSCRIBED_SECONDS."""
@@ -1350,7 +1353,11 @@ class Page(http.server.BaseHTTPRequestHandler):
             cards = body.get('answered')
             if cards is not None and not is_cards(cards):
                 return self.send(400, 'text/plain', b'Give answered as a list of {"id": "q3", "picks": [...], "note": ..., "notes": {...}}')
-            return self.json(outbox.add(session, text, **({'answered': cards} if cards else {})))
+            # The first message of a thread the person started on the page: Claude opens and names it.
+            new_thread = body.get('newThread', False)
+            if not isinstance(new_thread, bool):
+                return self.send(400, 'text/plain', b'Give newThread as true or false')
+            return self.json(outbox.add(session, text, **({'answered': cards} if cards else {}), **({'newThread': True} if new_thread else {})))
         if parts[2:] == ['read']:
             ids = body.get('ids') if isinstance(body, dict) else None
             if not isinstance(ids, list) or not 0 < len(ids) <= MAX_IDS or not all(type(i) is int for i in ids):

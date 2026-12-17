@@ -177,7 +177,7 @@ async function play(layout) {
   const drafts = new Map();
   let working = false;
   const bookOf = (id) => {
-    if (!books.has(id)) books.set(id, M.emptyBook(now));
+    if (!books.has(id)) books.set(id, M.emptyBook());
     return books.get(id);
   };
   // Each write of the store counts up, and the session's book carries the count, so that the runner can
@@ -218,6 +218,7 @@ async function play(layout) {
       uuid,
       message: { role: "user", content: text },
     });
+    return uuid;
   }
   let toolCount = 0;
   function tool(s, name, input, fn) {
@@ -355,7 +356,10 @@ async function play(layout) {
           ),
         );
         books.set(S.id, M.noteQueued(bookOf(S.id), m.text, now));
-        personSays(S, m.text);
+        const uuid = personSays(S, m.text);
+        // A message started with New thread keeps the outbox id the page knows it by, as the hooks keep it.
+        if (m.newThread === true)
+          books.set(S.id, M.markNewThread(bookOf(S.id), uuid, m.id));
         working = true;
       }
     }

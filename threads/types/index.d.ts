@@ -17,8 +17,9 @@ export type Message = {
   uuid?: string;
   // The threads that hold it.
   threads: string[];
-  // The threads it was sent or written under (main for an untagged message of the user's). In a thread
-  // Claude filed it under as well, it shows as from these.
+  // The threads it was sent or written under: none for a message of the user's that opened with no tag, or
+  // one from elsewhere, which are in a thread only once Claude filed them there. In a thread Claude filed
+  // it under as well, it shows as from these.
   home: string[];
   // The questions whose subthreads hold it as well as their threads: a section tagged [[q3]], a message
   // answering q3, or one Claude filed under q3.
@@ -31,6 +32,9 @@ export type Message = {
   // The user has seen it (opened a thread or subthread holding it, or marked its transcript row read),
   // or marked it unread again; absent, they have not.
   read?: boolean;
+  // The user started a thread with it from the page: the id the page's outbox gave it, by which the page
+  // finds the thread Claude opened for it.
+  newThread?: number;
 };
 
 // What happened to a thread, which its history shows as an event. "reopened" is the thread tool's,
@@ -89,10 +93,12 @@ export type Thread = {
   // How many times its status was set or confirmed while it was idle since it was last tagged: each
   // makes it stay quiet for longer before it is idle again. A tag clears it.
   reviews?: number;
-  // The threads and questions it waits on, as ids (`parser`, `q12`): while any of them is open, its
-  // status is derived from them (derivedStatus). Cleared once the last of them closes or is settled.
+  // The threads, questions and background tasks it waits on, as ids (`parser`, `q12`, a task's id):
+  // while any of them is open or running, its status is derived from them (derivedStatus). Cleared once
+  // the last of them closes, is settled or ends.
   blockedBy?: string[];
-  // What unblocked it (its last blocker closing or being settled), until Claude next changes or tags it.
+  // What unblocked it (its last blocker closing, being settled or ending), until Claude next changes or
+  // tags it.
   unblocked?: string;
   // The latest compaction's `before` when Claude last recalled the thread: it was caught up since.
   recalled?: number;
@@ -227,6 +233,24 @@ export type Turn = {
   typed?: { text: string; turn: number }[];
   // The user's messages of the turn, by id, which Claude may file under other threads too.
   loose?: number[];
+  // The turn's ends the stop check refused since Claude's last tool call: at QUIET_STOPS, the turn ends.
+  quietStops?: number;
+  // Updates to the user that came as narration (a thinking block the terminal shows as Claude's message)
+  // with no reply text after them, which no thread holds; `told` once a tool result has said so.
+  narrated?: (Piece & { told?: true })[];
+};
+
+export type BackgroundTask = {
+  id: string;
+  // What its tool call said it does (the call's description, or the workflow's name).
+  description: string;
+  // How it ended (`completed`, `failed`, `killed`, `fired`, `deleted`, `stopped`, or `ended` when it was
+  // found gone), once it has.
+  ended?: string;
+  // A scheduled job's: a cron job by the id CronCreate gives, or the session's pending wakeup
+  // (ScheduleWakeup), by the id `wakeup`. Its prompt is the text it submits when it fires; a recurring
+  // one goes on after each firing.
+  scheduled?: { prompt: string; recurring: boolean };
 };
 
 export type Book = {
@@ -249,6 +273,10 @@ export type Book = {
   // The latest compaction: the id the next entry took when it came, and the messages from before it that
   // the compacted conversation kept. Absent, the session was never compacted.
   compacted?: { before: number; kept: number[] };
+  // The main conversation's background work that a thread can be blocked on: background commands,
+  // monitors, workflows and subagents, by the id their tool's result gives. Those still running, and
+  // the latest that ended.
+  tasks?: BackgroundTask[];
   // The latest messages that came from elsewhere, not filed under any thread yet, each with the entry id
   // it took when it came: filed, it goes into each thread's history at that place.
   relayed?: {
@@ -257,6 +285,16 @@ export type Book = {
     at: number;
     uuid?: string;
     source: string;
+  }[];
+  // The latest messages of the user's that opened with no tag and that no thread holds yet, each with the
+  // entry id it took when it came: filed, it goes into each thread's history at that place.
+  unfiled?: {
+    id: number;
+    text: string;
+    at: number;
+    uuid?: string;
+    // As a message's newThread: the outbox id of a message the user started a thread with.
+    newThread?: number;
   }[];
 };
 
@@ -293,6 +331,16 @@ export type View = {
 // that the compaction did not keep are not rows of the main view this process draws.
 export type Boot = { isSet?: true; before: number; kept: number[] };
 
+// A message the outbox follower submitted, kept until the row that brings it in comes: its outbox id,
+// its text, the time the person sent it, and its outbox id again when the person started a new thread
+// with it.
+export type SubmittedText = {
+  id: number;
+  text: string;
+  sent?: number;
+  newThread?: number;
+};
+
 // What every transcript row draws from besides its own messages, kept apart from the book: a row's
 // drawing reads its state whole on every draw, and the book is large. The threads' ids in the book's
 // order, the thread of each question, and, when this process draws no rows for some entries from before
@@ -313,8 +361,13 @@ declare module "claude-code" {
       view: Shaped<View>;
       boot: Shaped<Boot>;
       drafts: Shaped<Record<string, Draft>>;
-      // The outbox messages this session submitted and has not acked, by entry id.
-      submitted: Shaped<{ session: string; ids: number[] }>;
+      // The outbox messages this session submitted and has not acked, by entry id, and each submitted
+      // message whose row has not come yet (a record without `texts` holds none).
+      submitted: Shaped<{
+        session: string;
+        ids: number[];
+        texts?: SubmittedText[];
+      }>;
       // Counts the list's age ticks; its value means nothing.
       tick: Shaped<number>;
       // The questions whose rows the filtered main view has on screen, by id.
