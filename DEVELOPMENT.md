@@ -129,6 +129,13 @@ npx prettier --check .
 
 ## threads
 
+- The instructions (`SECTION` in `threads/hooks/register.tsx`), the tool
+  descriptions, the tool results and the refusals share their terms through
+  constants in `threads/hooks/model.ts` (`REPLY_TEXT`, `TURN_MESSAGES`,
+  `SEVERAL`, `NARRATION_RULE`), so a rule reads the same everywhere. A new check
+  of a turn's end states its rule in `SECTION` first: the test of `RULE_STATED`
+  in `register.test.tsx` names the sentence for each kind of check, and does not
+  compile until a new kind has one.
 - The web page's diagrams and math come from libraries kept in
   `threads/web/vendor/` as their authors publish them, each with its license:
   Mermaid 12.4.0 (`mermaid/mermaid.min.js`, from the npm package's `dist/`) and
@@ -151,10 +158,28 @@ npx prettier --check .
   `async_launched`, a workflow's `taskId`, a monitor's `taskId`; the Stop hook's
   `background_tasks` lists each task in flight with the same `id`; a task's
   notification is a prompt of origin `task-notification` holding `<task-id>` and
-  `<status>`; a background subagent's report is a meta prompt of origin `peer`,
-  which the plugin gives no context, so the stop check tells Claude of a thread
-  it unblocked. `threads/tests/live/background_block.py` checks this against the
-  installed Claude Code.
+  `<status>`; a background subagent's report is a meta prompt of origin `peer`
+  framed as `<agent-message from="<agent id>">` (another session's message is
+  framed as `<cross-session-message>`), or, while a turn runs, a
+  `queued_command` attachment with that origin. Its transcript row's origin
+  names `senderTaskId`, but the origin a hook gets does not (checked on Claude
+  Code 2.1.346), so the plugin reads the frame. SendMessage that resumes a
+  subagent returns `resumedAgentId` and no launch status, and a subagent can
+  also run again from the agents view or when the engine wakes it, so before a
+  `blocked_by` names a task the book holds as ended, or an id the book holds
+  nothing for, the plugin reads `$.agent.list`. ScheduleWakeup is for `/loop`
+  mode only, so a refusal that suggests a way to wait names CronCreate or a
+  background command instead.
+- Every `$.state.get` of one dispatch reads the state as it stood at one moment,
+  so a hook's read of the book's head can be older than a write that landed
+  meanwhile. A book in pieces is written into a bank that neither the head it
+  read nor the module copy's own last landed head names (three banks a copy), a
+  read never replaces the cached book with one whose state version is lower, and
+  a mark beside each bank's pieces names the write that set them, so pieces read
+  at another moment fail to join. The overlapping-write test in
+  `register.test.tsx` fakes a dispatch that reads an older moment.
+  `threads/tests/live/background_block.py` checks the launch and end shapes
+  against the installed Claude Code.
 - Claude Code puts the plugin's name before each line of `$.ui.log` in the
   transcript (`threads: …`, checked on Claude Code 2.1.332), so a logged text
   does not start with it.

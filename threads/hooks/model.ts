@@ -2185,7 +2185,9 @@ const findQuoted = (
   }
   if (matches.length === 0)
     return {
-      refusal: `No ${prompts ? "message of the user's" : "message or reply section"} in any thread holds "${quote}". Quote its words exactly as they were written.`,
+      refusal: prompts
+        ? `No message of the user's in any thread holds "${quote}". Quote its words exactly as they were written.`
+        : `No message or reply section in any thread holds "${quote}", nor any of the ${(book.relayed ?? []).length} messages from other sessions and subagents kept for filing. Quote its words exactly as they were written.`,
     };
   // Several hold the words when the user sent the same text again: the one this turn holds is meant, else
   // the one no thread holds yet.
@@ -2435,8 +2437,40 @@ export type ThreadArgs = {
 
 const isQuestionId = (id: string) => /^q\d+$/.test(id);
 
-const taskOf = (book: Book, id: string): BackgroundTask | undefined =>
+export const taskOf = (book: Book, id: string): BackgroundTask | undefined =>
   (book.tasks ?? []).find((x) => x.id === id);
+
+// A subagent whose report came back, in words: by the description it was started with, when the book has it.
+export const subagentSource = (book: Book, id: string): string => {
+  const said = id === "" ? undefined : taskOf(book, id)?.description?.trim();
+  return said ? `the subagent "${said}"` : "a subagent";
+};
+
+// The words of a message from elsewhere without the frame Claude Code puts around them: the body its origin
+// carries, else what its <cross-session-message> or <agent-message> tags hold, else the text as it came. A
+// subagent's report also loses the notice before it (up to "The report follows:") and the indent Claude Code
+// gives each of its lines.
+export const relayedBody = (origin: object, text: string): string => {
+  const given = (origin as { body?: unknown }).body;
+  let body =
+    typeof given === "string" && given.trim() !== ""
+      ? given
+      : (/<(cross-session-message|agent-message)\b[^>]*>\n?([\s\S]*?)\n?<\/\1>/.exec(
+          text,
+        )?.[2] ?? text);
+  const notice = /^\[Subagent hand-back\][^\n]*The report follows:\n/.exec(
+    body,
+  );
+  if (notice !== null) {
+    const lines = body.slice(notice[0].length).split("\n");
+    body = (
+      lines.every((l) => l === "" || l.startsWith("  "))
+        ? lines.map((l) => l.slice(2))
+        : lines
+    ).join("\n");
+  }
+  return body;
+};
 
 // Another Claude session, as a blocker: `session:` and the name it goes by, as ListAgents prints it.
 export const SESSION_BLOCKER = "session:";
@@ -2445,7 +2479,7 @@ const sessionNameOf = (id: string) =>
 
 // What an id in blocked_by names: a question (q12), else another session (session:name), else a thread
 // of that id, else a background task or scheduled job of that id, else a thread that does not exist.
-const blockerKind = (
+export const blockerKind = (
   book: Book,
   id: string,
 ): "question" | "thread" | "task" | "session" =>
@@ -2542,7 +2576,7 @@ const blockedByProblem = (
     } else if (blockerKind(book, x) === "task") {
       const task = taskOf(book, x)!;
       if (task.ended !== undefined)
-        return `The ${task.scheduled ? "scheduled job" : "background task"} ${x} (${taskName(task, true)}) ended already (${task.ended}).`;
+        return `The ${task.scheduled ? "scheduled job" : "background task"} ${x} (${taskName(task, true)}) ended already (${task.ended}): what it was for is done or its result is in. Take the thread up now, or block it on what it waits for next.`;
     } else {
       if (x === id) return `[[${id}]] cannot be blocked on itself.`;
       const t = threadOf(book, x);
@@ -2814,6 +2848,9 @@ export const startedTask = (
       description: text(call.reason) ?? "the scheduled wakeup",
       scheduled: { prompt: prompt ?? "", recurring: false },
     };
+  // A subagent resumed with SendMessage runs again, under the description it was started with.
+  if (call.tool === "SendMessage" && text(r.resumedAgentId) !== undefined)
+    return { id: text(r.resumedAgentId)!, description: "" };
   const launched =
     r.status === "async_launched" || r.status === "remote_launched";
   const id =
@@ -2980,10 +3017,22 @@ export const changeThread = (
   const longOutcome =
     args.close === undefined ? undefined : lengthProblem("outcome", args.close);
   if (longOutcome !== undefined) return fail(longOutcome);
-  const blockedBy =
+  const named =
     args.blockedBy === undefined
       ? undefined
       : [...new Set(args.blockedBy.map((x) => x.trim()).filter(Boolean))];
+  // Background work that ended already is left out when the call names other blockers as well: the
+  // thread is blocked on the rest, and the result says that the ended work's result is in. Named alone,
+  // it is refused.
+  const ended = (named ?? []).filter(
+    (x) =>
+      blockerKind(book, x) === "task" && taskOf(book, x)?.ended !== undefined,
+  );
+  const blockedBy =
+    named === undefined || ended.length === named.length
+      ? named
+      : named.filter((x) => !ended.includes(x));
+  const leftOut = blockedBy === named ? [] : ended;
   if (blockedBy !== undefined) {
     const blockProblem = blockedByProblem(book, id, blockedBy, args);
     if (blockProblem !== undefined) return fail(blockProblem);
@@ -3066,7 +3115,7 @@ export const changeThread = (
     args.close === undefined &&
     (existing === undefined || existing.isUntitled)
   )
-    message += ` If messages of the user's led to it, file them under it: mcp__threads__file with prompts: true when this turn holds one message of the user's, or with quote for each one it is about.`;
+    message += ` If messages of the user's led to it, file them under it: mcp__threads__file with prompts: true when this turn holds one message of the user's (${TURN_MESSAGES}), or with quote for each one it is about.`;
   if (args.close !== undefined) {
     const left = openQuestions(b, id);
     if (left.length > 0)
@@ -3081,6 +3130,10 @@ export const changeThread = (
             blockedBy.map((x) => blockerRef(b, x)),
           )}" until they are done; then you are told to take it up.`
         : ` It is no longer blocked: set its status now, to what is happening on it, or close it.`;
+  for (const x of leftOut) {
+    const task = taskOf(b, x)!;
+    message += ` It is not blocked on the ${task.scheduled ? "scheduled job" : "background task"} ${x} (${taskName(task, true)}), which ended already (${task.ended}): what it was for is done or its result is in, so take that up now.`;
+  }
   // A status change may bring a verb into use or end one's use: the verbs' color slots follow.
   b = {
     ...b,
@@ -3662,8 +3715,8 @@ export const promptContext = (
   if (isPersons)
     lines.push(
       refs.threads.length > 0
-        ? `The user filed ${named.replace(/^The/, "the")} under ${tagList(refs.threads)}. If it is about other threads too, file it there as well (mcp__threads__file with prompts: true; with quote and words from it, when the turn holds other messages of the user's or for an earlier one).`
-        : `${named} has no tag, so it is in no thread yet. File it under each thread it is about with mcp__threads__file and prompts: true (with quote and words from it, when the turn holds other messages of the user's), opening a thread for it first when none fits, before the turn ends.`,
+        ? `The user filed ${named.replace(/^The/, "the")} under ${tagList(refs.threads)}. If it is about other threads too, file it there as well (mcp__threads__file with prompts: true; with quote and words from it, ${SEVERAL}, or for an earlier one).`
+        : `${named} has no tag, so it is in no thread yet. File it under each thread it is about with mcp__threads__file and prompts: true (with quote and words from it, ${SEVERAL}), opening a thread for it first when none fits, before the turn ends.`,
     );
   if (refs.subs.length > 0)
     lines.push(
@@ -3727,8 +3780,10 @@ const unfiledThisTurn = (book: Book): Piece[] => {
   return (book.unfiled ?? []).filter((m) => turn.has(m.id));
 };
 
-// The stop check's turn ends in a row: QUIET_STOPS turn ends with no tool call between them end the turn
-// whatever is left. A refused turn end counts one; a tool call of the main conversation clears the count.
+// The stop check's turn ends in a row: QUIET_STOPS turn ends with no tool call that ran between them end
+// the turn whatever is left. A refused turn end counts one; a tool call of the main conversation that ran
+// clears the count, and one that a hook refused leaves it, so that a turn whose calls are all refused
+// ends too.
 // Claude Code's own cap (a hook that blocks 9 turn ends in a row, checked against 2.1.352) is above it.
 export const QUIET_STOPS = 3;
 
@@ -3740,7 +3795,7 @@ export const withQuietStops = (book: Book, n: number): Book => {
 };
 
 // The end of a turn: undefined when it may end, else the refusal. The count of refused ends goes up
-// by one with each refusal; QUIET_STOPS ends in a row with no tool call between them end it anyway.
+// by one with each refusal; QUIET_STOPS ends in a row with no tool call that ran between them end it anyway.
 export const stopTurn = (
   book: Book,
 ): { book: Book; refusal: string | undefined } => {
@@ -3750,32 +3805,64 @@ export const stopTurn = (
     return { book: withQuietStops(book, 0), refusal: undefined };
   return {
     book: withQuietStops(book, n),
-    refusal: `${problem}\nThe turn cannot end while any of this is left. ${QUIET_STOPS} turn ends in a row with no tool call between them end it anyway (this is ${n} of ${QUIET_STOPS}).`,
+    refusal: `${problem}\nThe turn cannot end while any of this is left. ${QUIET_STOPS} turn ends in a row with no tool call that ran between them end it anyway, and a refused call does not count (this is ${n} of ${QUIET_STOPS}).`,
   };
 };
 
-// A tool call of the main conversation: the count of refused turn ends goes, and narrations that no tool
-// result has told Claude of yet are told now, in the note, unless the call's result cannot carry one.
+// Whether a tool call has something to tell Claude: narrations, or reply text with no tag line, that no
+// tool result has told Claude of yet.
+export const hasUntold = (book: Book): boolean =>
+  (book.turn.narrated ?? []).some((p) => p.told !== true) ||
+  book.turn.untagged.some((p) => p.told !== true);
+
+// A tool call of the main conversation that ran: the count of refused turn ends goes, and narrations and
+// untagged reply text that no tool result has told Claude of yet are told now, in the note. The untagged
+// text is a hint: the stop check asks for it to be filed at the turn's end. A call a hook refused changes
+// nothing: the count stays, and its result cannot carry the note, which waits for the next call that runs.
 export const toolCalled = (
   book: Book,
-  canTell = true,
+  didRun = true,
 ): { book: Book; note?: string } => {
+  if (!didRun) return { book };
   const b = withQuietStops(book, 0);
   const untold = (b.turn.narrated ?? []).filter((p) => p.told !== true);
-  if (untold.length === 0 || !canTell) return { book: b };
+  const untagged = b.turn.untagged.filter((p) => p.told !== true);
+  if (untold.length === 0 && untagged.length === 0) return { book: b };
+  const quote = (p: Piece) => `“${clipLine(p.text.replace(/\s+/g, " "), 200)}”`;
+  const notes = [
+    ...(untold.length === 0
+      ? []
+      : [
+          `[threads] Your update to the user came as narration, not reply text: ${untold
+            .map(quote)
+            .join(
+              " ",
+            )} The terminal showed it from your thinking, which carries no tag line (a tag line there files nothing), so no thread holds it and the user reading the page did not see it. Write what the user needs from it again as reply text, under the tag line of the thread it is about.`,
+        ]),
+    ...(untagged.length === 0
+      ? []
+      : [
+          `[threads] Your reply text before this call has no [[thread]] tag line, so no thread holds it: ${untagged
+            .map(quote)
+            .join(
+              " ",
+            )} File it under the threads it is about with mcp__threads__file (quote: its opening words), and start each note between tool calls with a tag line.`,
+        ]),
+  ];
   return {
     book: {
       ...b,
       turn: {
         ...b.turn,
-        narrated: (b.turn.narrated ?? []).map((p) => ({ ...p, told: true })),
+        untagged: b.turn.untagged.map((p) => ({ ...p, told: true })),
+        ...(b.turn.narrated === undefined
+          ? {}
+          : {
+              narrated: b.turn.narrated.map((p) => ({ ...p, told: true })),
+            }),
       },
     },
-    note: `[threads] Your update to the user came as narration, not reply text: ${untold
-      .map((p) => `“${clipLine(p.text.replace(/\s+/g, " "), 200)}”`)
-      .join(
-        " ",
-      )} The terminal showed it, but no thread holds it, so the user reading the page did not see it. Write what the user needs from it as reply text, under the tag line of the thread it is about.`,
+    note: notes.join("\n"),
   };
 };
 
@@ -3847,6 +3934,19 @@ export type StopKind =
   | "unblocked";
 export type StopCheck = { kind: StopKind; text: string };
 
+// The terms the instructions, the tool descriptions, the tool results and the refusals share, stated once.
+// Reply text: what the terminal shows of Claude's writing, every bit of which a thread must hold.
+export const REPLY_TEXT =
+  "Your reply is all the text you write in the main conversation outside thinking and tool calls: the turn's last message and every note between tool calls, however short, since the terminal shows each.";
+// An update that came as narration, which no tag line can file.
+export const NARRATION_RULE =
+  "Only reply text is filed: an update that the terminal shows from your thinking (a narration) carries no tag line, and no thread holds it, so write every update to the user as reply text under its tag line.";
+// Which of the user's messages a turn holds.
+export const TURN_MESSAGES =
+  'the message that started the turn and every one that arrived while it ran (shown as "The user sent a new message while you were working"), tagged or not';
+// When prompts: true is enough and when a quote is needed.
+export const SEVERAL = `when the turn holds several messages of the user's (${TURN_MESSAGES})`;
+
 // What the end of a turn still needs: untagged text to file, threads a tag opened without a title,
 // replies of the user's to questions that Claude neither settled nor revised, threads whose status says
 // they wait on the user with no open question, updates that came as narration, the user's messages of
@@ -3861,7 +3961,7 @@ export const stopChecks = (book: Book): StopCheck[] => {
     });
     problems.push({
       kind: "untagged",
-      text: `Your reply text this turn has ${quoted.length === 1 ? "this block" : "these blocks"} before any [[thread]] tag line, so no thread holds ${quoted.length === 1 ? "it" : "them"}:\n${quoted.join("\n")}\nOnly tag lines in reply text count: a tag in your thinking, or a section you planned but did not write, files nothing. Call mcp__threads__file with the threads this text was about and no quote to file it all there${quoted.length === 1 ? "" : ", or, to file a block alone, with quote: its opening words"}. If a section you meant to write is not among the quoted text, write it now under its tag. From now on, start every reply with a tag line.`,
+      text: `Your reply text this turn has ${quoted.length === 1 ? "this block" : "these blocks"} before any [[thread]] tag line, so no thread holds ${quoted.length === 1 ? "it" : "them"}:\n${quoted.join("\n")}\nOnly tag lines in reply text count: a tag in your thinking, or a section you planned but did not write, files nothing. Call mcp__threads__file with the threads this text was about and no quote to file it all there${quoted.length === 1 ? "" : ", or, to file a block alone, with quote: its opening words"}. If a section you meant to write is not among the quoted text, write it now under its tag. From now on, start the first text of every turn with a tag line, and start a new one wherever the text moves to another thread: a short note between tool calls is reply text too.`,
     });
   }
   const untitled = book.threads.filter(
@@ -3898,13 +3998,13 @@ export const stopChecks = (book: Book): StopCheck[] => {
   if (narrated.length > 0)
     problems.push({
       kind: "narrated",
-      text: `${narrated.length === 1 ? "This update to the user" : "These updates to the user"} came as narration, not reply text, with no reply text after ${narrated.length === 1 ? "it" : "them"}:\n${quoted(narrated)}\nThe terminal showed ${narrated.length === 1 ? "it" : "them"}, but no thread holds ${narrated.length === 1 ? "it" : "them"}, so the page did not. Write what the user needs from ${narrated.length === 1 ? "it" : "them"} as reply text under the tag line of the thread ${narrated.length === 1 ? "it is" : "each is"} about.`,
+      text: `${narrated.length === 1 ? "This update to the user" : "These updates to the user"} came as narration, not reply text, with no reply text after ${narrated.length === 1 ? "it" : "them"}:\n${quoted(narrated)}\nThe terminal showed ${narrated.length === 1 ? "it" : "them"} from your thinking, which carries no tag line (a tag line there files nothing), so no thread holds ${narrated.length === 1 ? "it" : "them"} and the page did not show ${narrated.length === 1 ? "it" : "them"}. Write what the user needs from ${narrated.length === 1 ? "it" : "them"} as reply text under the tag line of the thread ${narrated.length === 1 ? "it is" : "each is"} about.`,
     });
   const unfiled = unfiledThisTurn(book);
   if (unfiled.length > 0)
     problems.push({
       kind: "unfiled",
-      text: `${unfiled.length === 1 ? "This message of the user's from this turn is" : "These messages of the user's from this turn are"} in no thread yet:\n${quoted(unfiled)}\nFile each under the threads it is about with mcp__threads__file and prompts: true (with quote: words from it, when the turn holds several messages of the user's), opening a thread for it first when none fits.`,
+      text: `${unfiled.length === 1 ? "This message of the user's from this turn is" : "These messages of the user's from this turn are"} in no thread yet:\n${quoted(unfiled)}\nFile each under the threads it is about with mcp__threads__file and prompts: true (with quote: words from it, ${SEVERAL}), opening a thread for it first when none fits.`,
     });
   const asked = new Set(unasked.map((t) => t.id));
   const loose = unblockedThreads(book).filter((t) => !asked.has(t.id));

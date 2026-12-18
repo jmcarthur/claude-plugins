@@ -3783,10 +3783,36 @@ test("three ends of a turn in a row with no tool call between them end it, and a
   expect(stop()).toContain("(this is 2 of 3)");
   b = toolCalled(b).book;
   expect(stop()).toContain("(this is 1 of 3)");
+  // A call a hook refused leaves the count: the turn ends however many such calls come.
+  b = toolCalled(b, false).book;
+  expect(stop()).toContain("(this is 2 of 3)");
+  b = toolCalled(b, false).book;
+  expect(stop()).toBeUndefined();
   // With nothing left, the turn ends at once, and the count goes.
   b = changeThread(b, { id: "ui", close: "Sketched." }, 2).book;
   expect(stop()).toBeUndefined();
   expect(b.turn.quietStops).toBeUndefined();
+});
+
+test("reply text with no tag line is hinted at once on the next tool result that runs, and the turn's end still asks for it to be filed", () => {
+  let b = startTurn(emptyBook(), "go on", "p1", 1);
+  b = recordReply(b, "Checking the build first.", "r1", 2);
+  // A refused call's result cannot carry the hint: it waits for the next.
+  expect(toolCalled(b, false).note).toBeUndefined();
+  const told = toolCalled(b);
+  expect(told.note).toContain(
+    "Your reply text before this call has no [[thread]] tag line, so no thread holds it: “Checking the build first.”",
+  );
+  expect(toolCalled(told.book).note).toBeUndefined();
+  expect(stopProblems(told.book)).toContain("“Checking the build first.”");
+  // Filed, it is no longer asked for.
+  b = changeThread(
+    told.book,
+    { id: "build", title: "Build", state: "Checking." },
+    3,
+  ).book;
+  b = fileUntagged(b, ["build"], 4).book;
+  expect(stopProblems(b) ?? "").not.toContain("Checking the build first.");
 });
 
 test("an update that came as narration is told once on a tool result, and holds the turn's end until reply text comes", () => {

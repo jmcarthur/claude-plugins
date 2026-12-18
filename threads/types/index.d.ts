@@ -224,7 +224,8 @@ export type Turn = {
   n: number;
   active: string[];
   touched: string[];
-  untagged: Piece[];
+  // `told` once a tool result has hinted that it has no tag line.
+  untagged: (Piece & { told?: true })[];
   // The threads this turn's reply text was tagged with, or went on under; absent, none yet.
   replied?: string[];
   prompt?: Piece;

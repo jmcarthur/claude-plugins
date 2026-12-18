@@ -95,12 +95,20 @@ The rest of this page uses these names.
     Code's list of the background work in flight at a turn's end no longer holds
     it. Only the main conversation's background work counts: the threads plugin
     notes each task when the tool call that starts it returns, and each list at
-    a turn's end. Reopening a blocker does not block the thread again, and an
-    empty `blocked_by` unblocks it. No thread can wait on itself through the
-    threads it waits on: a call that would make such a cycle is refused, and a
-    closed thread can be blocked only by the call that reopens it, so that every
-    blocked thread waits, in the end, on threads that are not blocked or on
-    questions to the user.
+    a turn's end. A subagent that ended and runs again (resumed, or woken by
+    Claude Code) can block a thread again: when `blocked_by` names it, the
+    plugin asks Claude Code whether it runs. The plugin also asks Claude Code
+    about an id it knows no thread or task for, and takes a subagent of the main
+    conversation that Claude Code lists as started, or as ended. A `blocked_by`
+    that names a task that ended as well as other blockers is blocked on the
+    others, and its result tells Claude that the ended task's result is in.
+    Naming only tasks that ended is refused, and the refusal tells Claude to
+    take the thread up or block it on what it waits for next. Reopening a
+    blocker does not block the thread again, and an empty `blocked_by` unblocks
+    it. No thread can wait on itself through the threads it waits on: a call
+    that would make such a cycle is refused, and a closed thread can be blocked
+    only by the call that reopens it, so that every blocked thread waits, in the
+    end, on threads that are not blocked or on questions to the user.
   - It closes the thread with its outcome when it is done: one short line of
     what the work came to, starting with a past-tense verb ("Merged in #212",
     "Fixed 9 typos"), which the list shows in place of the status, its first
@@ -137,9 +145,12 @@ The rest of this page uses these names.
     or relayed message is kept for Claude to file: its context tells Claude
     where it came from and to file it, with `mcp__threads__file` and a quote,
     under the threads it is about when it carries a decision of yours passed on,
-    a request or findings. Filed, it shows in those threads at the time it came,
-    headed with where it came from ("From another Claude session"), never as
-    yours. The book keeps the latest 300 such messages that no thread holds.
+    a request or findings. That holds whether it starts a turn or arrives while
+    Claude works. Filed, it shows in those threads at the time it came, headed
+    with where it came from ("From another Claude session", or for a subagent's
+    report, the description the subagent was started with), never as yours. It
+    is kept without the frame Claude Code puts around it. The book keeps the
+    latest 300 such messages that no thread holds.
   - A compaction drops nearly every message from Claude's context. When your
     message names a thread whose messages it dropped, and whose latest message
     it did not keep, the message's context says so and tells Claude to catch up
@@ -246,7 +257,9 @@ The rest of this page uses these names.
     the ones the turn is tagged with.
   - The end of a turn is refused while it leaves one of these, so that Claude
     deals with it:
-    - Reply text with no tag: Claude files the text.
+    - Reply text with no tag: Claude files the text. The next tool result that
+      runs quotes it to Claude too, as a hint, so that a note between tool calls
+      is filed while the turn goes on.
     - A tag that opened a thread without a title.
     - A reply of yours to a question, neither settled nor revised. A question
       with a reply stops showing as waiting on you, so a reply that asked about
@@ -267,12 +280,13 @@ The rest of this page uses these names.
       for, or asks you what it waits on you for.
 
     The refusal is made again at each end of the turn, until nothing is left or
-    three ends of the turn come in a row with no tool call between them: the
-    third ends the turn whatever is left, and the refusal tells Claude so. A
-    tool call starts the count again. A subagent's end is never refused, and an
-    interrupted turn or a failed request ends without the check. Claude Code
-    also ends a turn itself after a hook refuses its end nine times in a row
-    (checked against Claude Code 2.1.352).
+    three ends of the turn come in a row with no tool call that ran between
+    them: the third ends the turn whatever is left, and the refusal tells Claude
+    so. A tool call that runs starts the count again; one that a hook refused
+    does not. A subagent's end is never refused, and an interrupted turn or a
+    failed request ends without the check. Claude Code also ends a turn itself
+    after a hook refuses its end nine times in a row (checked against Claude
+    Code 2.1.352).
 
 The model's tools serve the main session only: a subagent's or background job's
 work belongs to the thread of the reply that started it.

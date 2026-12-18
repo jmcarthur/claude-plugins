@@ -9,6 +9,10 @@ import {
   recordReply,
   startTurn,
   type Book,
+  NARRATION_RULE,
+  REPLY_TEXT,
+  type StopKind,
+  TURN_MESSAGES,
 } from "./model";
 import { ago, scrollFor } from "./register";
 
@@ -148,6 +152,38 @@ const LIST = {
     view: {},
   },
 } as const;
+
+// Each rule the turn-end check enforces is stated in the instructions, so Claude meets it before a refusal:
+// the sentence of the section that states each kind's rule. A new kind fails to compile until it has one.
+const RULE_STATED: Record<StopKind, string> = {
+  untagged: "Text before a turn's first tag line belongs to no thread",
+  untitled: "a short kebab-case id and a title",
+  replied:
+    "When the user answers a question, or the work makes it moot, settle it at once",
+  unasked: "Only open questions show as waiting on the user",
+  narrated: NARRATION_RULE,
+  unfiled: "A message with neither is in no thread until you file it",
+  unblocked:
+    "A turn cannot end while an open thread is neither blocked nor waiting on a question to the user",
+};
+
+test("the instructions state the rule of every check of a turn's end, and the terms the refusals use", async ($, on) => {
+  on("prompt.compose", async () => ({ sections: [] }));
+  const [section] = (
+    await $.prompt.compose({
+      model: "claude-opus-5-5",
+      promptModel: "claude-opus-5-5",
+      surfaces: [],
+      tools: [],
+      outputStyle: null,
+      traits: [],
+    } as never)
+  ).sections;
+  for (const rule of Object.values(RULE_STATED))
+    expect(section.text).toContain(rule);
+  expect(section.text).toContain(REPLY_TEXT);
+  expect(section.text).toContain(TURN_MESSAGES);
+});
 
 test("the system prompt asks for a tag on every reply and threads instead of AskUserQuestion", async ($, on) => {
   on("prompt.compose", async () => ({ sections: [] }));
@@ -510,13 +546,26 @@ test("a message from another session is kept for Claude to file, says so in its 
     title: "Option notes",
     status: "Building notes.",
   } as never);
-  const text =
+  const body =
     "They did not approve the override idea. Please don't build that one.";
-  await $.prompt.submit({ text, origin: { kind: "peer" } } as never);
+  // As Claude Code 2.1.346 writes it: framed, marked isMeta, with the body and sender in its origin.
+  const text = `Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/peer.sock" from-name="docs-site">\n${body}\n</cross-session-message>`;
+  const origin = {
+    kind: "peer",
+    from: "uds:/tmp/peer.sock",
+    name: "docs-site",
+    body,
+  };
+  await $.prompt.submit({ text, isMeta: true, origin } as never);
   await $.session.append({
-    message: { type: "user", role: "user", content: [{ type: "text", text }] },
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text }],
+      isMeta: true,
+    },
     door: "prompt",
-    origin: { kind: "peer" },
+    origin,
     uuid: "peer-1",
   } as never);
   expect(seen.contexts.flat().join("\n")).toContain(
@@ -543,6 +592,177 @@ test("a message from another session is kept for Claude to file, says so in its 
     "From another Claude session (not the user's own words):",
   );
   expect(recalled).toContain("They did not approve the override idea.");
+});
+
+// A subagent's report as Claude Code 2.1.346 delivers it: another session's message whose origin names the
+// subagent's task, with Claude Code's notice before the report and each of its lines indented.
+const handBack = (agent: string, report: string) => {
+  const body = `[Subagent hand-back] The text below is the final report of a subagent this session delegated to. The report follows:\n${report
+    .split("\n")
+    .map((l) => `  ${l}`)
+    .join("\n")}`;
+  return {
+    body,
+    // The origin a hook gets: the transcript row's also names senderTaskId, which hooks do not see.
+    origin: { kind: "peer", from: agent, body },
+    framed: `Another Claude session sent a message:\n<agent-message from="${agent}">\n${body}\n</agent-message>`,
+  };
+};
+
+test("a subagent's report between turns starts a turn, is kept without its frame, and files by quote as the subagent's", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: "a1b2c3",
+          description: "Probe the lexer",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Probe the lexer",
+    prompt: "Probe it.",
+    run_in_background: true,
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "lexer",
+    title: "Lexer",
+    status: "Waiting on the probe.",
+  } as never);
+  const r = handBack(
+    "a1b2c3",
+    "The lexer drops a tab after a quote.\nFix it in the scanner.",
+  );
+  await $.prompt.submit({
+    text: r.framed,
+    isMeta: true,
+    origin: r.origin,
+  } as never);
+  await $.session.append({
+    message: {
+      type: "user",
+      role: "user",
+      content: [{ type: "text", text: r.framed }],
+      isMeta: true,
+    },
+    door: "prompt",
+    origin: r.origin,
+    uuid: "hb-1",
+  } as never);
+  const filed = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__file",
+      threads: ["lexer"],
+      quote: "drops a tab after a quote. Fix it in the scanner",
+    } as never),
+  );
+  expect(filed).toContain(
+    'Filed the message from the subagent \\"Probe the lexer\\" under [[lexer]]',
+  );
+  const recalled = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__recall",
+      thread: "lexer",
+      verbatim: true,
+    } as never),
+  );
+  expect(recalled).toContain(
+    'From the subagent \\"Probe the lexer\\" (not the user\'s own words):',
+  );
+  expect(recalled).toContain(
+    "The lexer drops a tab after a quote.\\nFix it in the scanner.",
+  );
+  expect(recalled).not.toContain("Subagent hand-back");
+});
+
+test("messages from elsewhere that join a running turn are kept for filing, not taken for the user's", async ($, on) => {
+  const { store } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "lexer",
+    title: "Lexer",
+    status: "Building it.",
+  } as never);
+  const r = handBack("d4e5f6", "Tabs are fine; spaces are not.");
+  await $.session.append({
+    message: {
+      type: "attachment",
+      name: "queued_command",
+      content: [
+        {
+          type: "text",
+          text: `<system-reminder>\nAnother Claude session sent a message while you were working:\n<agent-message from="d4e5f6">\n${r.body}\n</agent-message>\n</system-reminder>`,
+        },
+      ],
+      isMeta: true,
+    },
+    door: "attachment",
+    origin: r.origin,
+    uuid: "hb-2",
+  } as never);
+  const peer = "Please keep the old lexer around for a week.";
+  await $.session.append({
+    message: {
+      type: "attachment",
+      name: "queued_command",
+      content: [
+        {
+          type: "text",
+          text: `<system-reminder>\nAnother Claude session sent a message while you were working:\n<cross-session-message from="uds:/tmp/p.sock" from-name="docs-site">\n${peer}\n</cross-session-message>\n</system-reminder>`,
+        },
+      ],
+    },
+    door: "attachment",
+    origin: { kind: "peer", from: "uds:/tmp/p.sock", name: "docs-site" },
+    uuid: "pm-2",
+  } as never);
+  for (const [quote, from] of [
+    ["spaces are not", "a subagent"],
+    ["old lexer around for a week", "another Claude session"],
+  ])
+    expect(
+      JSON.stringify(
+        await $.tool.call({
+          tool: "mcp__threads__file",
+          threads: ["lexer"],
+          quote,
+        } as never),
+      ),
+    ).toContain(`Filed the message from ${from} under [[lexer]]`);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  const kept = store.get(`book:${ID}`) as { unfiled?: unknown[] };
+  expect(kept.unfiled ?? []).toEqual([]);
+});
+
+test("a quote that matches nothing says how many messages from elsewhere were searched", async ($, on) => {
+  world(on);
+  await start($);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "lexer",
+    title: "Lexer",
+    status: "Building it.",
+  } as never);
+  const said = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__file",
+      threads: ["lexer"],
+      quote: "words nobody wrote",
+    } as never),
+  );
+  expect(said).toContain(
+    "nor any of the 0 messages from other sessions and subagents kept for filing",
+  );
 });
 
 test("a digest the model call could not write says to recall verbatim", async ($, on) => {
@@ -2923,9 +3143,14 @@ test("a book over the 4 MiB of a state value lives in the state in pieces, and a
   expect(await list.find({ type: "Button", key: "t:t29" })).toBeDefined();
   expect(await list.find({ type: "Button", key: "t:plan" })).toBeDefined();
   await list.unmount();
-  // The write took the other bank and blanked the pieces the old head named: one book's pieces are
-  // left, and they join into it.
-  const left = [...pieces.entries()].filter(([, p]) => p !== "");
+  // The write took another bank and blanked the pieces the old head named: one book's pieces are
+  // left, beside the mark naming their write, and they join into it.
+  const left = [...pieces.entries()].filter(
+    ([id, p]) => p !== "" && !id.endsWith(":w"),
+  );
+  expect(
+    [...pieces.entries()].filter(([id, p]) => p !== "" && id.endsWith(":w")),
+  ).toHaveLength(1);
   const banks = new Set(left.map(([id]) => id.split(":")[0]));
   expect(banks.size).toBe(1);
   const joined = JSON.parse(
@@ -2936,6 +3161,105 @@ test("a book over the 4 MiB of a state value lives in the state in pieces, and a
   ) as { threads: { id: string }[] };
   expect(joined.threads.map((t) => t.id)).toContain("plan");
   expect(joined.threads).toHaveLength(32);
+});
+
+// Reads of the book as Claude Code serves them to one dispatch: from the moment `from` gives, until a
+// write with ifVersion misses, after which the book key reads what stands. A piece the dispatch wrote
+// reads as written; every other piece reads as it stood at that moment.
+function staleReads(on: On, pieces: Map<string, string>) {
+  let moment:
+    | {
+        book: unknown;
+        parts: Map<string, string>;
+        written: Set<string>;
+        isMissed: boolean;
+      }
+    | undefined;
+  on(
+    "state.get",
+    { plugin: "threads", key: "book" } as never,
+    async ($, e, next) =>
+      moment !== undefined && !moment.isMissed
+        ? ({ value: moment.book } as never)
+        : next(e),
+  );
+  on(
+    "state.get",
+    { plugin: "threads", key: "bookParts" } as never,
+    async ($, e, next) => {
+      const { id } = e as never as { id: string };
+      return moment !== undefined && !moment.written.has(id)
+        ? ({ value: { value: moment.parts.get(id), version: 1 } } as never)
+        : next(e);
+    },
+  );
+  on(
+    "state.set",
+    { plugin: "threads", key: "bookParts" } as never,
+    async ($, e, next) => {
+      moment?.written.add((e as never as { id: string }).id);
+      return next(e);
+    },
+  );
+  // The book key as the last write that landed left it.
+  let book: unknown;
+  on(
+    "state.set",
+    { plugin: "threads", key: "book" } as never,
+    async ($, e, next) => {
+      const out = await next(e);
+      const set = (out as { value?: { isSet?: boolean; version?: number } })
+        .value;
+      if (moment !== undefined && set?.isSet === false) moment.isMissed = true;
+      if (set?.isSet === true)
+        book = {
+          value: (e as never as { value: unknown }).value,
+          version: set.version,
+        };
+      return out;
+    },
+  );
+  return {
+    // The state as it stands now, for a later dispatch to read.
+    take: () => ({ book, parts: new Map(pieces) }),
+    from: (at: { book: unknown; parts: Map<string, string> } | undefined) => {
+      moment = at && { ...at, written: new Set(), isMissed: false };
+    },
+  };
+}
+
+test("a write of a book in pieces that read the book at an older moment keeps the write that landed meanwhile", async ($, on) => {
+  const { store } = world(on);
+  const { files, path } = bookFiles(on);
+  const pieces = bookPieces(on);
+  const reads = staleReads(on, pieces);
+  files.set(
+    path(ID),
+    JSON.stringify({ session: ID, written: NOW, book: bigBook(30) }),
+  );
+  store.set(`book:${ID}`, { threads: [] });
+  await start($);
+  const before = reads.take();
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "alpha",
+    title: "Alpha",
+    status: "Testing.",
+  } as never);
+  // The next dispatch reads the book as it stood before the write of alpha landed.
+  reads.from(before);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "beta",
+    title: "Beta",
+    status: "Testing.",
+  } as never);
+  reads.from(undefined);
+  const list = await $.ui.mount(LIST);
+  expect(await list.find({ type: "Button", key: "t:alpha" })).toBeDefined();
+  expect(await list.find({ type: "Button", key: "t:beta" })).toBeDefined();
+  expect(await list.find({ type: "Button", key: "t:t29" })).toBeDefined();
+  await list.unmount();
 });
 
 test("a book that shrinks to fit one state value is whole in the book key again, and its pieces are blank", async ($, on) => {
@@ -5147,6 +5471,231 @@ test("the ask tool reopens a settled question only with reopen: true", async ($,
     await $.tool.call({ ...again, reopen: true } as never),
   );
   expect(twice).toContain("q1 is open: revise it without reopen");
+});
+
+test("a subagent that ended and runs again can block a thread, which its next end unblocks; one that ended says to take the thread up", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: "a9f3",
+          description: "Review",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  const { seen } = world(on);
+  let agents: unknown[] | undefined = [];
+  on("agent.list", async () => {
+    if (agents === undefined) throw new Error("no list");
+    return { value: agents } as never;
+  });
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  const thread = async (args: object) =>
+    JSON.stringify(
+      await $.tool.call({ tool: "mcp__threads__thread", ...args } as never),
+    );
+  const agent = (status: string) => [
+    { id: "a9f3", description: "Review", type: "general-purpose", status },
+  ];
+  await $.tool.call({
+    tool: "Agent",
+    description: "Review",
+    prompt: "Review it.",
+    run_in_background: true,
+  } as never);
+  await thread({
+    id: "review",
+    title: "Review",
+    summary: "The review.",
+    status: "Starting.",
+  });
+  agents = agent("completed");
+  const ended =
+    "<task-notification>\n<task-id>a9f3</task-id>\n<status>completed</status>\n</task-notification>";
+  await $.prompt.submit({
+    text: ended,
+    origin: { kind: "task-notification" },
+  } as never);
+  // Ended, and the engine lists it as ended: the refusal says what to do instead.
+  expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
+    "ended already (completed): what it was for is done or its result is in. Take the thread up now",
+  );
+  // The engine's list cannot be read: the refusal says how to wait in any session.
+  agents = undefined;
+  expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
+    "to check whether a9f3 runs again: if you resumed it, block the thread on a one-shot cron job (CronCreate)",
+  );
+  // Resumed (from anywhere): the engine lists it running before the book has heard of it.
+  agents = agent("running");
+  expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
+    'Blocked on \\"Review\\"',
+  );
+  agents = agent("completed");
+  await $.prompt.submit({
+    text: ended,
+    origin: { kind: "task-notification" },
+  } as never);
+  expect(seen.contexts.at(-1)?.join("\n")).toContain(
+    'Unblocked threads: [[review]] (the background task "Review" completed)',
+  );
+});
+
+test("a subagent whose start the book missed is taken from the engine's list: running, it can block a thread; ended, the refusal says so", async ($, on) => {
+  const { seen } = world(on);
+  let agents: unknown[] | undefined = [];
+  on("agent.list", async () => {
+    if (agents === undefined) throw new Error("no list");
+    return { value: agents } as never;
+  });
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  const thread = async (args: object) =>
+    JSON.stringify(
+      await $.tool.call({ tool: "mcp__threads__thread", ...args } as never),
+    );
+  await thread({
+    id: "review",
+    title: "Review",
+    summary: "The review.",
+    status: "Starting.",
+  });
+  agents = [
+    {
+      id: "a1b2",
+      description: "Read the draft",
+      type: "general-purpose",
+      status: "running",
+    },
+    {
+      id: "a3c4",
+      description: "Second pass",
+      type: "general-purpose",
+      status: "completed",
+    },
+    {
+      id: "a5d6",
+      description: "Nested",
+      type: "general-purpose",
+      status: "running",
+      parentId: "a1b2",
+    },
+  ];
+  // Ended before the call, and named alone: the refusal says so, not that the id is unknown.
+  expect(await thread({ id: "review", blocked_by: ["a3c4"] })).toContain(
+    'a3c4 (\\\"Second pass\\\") ended already (completed): what it was for is done',
+  );
+  // Named with running work: the thread is blocked on the rest, and the result says the ended one is done.
+  const both = await thread({ id: "review", blocked_by: ["a1b2", "a3c4"] });
+  expect(both).toContain('Blocked on \\\"Read the draft\\\"');
+  expect(both).toContain(
+    'It is not blocked on the background task a3c4 (\\\"Second pass\\\"), which ended already (completed): what it was for is done or its result is in, so take that up now.',
+  );
+  // A subagent of another subagent is no work of the main conversation.
+  expect(await thread({ id: "review", blocked_by: ["a5d6"] })).toContain(
+    "No thread [[a5d6]]",
+  );
+  expect(await thread({ id: "review", blocked_by: ["a1b2"] })).toContain(
+    'Blocked on \\"Read the draft\\"',
+  );
+  agents = [
+    {
+      id: "a1b2",
+      description: "Read the draft",
+      type: "general-purpose",
+      status: "completed",
+    },
+  ];
+  await $.prompt.submit({
+    text: "<task-notification>\n<task-id>a1b2</task-id>\n<status>completed</status>\n</task-notification>",
+    origin: { kind: "task-notification" },
+  } as never);
+  expect(seen.contexts.at(-1)?.join("\n")).toContain(
+    'Unblocked threads: [[review]] (the background task "Read the draft" completed)',
+  );
+  // The list cannot be read: the unknown-id refusal says the id may be a subagent, and how to wait.
+  agents = undefined;
+  const refused = await thread({ id: "review", blocked_by: ["a7e8"] });
+  expect(refused).toContain("No thread [[a7e8]]");
+  expect(refused).toContain(
+    "to check whether a7e8 is a subagent of this session: if it is, block the thread on a one-shot cron job (CronCreate)",
+  );
+  // A refusal about another rule adds nothing about the list.
+  expect(
+    await thread({ id: "review", blocked_by: ["a7e8"], status: "Waiting." }),
+  ).not.toContain("could not read");
+});
+
+test("a subagent resumed with SendMessage counts as running again at once", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "SendMessage" },
+    async () =>
+      ({
+        result: {
+          success: true,
+          message: "Resuming agent a9f3",
+          resumedAgentId: "a9f3",
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: "a9f3",
+          description: "Review",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  world(on);
+  // The engine's list is unreadable: only the SendMessage result tells the book.
+  on("agent.list", async () => {
+    throw new Error("no list");
+  });
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Review",
+    prompt: "Review it.",
+    run_in_background: true,
+  } as never);
+  await $.prompt.submit({
+    text: "<task-notification>\n<task-id>a9f3</task-id>\n<status>completed</status>\n</task-notification>",
+    origin: { kind: "task-notification" },
+  } as never);
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "review",
+    title: "Review",
+    summary: "The review.",
+    status: "Starting.",
+  } as never);
+  await $.tool.call({
+    tool: "SendMessage",
+    to: "a9f3",
+    message: "Look again.",
+  } as never);
+  expect(
+    JSON.stringify(
+      await $.tool.call({
+        tool: "mcp__threads__thread",
+        id: "review",
+        blocked_by: ["a9f3"],
+      } as never),
+    ),
+  ).toContain('Blocked on \\"Review\\"');
 });
 
 test("a thread blocked on background work is unblocked when its notification comes, when its subagent stops, or when a turn's end no longer lists it", async ($, on) => {
