@@ -66,6 +66,9 @@ export type ThreadEvent = {
   // with, the question asked or revised, the answer or the reason a question was retracted, or a
   // note's words. A summary event without one was stored with no summary, and draws without it.
   detail?: string;
+  // A status event that blocking wrote, its detail naming the blockers after its lead ("Blocked on",
+  // "Running" or "Awaiting"). A stored one without it is read by its words, "Blocked on …".
+  blocked?: true;
   // The question an asked, revised, answered, retracted or held event is about.
   question?: string;
   // As a message's: the user has seen it, or marked it unread again; absent, they have not.
@@ -100,6 +103,10 @@ export type Thread = {
   // What unblocked it (its last blocker closing, being settled or ending), until Claude next changes or
   // tags it.
   unblocked?: string;
+  // When it was unblocked, and whether a tool result reminded Claude since that it has no status of
+  // Claude's: both go with unblocked.
+  unblockedAt?: number;
+  unblockReminded?: true;
   // The latest compaction's `before` when Claude last recalled the thread: it was caught up since.
   recalled?: number;
   // Opened by a tag, not by the thread tool, so it still needs a title.
@@ -224,8 +231,9 @@ export type Turn = {
   n: number;
   active: string[];
   touched: string[];
-  // `told` once a tool result has hinted that it has no tag line.
-  untagged: (Piece & { told?: true })[];
+  // `told` once a tool result has hinted that it has no tag line; `narration` for an update to the user
+  // that came as narration (a thinking block the terminal shows as Claude's message), which has none.
+  untagged: (Piece & { told?: true; narration?: true })[];
   // The threads this turn's reply text was tagged with, or went on under; absent, none yet.
   replied?: string[];
   prompt?: Piece;
@@ -236,9 +244,6 @@ export type Turn = {
   loose?: number[];
   // The turn's ends the stop check refused since Claude's last tool call: at QUIET_STOPS, the turn ends.
   quietStops?: number;
-  // Updates to the user that came as narration (a thinking block the terminal shows as Claude's message)
-  // with no reply text after them, which no thread holds; `told` once a tool result has said so.
-  narrated?: (Piece & { told?: true })[];
 };
 
 export type BackgroundTask = {
@@ -248,6 +253,16 @@ export type BackgroundTask = {
   // How it ended (`completed`, `failed`, `killed`, `fired`, `deleted`, `stopped`, or `ended` when it was
   // found gone), once it has.
   ended?: string;
+  // What it is: `command` (a background command), `monitor`, `workflow`, `subagent`, `cron` (a cron job)
+  // or `wakeup`; another word the engine's list of work in flight gave; absent when not known.
+  kind?: string;
+  // When it was first seen running, and when it was seen ended, in epoch ms.
+  startedAt?: number;
+  endedAt?: number;
+  // The file its output goes to, as its tool's result gave it.
+  output?: string;
+  // A subagent's: the root cause analyses of the rootcause plugin it started, by id, oldest first.
+  analyses?: string[];
   // A scheduled job's: a cron job by the id CronCreate gives, or the session's pending wakeup
   // (ScheduleWakeup), by the id `wakeup`. Its prompt is the text it submits when it fires; a recurring
   // one goes on after each firing.
@@ -275,8 +290,8 @@ export type Book = {
   // the compacted conversation kept. Absent, the session was never compacted.
   compacted?: { before: number; kept: number[] };
   // The main conversation's background work that a thread can be blocked on: background commands,
-  // monitors, workflows and subagents, by the id their tool's result gives. Those still running, and
-  // the latest that ended.
+  // monitors, workflows and subagents, by the id their tool's result gives. Those still running, those an
+  // open thread names, and the latest that ended (ENDED_TASKS_KEPT in hooks/model.ts).
   tasks?: BackgroundTask[];
   // The latest messages that came from elsewhere, not filed under any thread yet, each with the entry id
   // it took when it came: filed, it goes into each thread's history at that place.

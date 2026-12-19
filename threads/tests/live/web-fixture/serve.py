@@ -192,7 +192,7 @@ def build(live=False):
     mirror = thread('mirror', 'Mirror the docs', 70, 'Copy the v2.4 docs to the mirror. Done when the mirror serves them.')
     mirror['blockedBy'] = ['b5m1']
     event('mirror', 'opened', 70, read=True)
-    event('mirror', 'status', 69, 'Blocked on "Watch the registry mirror until it has v2.4"', read=True)
+    event('mirror', 'status', 69, 'Running "Watch the registry mirror until it has v2.4"', read=True)['blocked'] = True
     relayed['home'] = []
     relayed['filedAt'] = {'announce': ago(72)}
     # ---- parser: Claude is working; an unread reply; a retracted question
@@ -337,13 +337,50 @@ def build(live=False):
     event('dev-server', 'opened', 46)
     event('dev-server', 'asked', 45, 'Should I restart the dev server on its old port?', 'q12')
     question('q12', 'dev-server', 'Should I restart the dev server on its old port?', 45)
+    # ---- rollout: blocked on another Claude session and on a scheduled job, so it sits under Waits on
+    # other sessions
+    rollout = thread('rollout', 'Roll out v2.4 to the canary hosts', 40, 'Put v2.4 on the canary hosts. Done when their error rate holds for a day.')
+    rollout['blockedBy'] = ['session:infra-oncall', 'c7k2']
+    event('rollout', 'opened', 40, read=True)
+    event('rollout', 'status', 39, 'Blocked on the session infra-oncall, "Check the canary error rate"', read=True)
+    # ---- changelog-page and docs-banner: blocked on what other threads wait on too, so the graph of the
+    # threads has nodes with several arrows in. changelog-page waits on announce, which waits on publish:
+    # a chain of three; docs-banner waits on publish and q4, as announce does.
+    changelog = thread('changelog-page', 'Publish the changelog page', 35, 'Put the v2.4 changelog on the website. Done when the page is live.')
+    changelog['blockedBy'] = ['announce']
+    event('changelog-page', 'opened', 35, read=True)
+    event('changelog-page', 'status', 34, 'Blocked on [[announce]]', read=True)
+    banner = thread('docs-banner', 'Update the docs banner for v2.4', 30, 'Point the docs banner at v2.4. Done when the banner names it.')
+    banner['blockedBy'] = ['publish', 'q4']
+    event('docs-banner', 'opened', 30, read=True)
+    event('docs-banner', 'status', 29, 'Blocked on [[publish]], q4', read=True)
+    # ---- staging-db: closed a little over two hours ago; it last waited on db-choice, on q3 and on a
+    # background task that the book no longer lists
+    thread('staging-db', 'Refresh the staging database', 200, status='closed', outcome='Refreshed from the nightly dump')
+    event('staging-db', 'opened', 200, read=True)
+    event('staging-db', 'status', 190, 'Blocked on [[db-choice]], q3, "Copy the nightly dump to staging"', read=True)
+    event('staging-db', 'status', 160, 'Restoring the dump', read=True)
+    event('staging-db', 'closed', 140, 'Refreshed from the nightly dump', read=True)
     for t in threads.values():
         t['events'].sort(key=lambda e: e['id'])
     # every thread's `read` flags: the closed ones read
     book = {'threads': list(threads.values()), 'messages': messages, 'questions': list(questions.values()), 'nextEntry': ids.next, 'nextQuestion': 12, 'turn': {'n': 12}}
-    # The background work a thread can be blocked on: one task still running, one that ended.
-    book['tasks'] = [{'id': 'b5m1', 'description': 'Watch the registry mirror until it has v2.4'},
-                     {'id': 'b2x9', 'description': 'Build the docs', 'ended': 'completed'}]
+    # The background work a thread can be blocked on: a monitor still running, a command that ended, and a
+    # recurring scheduled job; and, blocking no thread, a subagent that ended, a command still running, and a
+    # subagent still running that started a root cause analysis, which the server finds in its transcript,
+    # and a subagent that ended, whose analysis the book keeps.
+    # Their output files are written where main() builds the folder (task_files).
+    now = int(time.time() * 1000)
+    book['tasks'] = [{'id': 'b5m1', 'description': 'Watch the registry mirror until it has v2.4', 'kind': 'monitor', 'startedAt': now - 900_000},
+                     {'id': 'b2x9', 'description': 'Build the docs', 'kind': 'command', 'ended': 'completed', 'startedAt': now - 2_400_000, 'endedAt': now - 2_280_000},
+                     {'id': 'c7k2', 'description': 'Check the canary error rate', 'kind': 'cron', 'startedAt': now - 3_600_000,
+                      'scheduled': {'prompt': 'Check the canary error rate and say whether it holds.', 'recurring': True}},
+                     {'id': 'a7f3e1', 'description': 'Review the CSV parser for edge cases', 'kind': 'subagent', 'ended': 'completed',
+                      'startedAt': now - 1_800_000, 'endedAt': now - 1_500_000},
+                     {'id': 'b8q4', 'description': 'Serve the docs on port 8100', 'kind': 'command', 'startedAt': now - 300_000},
+                     {'id': 'a9c4d2', 'description': 'Rootcause: export drops the last row', 'kind': 'subagent', 'startedAt': now - 240_000},
+                     {'id': 'a2e8b0', 'description': 'Rootcause: import splits quoted commas', 'kind': 'subagent', 'ended': 'completed',
+                      'startedAt': now - 7_200_000, 'endedAt': now - 6_600_000, 'analyses': ['rc-20300113-0c9e41']}]
     drafts = {'q3': {'picks': ['SQLite'], 'note': 'only one worker for now'}}
     return book, drafts
 
@@ -522,6 +559,36 @@ SHARED = {
 }
 
 
+# The output of the fixture's background work: a monitor's long log, whose middle the page leaves out, a
+# command's short one, a running command's, and a subagent's transcript beside the session's.
+def task_files(base, claude, book):
+    folder = base / 'tasks'
+    folder.mkdir(parents=True, exist_ok=True)
+    logs = {'b5m1': ''.join(f'mirror check {i:04d}: v2.3 still the latest\n' for i in range(600)),
+            'b2x9': 'Building the docs...\nWrote 214 pages to site/\n',
+            'b8q4': 'Serving site/ at http://127.0.0.1:8100\n'}
+    for x in book['tasks']:
+        if x['id'] in logs:
+            (folder / f"{x['id']}.output").write_text(logs[x['id']])
+            x['output'] = str(folder / f"{x['id']}.output")
+    sub = claude / 'projects' / 'p' / A / 'subagents'
+    sub.mkdir(parents=True, exist_ok=True)
+    rows = [{'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': 'Review src/csv/parser.py for edge cases: quoted newlines, empty fields and a BOM.'}},
+            {'type': 'assistant', 'isSidechain': True, 'uuid': 'sa1', 'message': {'role': 'assistant', 'content': [
+                {'type': 'text', 'text': 'Reading the parser first.'},
+                {'type': 'tool_use', 'id': 'st1', 'name': 'Read', 'input': {'file_path': 'src/csv/parser.py'}}]}},
+            {'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'st1', 'content': '...'}]}},
+            {'type': 'assistant', 'isSidechain': True, 'uuid': 'sa2', 'message': {'role': 'assistant', 'content': [
+                {'type': 'text', 'text': 'Found two edge cases:\n\n1. A quoted field with a newline is split in two.\n2. A BOM before the header is kept in the first column name.'}]}}]
+    (sub / 'agent-a7f3e1.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    rows = [{'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': 'Find why the CSV export drops the last row.'}},
+            {'type': 'assistant', 'isSidechain': True, 'uuid': 'sb1', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'sr1', 'name': 'Bash', 'input': {'command': "rootcause start <<'EOF'\n{}\nEOF"}}]}},
+            {'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 'sr1', 'content': 'Started rc-20300114-5e2d7a. What is the export for?'}]}}]
+    (sub / 'agent-a9c4d2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--port', type=int, default=7499)
@@ -577,6 +644,7 @@ def main():
     if args.runnable:
         cwd = str(base / 'acme-api')
         os.makedirs(cwd, exist_ok=True)
+    task_files(base, claude, book)
     write(claude, 'acme-api', A, cwd, True, True, book, drafts, (padding(PAD_ROWS) if args.large else []) + transcript(book), 5, os.getpid(), VERSION)
     stop = threading.Event()
     if args.large:

@@ -84,10 +84,13 @@ job sits under Background work, one that waits on other threads or a question
 sits under Blocked, and each names what it waits on and goes back to work once
 they are done. One that waits on another Claude session's next message sits
 under Waits on other sessions. A group with no threads is not shown. To find a
-thread, start typing in the search box.
+thread, start typing in the search box. To see how the threads depend on each
+other, press **Graph** at the foot of the inbox: it draws an arrow from each
+thread to what it waits on, colors each thread as its inbox group, can add the
+threads closed lately, and opens a thread you press.
 
 <table><tr>
-<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; the person starts a thread with New thread, Claude opens it blocked on two others, and it returns to work once they close; typing in search narrows the list."></td>
+<td><img src="../media/threads-tour/4-keeping-up-desktop.gif" width="560" alt="A thread link opens a peek of that thread; the person starts a thread with New thread, and Claude opens it blocked on two others. Graph draws the threads with arrows to what each waits on; pointing at one picks out its arrows, and pressing one opens it. The new thread returns to work once the two close; typing in search narrows the list."></td>
 <td><img src="../media/threads-tour/4-keeping-up-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
@@ -126,6 +129,13 @@ to see the numbers as a table.
 <td><img src="../media/threads-tour/7-diagrams-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
+**Background work.** The **Background** view lists the commands, monitors,
+workflows, subagents and scheduled jobs that Claude runs in the background, with
+the threads that wait on each. Open one to read its output as it comes, or a
+subagent's whole transcript. Wherever the page names a task, the name links
+there. A subagent that started a root cause analysis of the rootcause plugin
+links to the analysis's page beside its name.
+
 ## How it works
 
 - Claude opens a thread for each question or piece of work that can be settled
@@ -151,9 +161,10 @@ to see the numbers as a table.
   scrolls.
 - Each prompt reminds Claude of the open threads and questions. If a turn would
   end with text or a message of yours untagged, one of your answers unsettled,
-  or an open thread that is neither blocked nor waiting on you, threads refuses
-  the end so that Claude files, settles, closes, blocks or asks. Three ends in a
-  row with no tool call between them end the turn anyway.
+  an open thread that is neither blocked nor waiting on you, or background work
+  running that no open thread is blocked on, threads refuses the end so that
+  Claude files, settles, closes, blocks or asks. Three ends in a row with no
+  tool call between them end the turn anyway.
 - A question you send back with work for Claude to do first goes on hold: it
   stays open for your answer, but no longer counts as waiting on you, so the
   thread's status says what Claude is doing meanwhile. One you only put off

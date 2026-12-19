@@ -63,6 +63,7 @@ the session's shared folder (the first LOG_CAP bytes, then the last TAIL_KEEP), 
   GET /                     the entry page: every session, with a link to /s/<id>
   GET /s/<session id>       the page of one session
   GET /api/version          the plugin version the server runs
+  GET /rootcause/...         the rootcause plugin's web UI, passed on to its server on this machine
   POST /api/quit            {"for": version}: the server exits when that version is newer than its own
   GET /api/sessions         the sessions, as JSON, newest first, each with the version its hooks loaded
   GET /api/s/<session id>   one session's row, its book, the verbs of its statuses, its drafts and queued messages
@@ -89,12 +90,14 @@ the session's shared folder (the first LOG_CAP bytes, then the last TAIL_KEEP), 
   POST /s/<id>/outbox/<n>/discard   drop a message the hooks have not claimed: {"discarded": bool, "taken": bool}
 """
 import argparse
+import base64
 import contextlib
 import errno
 import fcntl
 import glob
 import gzip
 import hashlib
+import http.client
 import http.server
 import json
 import os
@@ -285,7 +288,19 @@ TEXT_MAX, NOTICE_MAX, SUMMARY_MAX = 20_000, 300, 120
 # The most rows one transcript answer holds, and the most transcripts whose rows the server keeps read.
 LIMIT_MAX = 2000
 
+# A background command's output as the task route sends it: its first OUTPUT_HEAD lines and its last
+# OUTPUT_TAIL, each part at most OUTPUT_PART_MAX bytes, with what lies between left out. The lines left out
+# are counted when they are at most OUTPUT_COUNT_MAX bytes.
+OUTPUT_HEAD, OUTPUT_TAIL, OUTPUT_PART_MAX, OUTPUT_COUNT_MAX = 100, 300, 32 * 1024, 8 * 2**20
+# A task's id, as the engine gives one.
+TASK_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+
 TRANSCRIPTS_KEPT = 16
+
+# The rootcause plugin's analyses that a subagent started: its Bash call that runs `rootcause start` (as the
+# rootcause plugin's hook matches it) and the line the command prints, which names the analysis.
+ROOTCAUSE_START = re.compile(r'^\s*rootcause\s+start\b')
+ROOTCAUSE_STARTED = re.compile(r'Started (rc-\d{8}-[0-9a-f]{6})\.')
 
 # The parts of a session an event stream tells apart, and how often their signature is taken at most.
 SIGNED = ('book', 'row', 'drafts', 'outbox', 'transcript', 'runs')
@@ -332,10 +347,64 @@ def text_of(content):
     return ''
 
 
+def is_narration(signature):
+    """Whether a thinking block's signature names the kind "narration" in its header: an update to the user
+    that Claude Code shows in the terminal as Claude's message, under its thinking display "updates"."""
+    if not isinstance(signature, str):
+        return False
+    head = signature[:64].replace('-', '+').replace('_', '/')
+    try:
+        return b'narration' in base64.b64decode(head[:len(head) - len(head) % 4])
+    except ValueError:
+        return False
+
+
+def screen_lines(text):
+    """Text as a terminal shows it, line by line: of a line rewritten with carriage returns, such as a progress
+    bar's, its last writing."""
+    return [line.rsplit('\r', 1)[-1] if '\r' in line else line for line in text.split('\n')]
+
+
+def output_parts(path):
+    """A background command's output file as {size, head, tail, omittedBytes, omittedLines}: its first
+    OUTPUT_HEAD lines and its last OUTPUT_TAIL lines, each part at most OUTPUT_PART_MAX bytes, and how much
+    lies between them (omittedLines is None when that is more than OUTPUT_COUNT_MAX bytes). A file short
+    enough is all in head. Raises OSError when it cannot be read."""
+    with open(path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        whole = size <= 2 * OUTPUT_PART_MAX
+        first = f.read(size if whole else OUTPUT_PART_MAX)
+        lines = first.split(b'\n')
+        if whole and len(lines) <= OUTPUT_HEAD + OUTPUT_TAIL:
+            return {'size': size, 'head': '\n'.join(screen_lines(first.decode('utf-8', 'replace'))), 'tail': '',
+                    'omittedBytes': 0, 'omittedLines': 0}
+        # The head's whole lines, or its bytes when its first line alone is longer than a part.
+        head = b'\n'.join(lines[:OUTPUT_HEAD]) + b'\n' if len(lines) > OUTPUT_HEAD else first
+        head = head if len(head) <= OUTPUT_PART_MAX else head[:OUTPUT_PART_MAX]
+        start = max(len(head), size - OUTPUT_PART_MAX)
+        f.seek(start)
+        last = f.read(size - start)
+        tail_lines = last.split(b'\n')
+        # A part that starts within a line leaves that line out, unless it is the only one.
+        if start > len(head) and len(tail_lines) > 1:
+            tail_lines = tail_lines[1:]
+        ends = tail_lines[-1] == b''
+        body = tail_lines[:-1] if ends else tail_lines
+        tail = b'\n'.join(body[-OUTPUT_TAIL:]) + (b'\n' if ends else b'')
+        middle_start, middle_end = len(head), size - len(tail)
+        omitted = max(0, middle_end - middle_start)
+        counted = None
+        if omitted <= OUTPUT_COUNT_MAX:
+            f.seek(middle_start)
+            counted = f.read(omitted).count(b'\n')
+    decode = lambda b: '\n'.join(screen_lines(b.decode('utf-8', 'replace')))
+    return {'size': size, 'head': decode(head), 'tail': decode(tail), 'omittedBytes': omitted, 'omittedLines': counted}
+
+
 def transcript_rows(path):
     """A transcript's rows in a form a page draws, each with `n`, its place among them, counting from 1:
       {kind: 'prompt', text, origin?}    what the user typed, or another sender's message (origin: its kind)
-      {kind: 'text', uuid, text}         a piece of Claude's reply; uuid is the transcript row's, like a book message's
+      {kind: 'text', uuid, text}         a piece of Claude's reply, or a narration; uuid is the transcript row's, like a book message's
       {kind: 'tool', id, name, summary, error}   a tool call; error is true when its result was an error; no output
       {kind: 'notice', text}             a background task's notice or status
       {kind: 'compaction', trigger, summary}   a compaction: its trigger (manual or auto, or null) and the
@@ -348,9 +417,11 @@ def transcript_rows(path):
 
 class TranscriptRows:
     """A transcript's rows (transcript_rows), kept with the byte offset read to, so that reading the file again
-    parses only the lines appended since. A file that shrank, or another file at the path, is read anew."""
+    parses only the lines appended since. A file that shrank, or another file at the path, is read anew.
+    With sidechain, the rows are a subagent's own transcript, whose every row is a sidechain's."""
 
-    def __init__(self):
+    def __init__(self, sidechain=False):
+        self.sidechain = sidechain
         self.reset(None)
 
     def reset(self, file):
@@ -392,7 +463,7 @@ class TranscriptRows:
             r = json.loads(line)
         except ValueError:
             return
-        if not isinstance(r, dict) or r.get('isSidechain') is True:
+        if not isinstance(r, dict) or (r.get('isSidechain') is True and not self.sidechain):
             return
         kind, at = r.get('type'), r.get('timestamp')
         message = r.get('message') if isinstance(r.get('message'), dict) else {}
@@ -412,6 +483,10 @@ class TranscriptRows:
                     continue
                 if b.get('type') == 'text' and isinstance(b.get('text'), str) and b['text'].strip():
                     add({'kind': 'text', 'uuid': r.get('uuid'), 'text': clip(b['text'], TEXT_MAX)}, at)
+                # A narration, which the terminal shows as Claude's message, as the page shows it too.
+                elif b.get('type') == 'thinking' and isinstance(b.get('thinking'), str) and b['thinking'].strip() \
+                        and is_narration(b.get('signature')):
+                    add({'kind': 'text', 'uuid': r.get('uuid'), 'text': clip(b['thinking'].strip(), TEXT_MAX)}, at)
                 elif b.get('type') == 'tool_use':
                     row = add({'kind': 'tool', 'id': b.get('id'), 'name': b.get('name'), 'summary': summary_of(b.get('input')), 'error': False}, at)
                     if isinstance(b.get('id'), str):
@@ -437,6 +512,54 @@ class TranscriptRows:
         elif kind == 'attachment' and isinstance(r.get('attachment'), dict) and r['attachment'].get('type') == 'task_status':
             a = r['attachment']
             add({'kind': 'notice', 'text': clip(f"{a.get('description') or a.get('taskId') or 'task'}: {a.get('status') or ''}".strip(': '), NOTICE_MAX)}, at)
+
+
+class AnalysisScan:
+    """The root cause analyses that a subagent's transcript shows it started, oldest first: each id that a
+    `rootcause start` Bash call printed. Kept with the byte offset read to, like TranscriptRows, and only the
+    lines that name the command or its output are parsed."""
+
+    def __init__(self):
+        self.reset(None)
+
+    def reset(self, file):
+        self.ids, self.starts, self.offset, self.file = [], set(), 0, file
+
+    def update(self, path):
+        try:
+            with open(path, 'rb') as f:
+                st = os.fstat(f.fileno())
+                if (st.st_dev, st.st_ino) != self.file or st.st_size < self.offset:
+                    self.reset((st.st_dev, st.st_ino))
+                f.seek(self.offset)
+                data = f.read(max(0, st.st_size - self.offset))
+        except OSError:
+            return self.ids
+        end = data.rfind(b'\n') + 1
+        self.offset += end
+        for line in data[:end].split(b'\n'):
+            if b'rootcause' in line or b'Started rc-' in line:
+                self.parse(line.decode('utf-8', errors='replace'))
+        return self.ids
+
+    def parse(self, line):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            return
+        message = r.get('message') if isinstance(r, dict) and isinstance(r.get('message'), dict) else {}
+        content = message.get('content')
+        for b in content if isinstance(content, list) else []:
+            if not isinstance(b, dict):
+                continue
+            if b.get('type') == 'tool_use' and b.get('name') == 'Bash' and isinstance(b.get('input'), dict) \
+                    and isinstance(b['input'].get('command'), str) and ROOTCAUSE_START.match(b['input']['command']):
+                self.starts.add(b.get('id'))
+            elif b.get('type') == 'tool_result' and b.get('tool_use_id') in self.starts:
+                self.starts.discard(b['tool_use_id'])
+                found = ROOTCAUSE_STARTED.search(text_of(b.get('content')))
+                if found and found.group(1) not in self.ids:
+                    self.ids.append(found.group(1))
 
 
 # A status's or an outcome's first word, as statusParts takes it in hooks/color.ts: letters, ' and -.
@@ -1032,6 +1155,18 @@ def run(args, stdout):
     return 0
 
 
+# The path the rootcause plugin's web UI is served under, and how long a request to its server may wait for an
+# answer or, for its live events, for the next line (it sends one at least every 15 seconds).
+ROOTCAUSE_PREFIX = '/rootcause'
+ROOTCAUSE_TIMEOUT = 60
+
+
+def rootcause_port():
+    """The rootcause server's port: ROOTCAUSE_PORT, as the rootcause plugin reads it, else its default."""
+    value = os.environ.get('ROOTCAUSE_PORT', '')
+    return int(value) if value.isdigit() and 0 < int(value) < 65536 else 7391
+
+
 class Web(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
@@ -1046,6 +1181,9 @@ class Web(http.server.ThreadingHTTPServer):
         # Each transcript's rows as last read, by path (TRANSCRIPTS_KEPT at most), and each session's
         # transcript path once found.
         self.transcripts, self.paths, self.transcripts_lock = {}, {}, threading.Lock()
+        # The root cause analyses each subagent's transcript shows, by path: the running subagents' at the
+        # last session request, and the subagents' whose task pages were asked for since.
+        self.scans, self.scans_lock = {}, threading.Lock()
         # The latest signature and when it was taken, shared by every page's event stream.
         self.signed, self.sign_lock = (0.0, {}), threading.Lock()
         # The sessions that have a transcript, and when they were read (see transcribed).
@@ -1149,6 +1287,8 @@ class Web(http.server.ThreadingHTTPServer):
                 'discarded': self.outbox.discarded(session),
                 # Where the transcript was compacted, so that a thread's page can show it among its messages.
                 'compactions': self.compactions(session),
+                # The root cause analyses each running subagent started, by its task id.
+                'analyses': self.running_analyses(session, book),
                 'reloading': reloading, 'interrupting': interrupting, 'held': held}
 
     def transcript_path(self, session):
@@ -1168,8 +1308,12 @@ class Web(http.server.ThreadingHTTPServer):
         path = self.transcript_path(session)
         if session not in self.rows() or path is None:
             return None
+        return self.read_rows(path, use)
+
+    def read_rows(self, path, use, sidechain=False):
+        """use(kept) on the rows of the transcript at path, read up to now (read_transcript)."""
         with self.transcripts_lock:
-            kept = self.transcripts.pop(path, None) or TranscriptRows()
+            kept = self.transcripts.pop(path, None) or TranscriptRows(sidechain)
             self.transcripts[path] = kept
             while len(self.transcripts) > TRANSCRIPTS_KEPT:
                 del self.transcripts[next(iter(self.transcripts))]
@@ -1180,6 +1324,75 @@ class Web(http.server.ThreadingHTTPServer):
         """A page of a session's transcript rows after row `after`, or None (read_transcript)."""
         # Row numbers count from 1 without gaps, so the rows after `after` start at its index.
         return self.read_transcript(session, lambda kept: {'rows': kept.rows[after:after + limit], 'more': len(kept.rows) > after + limit})
+
+    def agent_path(self, session, task_id):
+        """Where a subagent's own transcript is, beside the session's, or None when the session's is not found."""
+        path = self.transcript_path(session)
+        return path.with_suffix('') / 'subagents' / f'agent-{task_id}.jsonl' if path is not None else None
+
+    def analyses(self, path):
+        """The root cause analyses the subagent transcript at path shows it started (AnalysisScan)."""
+        with self.scans_lock:
+            scan = self.scans.setdefault(path, AnalysisScan())
+            return list(scan.update(path))
+
+    def running_analyses(self, session, book):
+        """{task id: analysis ids} for the book's subagent tasks that have not ended and started an analysis.
+        Only their transcripts are read, each from where the last read stopped; the scans of the others are
+        dropped."""
+        found, paths = {}, set()
+        transcript = self.transcript_path(session)
+        if transcript is None:
+            return found
+        for t in book.get('tasks') or []:
+            if not isinstance(t, dict) or t.get('ended') or t.get('kind') not in ('subagent', None) \
+                    or not isinstance(t.get('id'), str) or not TASK_ID.fullmatch(t['id']):
+                continue
+            path = self.agent_path(session, t['id'])
+            if path is None or not path.is_file():
+                continue
+            paths.add(path)
+            ids = self.analyses(path)
+            if ids:
+                found[t['id']] = ids
+        folder = transcript.with_suffix('') / 'subagents'
+        with self.scans_lock:
+            for kept in [p for p in self.scans if p.parent == folder and p not in paths]:
+                del self.scans[kept]
+        return found
+
+    def task(self, session, task_id):
+        """A background task of the session's book with what it wrote, or None for no such session or task:
+        {task, output, analyses?}, where analyses are the root cause analyses a subagent started (AnalysisScan),
+        and output is a subagent's transcript rows as {kind: 'rows', rows, more} (the last
+        LIMIT_MAX, more being how many came before them), a command's output as {kind: 'text', ...output_parts},
+        or {kind: 'none', reason} when there is none to show. Only the file the book names for the task is
+        read, and only when its name is the task's id with .output, or the subagent's transcript beside the
+        session's."""
+        found = self.rows().get(session)
+        if found is None or not TASK_ID.fullmatch(task_id):
+            return None
+        _, book, _ = found
+        task = next((x for x in book.get('tasks') or [] if isinstance(x, dict) and x.get('id') == task_id), None)
+        if task is None:
+            return None
+        agent = self.agent_path(session, task_id)
+        # A task recorded without its kind is a subagent's when the subagent's transcript is there.
+        if task.get('kind') == 'subagent' or ('kind' not in task and agent is not None and agent.is_file()):
+            if agent is None or not agent.is_file():
+                return {'task': task, 'output': {'kind': 'none', 'reason': 'Its transcript is not on disk.'}}
+            rows = self.read_rows(agent, lambda kept: list(kept.rows), sidechain=True)
+            return {'task': task, 'analyses': self.analyses(agent),
+                    'output': {'kind': 'rows', 'rows': rows[-LIMIT_MAX:], 'more': max(0, len(rows) - LIMIT_MAX)}}
+        output = task.get('output')
+        if not isinstance(output, str) or pathlib.PurePath(output).name != f'{task_id}.output':
+            return {'task': task, 'output': {'kind': 'none', 'reason': 'It has no output file.'}}
+        try:
+            if not pathlib.Path(output).is_file():
+                return {'task': task, 'output': {'kind': 'none', 'reason': 'Its output file is gone.'}}
+            return {'task': task, 'output': {'kind': 'text', **output_parts(output)}}
+        except OSError as e:
+            return {'task': task, 'output': {'kind': 'none', 'reason': e.strerror or str(e)}}
 
     def compactions(self, session):
         """The session's compactions, oldest first, each as its transcript row: n, at, trigger, summary."""
@@ -1437,6 +1650,9 @@ class Page(http.server.BaseHTTPRequestHandler):
                 return self.send(400, 'text/plain', b'after and limit are whole numbers, limit above 0')
             found = self.server.transcript(parts[2], int(after), min(int(limit), LIMIT_MAX))
             return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
+        if len(parts) == 5 and parts[:2] == ['api', 's'] and parts[3] == 'task' and SESSION.fullmatch(parts[2]):
+            found = self.server.task(parts[2], urllib.parse.unquote(parts[4]))
+            return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
         if len(parts) == 5 and parts[:2] == ['api', 's'] and parts[3] == 'compaction' and SESSION.fullmatch(parts[2]) and parts[4].isdigit():
             found = self.server.compaction(parts[2], int(parts[4]))
             return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
@@ -1467,9 +1683,44 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.send(200, kind, body, [('Vary', 'Accept-Encoding')], cache=cache)
         if path == '/events':
             return self.events()
+        if path == ROOTCAUSE_PREFIX:
+            return self.send(308, 'text/plain', b'', [('Location', f'{ROOTCAUSE_PREFIX}/')])
+        if path.startswith(f'{ROOTCAUSE_PREFIX}/'):
+            return self.rootcause()
         if len(parts) == 3 and parts[0] == 's' and parts[2] == 'outbox' and SESSION.fullmatch(parts[1]):
             return self.drain(parts[1])
         self.send(404, 'text/plain', b'Not found')
+
+    # The rootcause plugin's web UI, under ROOTCAUSE_PREFIX: each GET is passed on to the rootcause server on this
+    # machine, which answers only its own host names, with the prefix in X-Forwarded-Prefix so that the page
+    # it sends makes its links and requests under it. Its live events are passed on as they come.
+    def rootcause(self):
+        port = rootcause_port()
+        rest = self.path[len(ROOTCAUSE_PREFIX):]
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=ROOTCAUSE_TIMEOUT)
+            conn.request('GET', rest, headers={'Host': f'127.0.0.1:{port}', 'X-Forwarded-Prefix': ROOTCAUSE_PREFIX,
+                                               'Accept': self.headers.get('Accept') or '*/*'})
+            reply = conn.getresponse()
+        except OSError:
+            return self.send(502, 'text/plain; charset=utf-8', (
+                f'The rootcause server is not running on 127.0.0.1:{port}. It starts when a session that has the '
+                'rootcause plugin starts an analysis; ROOTCAUSE_PORT sets its port.').encode())
+        with contextlib.closing(conn):
+            kind = reply.getheader('Content-Type') or 'application/octet-stream'
+            if not kind.startswith('text/event-stream'):
+                return self.send(reply.status, kind, reply.read(), cache=reply.getheader('Cache-Control') or 'no-store')
+            self.send_response(reply.status)
+            self.send_header('Content-Type', kind)
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.close_connection = True
+            try:
+                while chunk := reply.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except OSError:
+                pass
 
     # A file attached in the page. Its bytes are the body, as application/octet-stream, which a page of another
     # site cannot send without the preflight this server never answers; its name is in ?name=. It is saved

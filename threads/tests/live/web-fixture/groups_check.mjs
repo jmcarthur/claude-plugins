@@ -5,9 +5,9 @@
 //
 // The fixture's mirror thread waits only on a running background task, so it sits under Background
 // work, right after Claude working; announce waits on a thread and a question too, so it sits under
-// Blocked. No thread waits on another session, so that group is not drawn: a group with no threads
-// never is. GROUPS_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by
-// default. It prints what failed and exits 1, or prints "ok".
+// Blocked; rollout waits on another Claude session and a scheduled job, so it sits under Waits on
+// other sessions. No group is drawn with no threads. GROUPS_CHECK_BROWSERS lists the Playwright
+// browsers to run, `chromium,firefox` by default. It prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
 
 // Through require, which reads NODE_PATH, so Playwright can be installed anywhere.
@@ -63,11 +63,11 @@ for (const name of browsers) {
     for (const g of groups)
       if (g.count === "0")
         problems.push(`${name}: the group ${g.label} is drawn with no threads`);
-    if (labels.includes("Waits on other sessions"))
-      problems.push(
-        `${name}: Waits on other sessions is drawn with no thread waiting on a session`,
-      );
     const under = (id) => groups.find((g) => g.rows.includes(id))?.label;
+    if (under("rollout") !== "Waits on other sessions")
+      problems.push(
+        `${name}: rollout is under ${under("rollout")}, not Waits on other sessions`,
+      );
     if (under("mirror") !== "Background work")
       problems.push(
         `${name}: mirror is under ${under("mirror")}, not Background work`,

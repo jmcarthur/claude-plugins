@@ -343,7 +343,9 @@ type KeptOnce = Omit<Book, "turn"> & {
 
 // A book that keeps a copy of each message per thread, read as one that keeps each message once.
 const keptOnceBook = (stored: StoredBook): KeptOnce => {
-  const { waiting, loose, ...turn } = stored.turn;
+  // A turn kept with `narrated`, narrations apart from the untagged text: they join it, as narrations.
+  const { waiting, loose, narrated, ...turn } =
+    stored.turn as StoredBook["turn"] & { narrated?: Piece[] };
   const copies = stored.threads.map(({ seenAt, ...t }) => ({
     id: t.id,
     entries: [
@@ -390,9 +392,12 @@ const keptOnceBook = (stored: StoredBook): KeptOnce => {
     })),
     turn: {
       ...turn,
-      untagged: turn.untagged.map((p) =>
-        typeof p === "string" ? { text: p, at: 0 } : p,
-      ),
+      untagged: [
+        ...turn.untagged.map((p) =>
+          typeof p === "string" ? { text: p, at: 0 } : p,
+        ),
+        ...(narrated ?? []).map((p) => ({ ...p, narration: true as const })),
+      ],
       ...(loose === undefined ? {} : { loose: looseIds }),
     },
   };
@@ -1347,11 +1352,21 @@ const withThread = (
 
 // A thread changed now, and tagged or changed this turn: work on it goes on, so its reviews start over.
 const touched = (book: Book, id: string, now: number): Book =>
-  withThread(book, id, ({ reviews: _, unblocked: __, ...t }) => ({
-    ...t,
-    updatedAt: now,
-    touchedTurn: book.turn.n,
-  }));
+  withThread(
+    book,
+    id,
+    ({
+      reviews: _,
+      unblocked: __,
+      unblockedAt: ___,
+      unblockReminded: ____,
+      ...t
+    }) => ({
+      ...t,
+      updatedAt: now,
+      touchedTurn: book.turn.n,
+    }),
+  );
 
 // A message's subthreads set to a list, none when it is empty.
 const withSub = (m: Message, sub: string[]): Message => {
@@ -1906,7 +1921,9 @@ export const sharedMediaLinks = (text: string): string[] => {
       continue;
     }
     const prose = line.replace(/(`+)[^`]*?\1/g, "");
-    for (const m of prose.matchAll(/!\[[^\]\n]*\]\(shared:([^)\s]*)\)/g)) {
+    for (const m of prose.matchAll(
+      /!\[[^\]\n]*\]\(shared:((?:[^()\s]|\([^()\s]*\))*)\)/g,
+    )) {
       const link = `shared:${m[1]}`;
       if (m[1] !== "" && !found.includes(link)) found.push(link);
     }
@@ -2520,7 +2537,9 @@ const taskName = (x: BackgroundTask, whole = false): string => {
 };
 
 // A blocker as a status or a message names it: a question by its id, a thread by its tag, a background
-// task by its description in quotes, cut unless `whole`.
+// task by its description in quotes, cut unless `whole`. The web page's graph reads a closed thread's
+// last blockers back from the whole form in its history (lastBlockerKeys in web/index.html), so change
+// them together.
 const blockerRef = (book: Book, id: string, whole = false): string => {
   const kind = blockerKind(book, id);
   return kind === "question"
@@ -2533,15 +2552,28 @@ const blockerRef = (book: Book, id: string, whole = false): string => {
 };
 
 // The first that fits in a status of "<verb> on a, b and n more", from as many names as fit down to one.
-const namedStatus = (verb: string, names: string[]): string => {
+const namedStatus = (lead: string, names: string[]): string => {
   for (let n = names.length; n > 1; n--) {
     const more = names.length - n;
-    const text = `${verb} on ${names.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+    const text = `${lead} ${names.slice(0, n).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
     if (text.length <= STATUS_MAX) return text;
   }
   return names.length === 1
-    ? `${verb} on ${names[0]}`
-    : `${verb} on ${names[0]} and ${names.length - 1} more`;
+    ? `${lead} ${names[0]}`
+    : `${lead} ${names[0]} and ${names.length - 1} more`;
+};
+
+// How a blocked thread's status leads into what it waits on: "Running" when every blocker is background
+// work still running, "Awaiting" when every one is background work or a scheduled job (which go on
+// without anyone acting) and one is a scheduled job, else "Blocked on". The web page's graph reads a
+// closed thread's last blockers back after each of them (lastBlockerKeys in web/index.html).
+export const blockedLead = (book: Book, ids: string[]): string => {
+  const tasks = ids.map((id) =>
+    blockerKind(book, id) === "task" ? taskOf(book, id) : undefined,
+  );
+  if (tasks.length === 0 || tasks.some((x) => x === undefined))
+    return "Blocked on";
+  return tasks.every((x) => !x!.scheduled) ? "Running" : "Awaiting";
 };
 
 // Why blocked_by cannot be what a call gives for thread `id`; undefined when it can. Each blocker is an
@@ -2581,7 +2613,7 @@ const blockedByProblem = (
       if (x === id) return `[[${id}]] cannot be blocked on itself.`;
       const t = threadOf(book, x);
       if (t === undefined)
-        return `No thread [[${x}]], and no running background task or scheduled job ${x}: a background task is named by the id its tool's result gives (a background command's, a monitor's or a workflow's task id, a subagent's agent id, a cron job's id), the session's pending wakeup by ${WAKEUP}, and another Claude session by ${SESSION_BLOCKER} and its name.`;
+        return `No thread [[${x}]], and no running background task or scheduled job ${x}: a background task is named by the id its tool's result gives (a background command's, a monitor's or a workflow's task id, a subagent's agent id, a cron job's id), the session's pending wakeup by ${WAKEUP}, and another Claude session by ${SESSION_BLOCKER} and its name. A thread is blocked on another only once that one is open: open it in an earlier call, not in the same batch of parallel calls.`;
       if (t.status !== "open") return `[[${x}]] is closed already.`;
     }
   }
@@ -2616,6 +2648,7 @@ const unblock = (
   book: Book,
   done: string,
   how: string,
+  now: number,
 ): { book: Book; note: string } => {
   const freed = book.threads.filter(
     (t) =>
@@ -2624,17 +2657,37 @@ const unblock = (
       blockersOf(book, t).length === 0,
   );
   let b = book;
-  for (const t of freed)
-    b = withThread(b, t.id, ({ blockedBy: _, ...rest }) => ({
-      ...rest,
-      unblocked: how,
-    }));
+  for (const t of freed) b = freeThread(b, t.id, how, now);
   return {
     book: b,
     note: freed
       .map((t) => ` [[${t.id}]] is unblocked (${how}). ${TAKE_UP}`)
       .join(""),
   };
+};
+
+// A thread freed by `how`: no longer blocked, its status drawn from what freed it until Claude changes the
+// thread, its history saying so, and the time it was freed, for the reminder a minute later
+// (lateUnblocked).
+const freeThread = (book: Book, id: string, how: string, now: number): Book =>
+  addEvents(
+    withThread(book, id, ({ blockedBy: _, unblockReminded: __, ...rest }) => ({
+      ...rest,
+      unblocked: how,
+      unblockedAt: now,
+    })),
+    id,
+    [{ event: "status", detail: unblockedStatus(how) }],
+    now,
+  );
+
+// The status of a thread freed by `how` and not taken up yet: "Taking up after" and the event, without the
+// words of an outcome or answer it quotes, cut to STATUS_MAX.
+export const unblockedStatus = (how: string): string => {
+  const text = `Taking up after ${how.replace(/ with "[\s\S]*$|: "[\s\S]*$/, "")}`;
+  return text.length <= STATUS_MAX
+    ? text
+    : `${text.slice(0, STATUS_MAX - 1).trimEnd()}…`;
 };
 
 const TAKE_UP =
@@ -2649,7 +2702,29 @@ export type TaskSeen = {
   id: string;
   description: string;
   scheduled?: BackgroundTask["scheduled"];
+  kind?: string;
+  output?: string;
 };
+
+// A task's kind by the tool that started it, and by the type the engine's list of work in flight gives.
+const KIND_OF_TOOL: Record<string, string> = {
+  Bash: "command",
+  Monitor: "monitor",
+  Agent: "subagent",
+  Task: "subagent",
+  SendMessage: "subagent",
+  Workflow: "workflow",
+  CronCreate: "cron",
+  ScheduleWakeup: "wakeup",
+};
+export const kindOfType = (type: unknown): string | undefined =>
+  typeof type !== "string" || type === ""
+    ? undefined
+    : type === "shell" || type === "local_bash"
+      ? "command"
+      : type === "local_agent"
+        ? "subagent"
+        : type;
 
 // The id of the session's pending wakeup (ScheduleWakeup), whose result gives no id of its own. A session
 // has one pending at a time: a new one replaces it.
@@ -2657,7 +2732,7 @@ export const WAKEUP = "wakeup";
 
 // How many ended tasks the book keeps beside the running ones and those an open thread names, so that
 // blocking on one that just ended says so.
-const ENDED_TASKS_KEPT = 20;
+export const ENDED_TASKS_KEPT = 1000;
 
 const prunedTasks = (book: Book, tasks: BackgroundTask[]): BackgroundTask[] => {
   const named = new Set(
@@ -2672,16 +2747,34 @@ const prunedTasks = (book: Book, tasks: BackgroundTask[]): BackgroundTask[] => {
   return tasks.filter((x) => !dropped.has(x));
 };
 
-// Background tasks seen running: each new one is added, and a known one takes the description given.
-export const tasksStarted = (book: Book, seen: TaskSeen[]): Book => {
+// Background tasks seen running at `now`: each new one is added, and a known one takes the description,
+// kind and output given, keeping its own where none is. One that ended runs again from now.
+export const tasksStarted = (
+  book: Book,
+  seen: TaskSeen[],
+  now?: number,
+): Book => {
   if (seen.length === 0) return book;
   let tasks = [...(book.tasks ?? [])];
   for (const x of seen) {
     const known = tasks.find((y) => y.id === x.id);
     const scheduled = x.scheduled ?? known?.scheduled;
+    const kind = x.kind ?? known?.kind;
+    const output = x.output ?? known?.output;
+    const startedAt =
+      known !== undefined && known.ended === undefined
+        ? known.startedAt
+        : (now ?? known?.startedAt);
+    // A task seen again keeps every field the book has for it, such as the analyses it started; only its
+    // end goes, since it runs again. The fields a sighting gives are laid over them.
+    const { ended: _ended, endedAt: _endedAt, ...kept } = known ?? {};
     const task: BackgroundTask = {
+      ...kept,
       id: x.id,
       description: x.description || known?.description || "",
+      ...(kind === undefined ? {} : { kind }),
+      ...(startedAt === undefined ? {} : { startedAt }),
+      ...(output === undefined ? {} : { output }),
       ...(scheduled === undefined ? {} : { scheduled }),
     };
     tasks = known
@@ -2691,34 +2784,82 @@ export const tasksStarted = (book: Book, seen: TaskSeen[]): Book => {
   return { ...book, tasks: prunedTasks(book, tasks) };
 };
 
+// A root cause analysis of the rootcause plugin that a subagent's tool call started: a Bash call that runs
+// `rootcause start` (as the rootcause plugin's hook matches it), and the id its reply names.
+const ROOTCAUSE_START = /^\s*rootcause\s+start\b/;
+const ROOTCAUSE_STARTED = /Started (rc-\d{8}-[0-9a-f]{6})\./;
+export const startedAnalysis = (
+  call: Record<string, unknown>,
+  result: unknown,
+): string | undefined => {
+  if (
+    call.tool !== "Bash" ||
+    typeof call.command !== "string" ||
+    !ROOTCAUSE_START.test(call.command) ||
+    typeof result !== "object" ||
+    result === null
+  )
+    return undefined;
+  const stdout = (result as Record<string, unknown>).stdout;
+  return typeof stdout === "string"
+    ? ROOTCAUSE_STARTED.exec(stdout)?.[1]
+    : undefined;
+};
+
+// The subagent task `id` started the root cause analysis `analysis`. An unknown task changes nothing.
+export const analysisStarted = (
+  book: Book,
+  id: string,
+  analysis: string,
+): Book => {
+  const task = taskOf(book, id);
+  if (task === undefined || task.analyses?.includes(analysis)) return book;
+  return {
+    ...book,
+    tasks: (book.tasks ?? []).map((x) =>
+      x === task ? { ...x, analyses: [...(x.analyses ?? []), analysis] } : x,
+    ),
+  };
+};
+
 // A background task ended with `status`: each thread it was the last open blocker of is unblocked.
 // An unknown task, or one that ended already, changes nothing.
-export const taskEnded = (book: Book, id: string, status: string): Book => {
+export const taskEnded = (
+  book: Book,
+  id: string,
+  status: string,
+  now: number,
+): Book => {
   const task = taskOf(book, id);
   if (task === undefined || task.ended !== undefined) return book;
   const how = status.trim() || "ended";
   const b: Book = {
     ...book,
     tasks: (book.tasks ?? []).map((x) =>
-      x.id === id ? { ...x, ended: how } : x,
+      x.id === id ? { ...x, ended: how, endedAt: now } : x,
     ),
   };
   const { book: freed } = unblock(
     b,
     id,
     `the ${task.scheduled ? "scheduled job" : "background task"} ${taskName(task, true)} ${how}`,
+    now,
   );
   return { ...freed, tasks: prunedTasks(freed, freed.tasks ?? []) };
 };
 
 // The engine's list of the background work in flight at a turn's end: each listed task is running, and
 // each known running task it leaves out has ended. Scheduled jobs are not on it (cronsScheduled).
-export const tasksInFlight = (book: Book, inFlight: TaskSeen[]): Book => {
+export const tasksInFlight = (
+  book: Book,
+  inFlight: TaskSeen[],
+  now: number,
+): Book => {
   const listed = new Set(inFlight.map((x) => x.id));
-  let b = tasksStarted(book, inFlight);
+  let b = tasksStarted(book, inFlight, now);
   for (const x of b.tasks ?? [])
     if (x.ended === undefined && !x.scheduled && !listed.has(x.id))
-      b = taskEnded(b, x.id, "ended");
+      b = taskEnded(b, x.id, "ended", now);
   return b;
 };
 
@@ -2728,6 +2869,7 @@ export const tasksInFlight = (book: Book, inFlight: TaskSeen[]): Book => {
 export const cronsScheduled = (
   book: Book,
   crons: readonly { id: string; recurring?: boolean }[],
+  now: number,
 ): Book => {
   const listed = new Set(crons.map((x) => x.id));
   const known = new Set((book.tasks ?? []).map((x) => x.id));
@@ -2738,7 +2880,7 @@ export const cronsScheduled = (
       x.id === WAKEUP
         ? !crons.some((c) => c.recurring === false && !known.has(c.id))
         : !listed.has(x.id);
-    if (gone) b = taskEnded(b, x.id, "ended");
+    if (gone) b = taskEnded(b, x.id, "ended", now);
   }
   return b;
 };
@@ -2746,7 +2888,7 @@ export const cronsScheduled = (
 // A scheduled job fired, submitting `text`: the running jobs whose prompt it is, else the pending wakeup
 // (whose prompt the engine may stand in for). A one-shot job has ended; a recurring one goes on, and each
 // thread it was the last open blocker of is unblocked, for Claude to block again on its next firing.
-export const scheduledFired = (book: Book, text: string): Book => {
+export const scheduledFired = (book: Book, text: string, now: number): Book => {
   const running = (book.tasks ?? []).filter(
     (x) => x.ended === undefined && x.scheduled !== undefined,
   );
@@ -2757,34 +2899,45 @@ export const scheduledFired = (book: Book, text: string): Book => {
   let b = book;
   for (const x of fired) {
     if (!x.scheduled!.recurring) {
-      b = taskEnded(b, x.id, "fired");
+      b = taskEnded(b, x.id, "fired", now);
       continue;
     }
-    b = stopWaiting(b, x.id, `the scheduled job ${taskName(x, true)} fired`);
+    b = stopWaiting(
+      b,
+      x.id,
+      `the scheduled job ${taskName(x, true)} fired`,
+      now,
+    );
   }
   return b;
 };
 
 // Another Claude session, by its name, sent a message: each thread waiting on its next message stops
 // waiting on it, and each that waited on nothing else is unblocked.
-export const sessionMessaged = (book: Book, name: string): Book =>
+export const sessionMessaged = (book: Book, name: string, now: number): Book =>
   stopWaiting(
     book,
     `${SESSION_BLOCKER}${name}`,
     `a message came from the session ${name}`,
+    now,
   );
 
 // Each open thread blocked on `id`, an event that happened (`how`) and may happen again, stops waiting
 // on it; each that has no other open blocker is unblocked, for Claude to take up.
-const stopWaiting = (book: Book, id: string, how: string): Book => {
+const stopWaiting = (
+  book: Book,
+  id: string,
+  how: string,
+  now: number,
+): Book => {
   let b = book;
   for (const t of book.threads) {
     if (t.status !== "open" || !(t.blockedBy ?? []).includes(id)) continue;
     const rest = t.blockedBy!.filter((y) => y !== id);
     const done = blockersOf(b, { ...t, blockedBy: rest }).length === 0;
-    b = withThread(b, t.id, ({ blockedBy: _, ...x }) =>
-      done ? { ...x, unblocked: how } : { ...x, blockedBy: rest },
-    );
+    b = done
+      ? freeThread(b, t.id, how, now)
+      : withThread(b, t.id, (x) => ({ ...x, blockedBy: rest }));
   }
   return b;
 };
@@ -2832,10 +2985,13 @@ export const startedTask = (
   const text = (x: unknown) =>
     typeof x === "string" && x.trim() !== "" ? x.trim() : undefined;
   const prompt = text(call.prompt);
+  const kind =
+    typeof call.tool === "string" ? KIND_OF_TOOL[call.tool] : undefined;
   if (call.tool === "CronCreate" && text(r.id) && prompt !== undefined)
     return {
       id: text(r.id)!,
       description: prompt,
+      kind,
       scheduled: { prompt, recurring: r.recurring !== false },
     };
   if (
@@ -2846,11 +3002,12 @@ export const startedTask = (
     return {
       id: WAKEUP,
       description: text(call.reason) ?? "the scheduled wakeup",
+      kind,
       scheduled: { prompt: prompt ?? "", recurring: false },
     };
   // A subagent resumed with SendMessage runs again, under the description it was started with.
   if (call.tool === "SendMessage" && text(r.resumedAgentId) !== undefined)
-    return { id: text(r.resumedAgentId)!, description: "" };
+    return { id: text(r.resumedAgentId)!, description: "", kind };
   const launched =
     r.status === "async_launched" || r.status === "remote_launched";
   const id =
@@ -2858,6 +3015,7 @@ export const startedTask = (
     (launched ? (text(r.agentId) ?? text(r.taskId)) : undefined) ??
     (call.tool === "Monitor" ? text(r.taskId) : undefined);
   if (id === undefined) return undefined;
+  const output = text(r.backgroundOutputPath) ?? text(r.outputFile);
   return {
     id,
     description:
@@ -2865,6 +3023,8 @@ export const startedTask = (
       text(r.description) ??
       text(r.workflowName) ??
       String(call.tool ?? ""),
+    ...(kind === undefined ? {} : { kind }),
+    ...(output === undefined ? {} : { output }),
   };
 };
 
@@ -2883,19 +3043,19 @@ export const notifiedEnds = (text: string): { id: string; status: string }[] =>
 
 // The status of an open thread with questions waiting on the user: theirs, not Claude's, as in
 // "Waiting on q3, q6"; undefined when none waits (a question on hold does not). Else, while threads or
-// questions it is blocked on are open, it names them: "Blocked on [[parser]], q12". It names as many as
-// fit in a status.
+// questions it is blocked on are open, it names them: "Blocked on [[parser]], q12", or "Running "Run the
+// test suite"" for background work alone (blockedLead). It names as many as fit in a status.
 export const derivedStatus = (book: Book, t: Thread): string | undefined => {
   if (t.status !== "open") return undefined;
   // An answer on its way from the browser has not reached Claude yet, so its question still waits.
   const ids = openQuestions(book, t.id)
     .filter((q) => (q.sent === undefined && q.hold === undefined) || q.onItsWay)
     .map((q) => q.id);
-  if (ids.length > 0) return namedStatus("Waiting", ids);
+  if (ids.length > 0) return namedStatus("Waiting on", ids);
   const blockers = blockersOf(book, t);
   return blockers.length > 0
     ? namedStatus(
-        "Blocked",
+        blockedLead(book, blockers),
         blockers.map((x) => blockerRef(book, x)),
       )
     : undefined;
@@ -2906,7 +3066,9 @@ export const derivedStatus = (book: Book, t: Thread): string | undefined => {
 export const stateOf = (book: Book, t: Thread): string =>
   t.status === "closed"
     ? (t.outcome ?? t.state ?? "")
-    : (derivedStatus(book, t) ?? t.state ?? "");
+    : (derivedStatus(book, t) ??
+      t.state ??
+      (t.unblocked !== undefined ? unblockedStatus(t.unblocked) : ""));
 
 // The open threads with no status: none Claude set, and no question waiting on the
 // user to give them one.
@@ -2938,18 +3100,22 @@ const ING_NOUNS = new Set([
 export const STATUS_MAX = 60;
 
 // Why a status or an outcome is longer than one short line, or undefined when it is not.
-// A question's change note is one line of at most this many characters.
+// A question's change note is one line of at most this many characters, as the ask tool tells Claude.
+// The check takes up to CHANGED_LIMIT, so that a note a little over the length Claude was told does not
+// cost the whole call.
 export const CHANGED_MAX = 120;
+export const CHANGED_LIMIT = 200;
 
 const lengthProblem = (
   what: string,
   text: string,
   max = STATUS_MAX,
+  limit = max,
 ): string | undefined => {
   const t = text.trim();
   if (/\n/.test(t))
     return `A ${what} is one line: give it again without line breaks, and put any detail in your reply.`;
-  if (t.length > max)
+  if (t.length > limit)
     return `A ${what} is at most ${max} characters, and "${t}" has ${t.length}: give it again shorter, and put any detail in your reply.`;
   return undefined;
 };
@@ -3007,7 +3173,7 @@ export const changeThread = (
     args.close === undefined
   )
     return fail(
-      derived.startsWith("Blocked")
+      !derived.startsWith("Waiting on")
         ? `[[${id}]] is blocked, so its status is "${derived}". It is yours to set again once what blocks it is done, or once you unblock it with blocked_by: [].`
         : `[[${id}]] has questions waiting on the user, so its status is theirs: "${derived}". Set a status once they are answered; leave status out to change the rest.`,
     );
@@ -3039,61 +3205,78 @@ export const changeThread = (
   }
   let b = existing === undefined ? ensure(book, [id], now) : book;
   const events: NewEvent[] = [];
-  b = withThread(b, id, ({ unblocked: _, ...t }) => {
-    // Any change takes up a thread that was unblocked.
-    let next: Thread = { ...t, touchedTurn: b.turn.n };
-    if (args.title?.trim()) {
-      if (existing !== undefined && t.title !== args.title.trim())
-        events.push({ event: "renamed", detail: args.title.trim() });
-      next = { ...next, title: args.title.trim(), isUntitled: undefined };
-    }
-    // Each edit of the summary or the status shows in the history, so the thread's age follows it.
-    if (args.summary !== undefined) {
-      if (existing !== undefined && t.summary !== args.summary.trim())
-        events.push({ event: "summary", detail: args.summary.trim() });
-      next = { ...next, summary: args.summary.trim() };
-    }
-    if (args.state !== undefined) {
-      const state = args.state.trim();
-      if (existing !== undefined && (t.state ?? "") !== state)
-        events.push({ event: "status", detail: state });
-      // Set again unchanged, it is confirmed: either way it was looked at this turn (stateTurn).
-      next = {
-        ...next,
-        state: state === "" ? undefined : state,
-        stateTurn: b.turn.n,
-      };
-      // A status set or confirmed for an idle thread reviews it: it then stays quiet for longer.
-      if (existing !== undefined && idleFor(book, existing) !== undefined)
-        next = { ...next, reviews: (t.reviews ?? 0) + 1 };
-    }
-    if (blockedBy !== undefined) {
-      const { blockedBy: _, unblocked: __, ...rest } = next;
-      next = rest;
-      // Blocking takes the place of the status Claude set, as a question waiting on the user does.
-      if (blockedBy.length > 0) {
-        next = { ...next, blockedBy, state: undefined };
-        // The history names every blocker, each task by its whole description: it has room for them.
-        events.push({
-          event: "status",
-          detail: `Blocked on ${blockedBy.map((x) => blockerRef(b, x, true)).join(", ")}`,
-        });
+  b = withThread(
+    b,
+    id,
+    ({ unblocked: _, unblockedAt: __, unblockReminded: ___, ...t }) => {
+      // Any change takes up a thread that was unblocked.
+      let next: Thread = { ...t, touchedTurn: b.turn.n };
+      if (args.title?.trim()) {
+        if (existing !== undefined && t.title !== args.title.trim())
+          events.push({ event: "renamed", detail: args.title.trim() });
+        next = { ...next, title: args.title.trim(), isUntitled: undefined };
       }
-    }
-    if (args.reopen && t.status === "closed") {
-      const { reviews: _, ...reopened } = next;
-      next = { ...reopened, status: "open", outcome: undefined };
-      events.push({ event: "reopened" });
-    }
-    if (args.close !== undefined) {
-      const { blockedBy: _, unblocked: __, ...rest } = next;
-      next = { ...rest, status: "closed", outcome: args.close.trim() };
-      events.push({ event: "closed", detail: args.close.trim() });
-    }
-    if (existing === undefined) events.unshift({ event: "opened" });
-    // Its age in the list is the time of its latest change: a status confirmed unchanged leaves it.
-    return events.length > 0 ? { ...next, updatedAt: now } : next;
-  });
+      // Each edit of the summary or the status shows in the history, so the thread's age follows it.
+      if (args.summary !== undefined) {
+        if (existing !== undefined && t.summary !== args.summary.trim())
+          events.push({ event: "summary", detail: args.summary.trim() });
+        next = { ...next, summary: args.summary.trim() };
+      }
+      if (args.state !== undefined) {
+        const state = args.state.trim();
+        if (existing !== undefined && (t.state ?? "") !== state)
+          events.push({ event: "status", detail: state });
+        // Set again unchanged, it is confirmed: either way it was looked at this turn (stateTurn).
+        next = {
+          ...next,
+          state: state === "" ? undefined : state,
+          stateTurn: b.turn.n,
+        };
+        // A status set or confirmed for an idle thread reviews it: it then stays quiet for longer.
+        if (existing !== undefined && idleFor(book, existing) !== undefined)
+          next = { ...next, reviews: (t.reviews ?? 0) + 1 };
+      }
+      if (blockedBy !== undefined) {
+        const {
+          blockedBy: _,
+          unblocked: __,
+          unblockedAt: ___,
+          unblockReminded: ____,
+          ...rest
+        } = next;
+        next = rest;
+        // Blocking takes the place of the status Claude set, as a question waiting on the user does.
+        if (blockedBy.length > 0) {
+          next = { ...next, blockedBy, state: undefined };
+          // The history names every blocker, each task by its whole description: it has room for them.
+          events.push({
+            event: "status",
+            blocked: true,
+            detail: `${blockedLead(b, blockedBy)} ${blockedBy.map((x) => blockerRef(b, x, true)).join(", ")}`,
+          });
+        }
+      }
+      if (args.reopen && t.status === "closed") {
+        const { reviews: _, ...reopened } = next;
+        next = { ...reopened, status: "open", outcome: undefined };
+        events.push({ event: "reopened" });
+      }
+      if (args.close !== undefined) {
+        const {
+          blockedBy: _,
+          unblocked: __,
+          unblockedAt: ___,
+          unblockReminded: ____,
+          ...rest
+        } = next;
+        next = { ...rest, status: "closed", outcome: args.close.trim() };
+        events.push({ event: "closed", detail: args.close.trim() });
+      }
+      if (existing === undefined) events.unshift({ event: "opened" });
+      // Its age in the list is the time of its latest change: a status confirmed unchanged leaves it.
+      return events.length > 0 ? { ...next, updatedAt: now } : next;
+    },
+  );
   b = addEvents(b, id, events, now);
   let unblockedNote = "";
   if (args.close !== undefined) {
@@ -3102,6 +3285,7 @@ export const changeThread = (
       b,
       id,
       `[[${id}]] closed with "${args.close.trim()}"`,
+      now,
     ));
   }
   let message =
@@ -3126,7 +3310,7 @@ export const changeThread = (
     message +=
       blockedBy.length > 0
         ? ` Its status is "${namedStatus(
-            "Blocked",
+            blockedLead(b, blockedBy),
             blockedBy.map((x) => blockerRef(b, x)),
           )}" until they are done; then you are told to take it up.`
         : ` It is no longer blocked: set its status now, to what is happening on it, or close it.`;
@@ -3258,7 +3442,12 @@ export const ask = (book: Book, args: AskArgs, now: number): Outcome => {
       return fail(
         `Give changed: one line on what this version of ${old.id} changes, which its card shows under the question.`,
       );
-    const long = lengthProblem("change note", args.changed, CHANGED_MAX);
+    const long = lengthProblem(
+      "change note",
+      args.changed,
+      CHANGED_MAX,
+      CHANGED_LIMIT,
+    );
     if (long !== undefined) return fail(long);
   }
   const id = old?.id ?? `q${book.nextQuestion}`;
@@ -3517,6 +3706,7 @@ export const settle = (book: Book, args: SettleArgs, now: number): Outcome => {
     b,
     q.id,
     `${q.id} was ${status}: "${resolution}"`,
+    now,
   );
   return {
     book: unblockedBook,
@@ -3798,8 +3988,9 @@ export const withQuietStops = (book: Book, n: number): Book => {
 // by one with each refusal; QUIET_STOPS ends in a row with no tool call that ran between them end it anyway.
 export const stopTurn = (
   book: Book,
+  opts: StopOptions = {},
 ): { book: Book; refusal: string | undefined } => {
-  const problem = stopProblems(book);
+  const problem = stopProblems(book, opts);
   const n = (book.turn.quietStops ?? 0) + 1;
   if (problem === undefined || n >= QUIET_STOPS)
     return { book: withQuietStops(book, 0), refusal: undefined };
@@ -3809,35 +4000,71 @@ export const stopTurn = (
   };
 };
 
-// Whether a tool call has something to tell Claude: narrations, or reply text with no tag line, that no
-// tool result has told Claude of yet.
+// Whether a tool call has something to tell Claude: untagged text, reply text or narration, that no tool
+// result has told Claude of yet.
 export const hasUntold = (book: Book): boolean =>
-  (book.turn.narrated ?? []).some((p) => p.told !== true) ||
   book.turn.untagged.some((p) => p.told !== true);
 
-// A tool call of the main conversation that ran: the count of refused turn ends goes, and narrations and
-// untagged reply text that no tool result has told Claude of yet are told now, in the note. The untagged
-// text is a hint: the stop check asks for it to be filed at the turn's end. A call a hook refused changes
+// A tool call of the main conversation that ran: the count of refused turn ends goes, and untagged text
+// that no tool result has told Claude of yet is told now, in the note: reply text with no tag line, and
+// narrations. The note is a hint: the stop check asks for the text to be filed at the turn's end. A call a hook refused changes
 // nothing: the count stays, and its result cannot carry the note, which waits for the next call that runs.
+// How long a thread may stay unblocked with no status of Claude's before the next tool result reminds
+// Claude of it, once: the user's choice.
+export const UNBLOCK_REMIND_MS = 60_000;
+
+// The open threads unblocked at least UNBLOCK_REMIND_MS before `now` that Claude has not changed since,
+// that wait on nothing again, and that no tool result has reminded Claude of.
+export const lateUnblocked = (book: Book, now: number): Thread[] =>
+  book.threads.filter(
+    (t) =>
+      t.status === "open" &&
+      t.unblocked !== undefined &&
+      t.unblockedAt !== undefined &&
+      t.unblockReminded !== true &&
+      t.state === undefined &&
+      derivedStatus(book, t) === undefined &&
+      now - t.unblockedAt >= UNBLOCK_REMIND_MS,
+  );
+
 export const toolCalled = (
   book: Book,
   didRun = true,
+  now = 0,
 ): { book: Book; note?: string } => {
   if (!didRun) return { book };
-  const b = withQuietStops(book, 0);
-  const untold = (b.turn.narrated ?? []).filter((p) => p.told !== true);
-  const untagged = b.turn.untagged.filter((p) => p.told !== true);
-  if (untold.length === 0 && untagged.length === 0) return { book: b };
-  const quote = (p: Piece) => `“${clipLine(p.text.replace(/\s+/g, " "), 200)}”`;
-  const notes = [
-    ...(untold.length === 0
+  let b = withQuietStops(book, 0);
+  const late = lateUnblocked(b, now);
+  const reminder =
+    late.length === 0
       ? []
       : [
-          `[threads] Your update to the user came as narration, not reply text: ${untold
+          `[threads] Unblocked over a minute ago and not taken up since (its status is still the one the plugin drew from what freed it): ${late
+            .map((t) => `[[${t.id}]] (${t.unblocked})`)
+            .join(
+              "; ",
+            )}. Set each one's status to what you are doing on it now, or block it again, or close it.`,
+        ];
+  for (const t of late)
+    b = withThread(b, t.id, (x) => ({ ...x, unblockReminded: true }));
+  const untold = b.turn.untagged.filter((p) => p.told !== true);
+  if (untold.length === 0)
+    return reminder.length === 0
+      ? { book: b }
+      : { book: b, note: reminder.join("\n") };
+  const narrated = untold.filter((p) => p.narration === true);
+  const untagged = untold.filter((p) => p.narration !== true);
+  const quote = (p: Piece) => `“${clipLine(p.text.replace(/\s+/g, " "), 200)}”`;
+  const notes = [
+    ...reminder,
+    ...(narrated.length === 0
+      ? []
+      : [
+          `[threads] Your update to the user came as narration: ${narrated
             .map(quote)
             .join(
               " ",
-            )} The terminal showed it from your thinking, which carries no tag line (a tag line there files nothing), so no thread holds it and the user reading the page did not see it. Write what the user needs from it again as reply text, under the tag line of the thread it is about.`,
+            )} The message before this call held no reply text, only this narration, which the terminal showed from your thinking. It has no tag line, since a narration carries none, so no thread holds it yet. File it under the threads it is about with mcp__threads__file (quote: its opening words), rather than write it again.`,
         ]),
     ...(untagged.length === 0
       ? []
@@ -3855,11 +4082,6 @@ export const toolCalled = (
       turn: {
         ...b.turn,
         untagged: b.turn.untagged.map((p) => ({ ...p, told: true })),
-        ...(b.turn.narrated === undefined
-          ? {}
-          : {
-              narrated: b.turn.narrated.map((p) => ({ ...p, told: true })),
-            }),
       },
     },
     note: notes.join("\n"),
@@ -3899,8 +4121,10 @@ const isNarration = (signature: unknown): boolean => {
   }
 };
 
-// A narration of the main conversation, kept until reply text comes after it.
-export const noteNarration = (
+// A narration of the main conversation: a piece of the turn's untagged text, which no tag line files,
+// whatever threads the turn's reply text went on under. Claude files it with mcp__threads__file, as any
+// untagged text.
+export const recordNarration = (
   book: Book,
   text: string,
   uuid: string | undefined,
@@ -3909,19 +4133,9 @@ export const noteNarration = (
   ...book,
   turn: {
     ...book.turn,
-    narrated: [
-      ...(book.turn.narrated ?? []),
-      { text: clip(text), at: now, ...(uuid === undefined ? {} : { uuid }) },
-    ],
+    untagged: [...book.turn.untagged, { text, uuid, at: now, narration: true }],
   },
 });
-
-// Reply text came: the narrations before it are answered by it.
-export const narrationAnswered = (book: Book): Book => {
-  if (book.turn.narrated === undefined) return book;
-  const { narrated: _, ...turn } = book.turn;
-  return { ...book, turn };
-};
 
 // What the end of a turn still needs, by kind: see stopChecks.
 export type StopKind =
@@ -3929,10 +4143,13 @@ export type StopKind =
   | "untitled"
   | "replied"
   | "unasked"
-  | "narrated"
   | "unfiled"
-  | "unblocked";
+  | "unblocked"
+  | "unwatched";
 export type StopCheck = { kind: StopKind; text: string };
+// inFlightKnown: false when the turn's end did not list the background work in flight, so that the book's
+// running tasks may have ended unseen, and the unwatched check is left out rather than name them.
+export type StopOptions = { inFlightKnown?: boolean };
 
 // The terms the instructions, the tool descriptions, the tool results and the refusals share, stated once.
 // Reply text: what the terminal shows of Claude's writing, every bit of which a thread must hold.
@@ -3940,7 +4157,7 @@ export const REPLY_TEXT =
   "Your reply is all the text you write in the main conversation outside thinking and tool calls: the turn's last message and every note between tool calls, however short, since the terminal shows each.";
 // An update that came as narration, which no tag line can file.
 export const NARRATION_RULE =
-  "Only reply text is filed: an update that the terminal shows from your thinking (a narration) carries no tag line, and no thread holds it, so write every update to the user as reply text under its tag line.";
+  "An update that the terminal shows from your thinking (a narration) carries no tag line, even when you wrote one: it is untagged text, which a tool result quotes back to you. File it under its threads with `mcp__threads__file` and quote, rather than write it again.";
 // Which of the user's messages a turn holds.
 export const TURN_MESSAGES =
   'the message that started the turn and every one that arrived while it ran (shown as "The user sent a new message while you were working"), tagged or not';
@@ -3949,19 +4166,22 @@ export const SEVERAL = `when the turn holds several messages of the user's (${TU
 
 // What the end of a turn still needs: untagged text to file, threads a tag opened without a title,
 // replies of the user's to questions that Claude neither settled nor revised, threads whose status says
-// they wait on the user with no open question, updates that came as narration, the user's messages of
-// the turn in no thread, and open threads that are neither blocked nor waiting on the user. Undefined
-// when nothing is missing.
-export const stopChecks = (book: Book): StopCheck[] => {
+// they wait on the user with no open question, the user's messages of the turn in no thread, open
+// threads that are neither blocked nor waiting on the user, and background work running that no open
+// thread is blocked on (unwatchedTasks). Empty when nothing is missing.
+export const stopChecks = (
+  book: Book,
+  { inFlightKnown = true }: StopOptions = {},
+): StopCheck[] => {
   const problems: StopCheck[] = [];
   if (book.turn.untagged.length > 0) {
     const quoted = book.turn.untagged.map((p) => {
       const line = p.text.split("\n")[0];
-      return `- “${clipLine(line, 80)}”`;
+      return `- “${clipLine(line, 80)}”${p.narration === true ? " (came as narration)" : ""}`;
     });
     problems.push({
       kind: "untagged",
-      text: `Your reply text this turn has ${quoted.length === 1 ? "this block" : "these blocks"} before any [[thread]] tag line, so no thread holds ${quoted.length === 1 ? "it" : "them"}:\n${quoted.join("\n")}\nOnly tag lines in reply text count: a tag in your thinking, or a section you planned but did not write, files nothing. Call mcp__threads__file with the threads this text was about and no quote to file it all there${quoted.length === 1 ? "" : ", or, to file a block alone, with quote: its opening words"}. If a section you meant to write is not among the quoted text, write it now under its tag. From now on, start the first text of every turn with a tag line, and start a new one wherever the text moves to another thread: a short note between tool calls is reply text too.`,
+      text: `Your reply text this turn has ${quoted.length === 1 ? "this block" : "these blocks"} before any [[thread]] tag line, so no thread holds ${quoted.length === 1 ? "it" : "them"}:\n${quoted.join("\n")}\nOnly tag lines in reply text count: a tag in your thinking, or a section you planned but did not write, files nothing.${book.turn.untagged.some((p) => p.narration === true) ? " Text marked as narration came as a thinking block that the terminal showed as your message: it carries no tag line even when you wrote one, so file it rather than write it again." : ""} Call mcp__threads__file with the threads this text was about and no quote to file it all there${quoted.length === 1 ? "" : ", or, to file a block alone, with quote: its opening words"}. If a section you meant to write is not among the quoted text, write it now under its tag. From now on, start the first text of every turn with a tag line, and start a new one wherever the text moves to another thread: a short note between tool calls is reply text too.`,
     });
   }
   const untitled = book.threads.filter(
@@ -3994,12 +4214,6 @@ export const stopChecks = (book: Book): StopCheck[] => {
     });
   const quoted = (pieces: Piece[]) =>
     pieces.map((p) => `- “${clipLine(p.text.split("\n")[0], 80)}”`).join("\n");
-  const narrated = book.turn.narrated ?? [];
-  if (narrated.length > 0)
-    problems.push({
-      kind: "narrated",
-      text: `${narrated.length === 1 ? "This update to the user" : "These updates to the user"} came as narration, not reply text, with no reply text after ${narrated.length === 1 ? "it" : "them"}:\n${quoted(narrated)}\nThe terminal showed ${narrated.length === 1 ? "it" : "them"} from your thinking, which carries no tag line (a tag line there files nothing), so no thread holds ${narrated.length === 1 ? "it" : "them"} and the page did not show ${narrated.length === 1 ? "it" : "them"}. Write what the user needs from ${narrated.length === 1 ? "it" : "them"} as reply text under the tag line of the thread ${narrated.length === 1 ? "it is" : "each is"} about.`,
-    });
   const unfiled = unfiledThisTurn(book);
   if (unfiled.length > 0)
     problems.push({
@@ -4020,11 +4234,41 @@ export const stopChecks = (book: Book): StopCheck[] => {
           "\n",
         )}\nBefore the turn ends, settle each one. If you can do its work now, do it. If its work is done, close it with its outcome (mcp__threads__thread close). If it waits on something other than the user, block it on that with blocked_by: another thread, a question, background work or a scheduled job by its id, the pending wakeup, or another session. If it waits on the user (a decision, a check, a look, their verdict), ask them with mcp__threads__ask. A status alone does not settle it.`,
     });
+  const unwatched = inFlightKnown ? unwatchedTasks(book) : [];
+  if (unwatched.length > 0)
+    problems.push({
+      kind: "unwatched",
+      text: `${unwatched.length === 1 ? "This background work runs" : "These background tasks run"} with no open thread blocked on ${unwatched.length === 1 ? "it" : "them"}:\n${unwatched
+        .map(
+          (x) =>
+            `- ${x.id}${x.description !== "" ? `: “${clipLine(x.description.split("\n")[0], 80)}”` : ""}`,
+        )
+        .join(
+          "\n",
+        )}\nBlock the thread whose work ${unwatched.length === 1 ? "it does" : "each does"} on it (mcp__threads__thread with blocked_by: its id), so that the thread is taken up when it ends. If it does the work of no open thread, open a thread for that work and block it there. If nothing needs it any more, stop it (TaskStop).`,
+    });
   return problems;
 };
 
-export const stopProblems = (book: Book): string | undefined => {
-  const problems = stopChecks(book);
+// The main conversation's background work still running that no open thread is blocked on: background
+// commands, monitors, workflows and subagents. Scheduled jobs are left out: a cron job or a wakeup is
+// often a loop's own pacing, which no thread waits on.
+export const unwatchedTasks = (book: Book): BackgroundTask[] => {
+  const watched = new Set(
+    book.threads
+      .filter((t) => t.status === "open")
+      .flatMap((t) => t.blockedBy ?? []),
+  );
+  return (book.tasks ?? []).filter(
+    (x) => x.ended === undefined && !x.scheduled && !watched.has(x.id),
+  );
+};
+
+export const stopProblems = (
+  book: Book,
+  opts: StopOptions = {},
+): string | undefined => {
+  const problems = stopChecks(book, opts);
   return problems.length > 0
     ? `[threads] ${problems.map((p) => p.text).join("\n")}`
     : undefined;
@@ -4037,10 +4281,11 @@ const TAG_HREF = "https://threads.invalid/";
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 // What a line's inline references leave alone: code spans, links and autolinks, and bare addresses.
 const NOT_PROSE =
-  /(`+)[^`][\s\S]*?\1|!?\[[^\]]*\]\([^)]*\)|<[^>\s]+>|https?:\/\/\S+/g;
+  /(`+)[^`][\s\S]*?\1|!?\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)|<[^>\s]+>|https?:\/\/\S+/g;
 // A Markdown link to an address in the session's shared folder, `[text](shared:report/summary.md)`, or an
 // image there, `![a chart](shared:charts/spending.png)`, which the web page draws in the message.
-const SHARED_LINK = /(!?)\[([^\]\n]*)\]\(shared:([^)\s]*)\)/g;
+// Its address may hold one level of balanced parentheses, as in CommonMark, as the page reads it.
+const SHARED_LINK = /(!?)\[([^\]\n]*)\]\(shared:((?:[^()\s]|\([^()\s]*\))*)\)/g;
 const CODE_SPAN = /(`+)[^`][\s\S]*?\1/g;
 
 // A `shared:` address as a `file://` URL of the real path in the shared folder at root, or undefined for
@@ -4057,7 +4302,13 @@ export const sharedHref = (root: string, path: string): string | undefined => {
   if (decoded.some((x) => x === "." || x === ".." || x.includes("\\")))
     return undefined;
   const base = root.replace(/\/+$/, "").split("/").map(encodeURIComponent);
-  return `file://${[...base, ...decoded.map(encodeURIComponent)].join("/")}`;
+  // Parentheses escaped too, so that the Markdown link around it ends where it should.
+  const encode = (x: string) =>
+    encodeURIComponent(x).replace(
+      /[()]/g,
+      (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  return `file://${[...base, ...decoded.map(encode)].join("/")}`;
 };
 
 // A reply's text with each link to a `shared:` address, outside code, going to the file or folder itself

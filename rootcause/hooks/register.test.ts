@@ -142,7 +142,7 @@ const start = (symptom: string) => ({
   command: `rootcause start <<'EOF'\nsymptom: ${symptom}\nEOF`,
 });
 
-test("the first analysis of a session registers it with the web UI, and the user and the main session get its page once", async ($, on) => {
+test("the first analysis of a session registers it with the web UI, the user and the main session get its page once, and the main session each analysis's id", async ($, on) => {
   const state = engine(on, new Set());
   const call = (input: Record<string, unknown>, agentId?: string) =>
     $.tool.call({ ...input, agentId } as never);
@@ -166,13 +166,18 @@ test("the first analysis of a session registers it with the web UI, and the user
     (await call({ tool: "Read", file_path: "/x" }, "rc")).context ?? [],
   ).toEqual([]);
   expect((await call({ tool: "Read", file_path: "/x" })).context).toEqual([
+    "[rootcause] A rootcause agent started analysis rc-20261020-3f9a2c. Name it by this id when you mention it to the user.",
     expect.stringMatching(
       /live in a browser, at http:\/\/127\.0\.0\.1:7391\/s\/session-a\. Give the user this link in your next reply\.$/,
     ),
   ]);
+  // Each later analysis gives the main session its id alone.
   await call(start("Another symptom"), "rc2");
   expect(state.runs).toHaveLength(2);
   expect(state.toasts).toHaveLength(1);
+  expect((await call({ tool: "Read", file_path: "/x" })).context).toEqual([
+    "[rootcause] A rootcause agent started analysis rc-20261020-3f9a2c. Name it by this id when you mention it to the user.",
+  ]);
   expect((await call({ tool: "Read", file_path: "/x" })).context ?? []).toEqual(
     [],
   );
@@ -257,12 +262,13 @@ test("a session that goes on under a new id, after a /clear, gets its own page a
     expect.stringContaining("/s/session-a"),
     expect.stringContaining("/s/session-b"),
   ]);
-  expect(
-    (await call({ tool: "Read", file_path: "/x" })).context?.[0],
-  ).toContain("/s/session-b");
+  expect((await call({ tool: "Read", file_path: "/x" })).context).toEqual([
+    expect.stringContaining("started analysis rc-20261020-3f9a2c"),
+    expect.stringContaining("/s/session-b"),
+  ]);
 });
 
-test("a resumed session with analyses registers its new process and shows its page, with no note, and an unknown one nothing", async ($, on) => {
+test("a resumed session with analyses registers its new process and shows its page, with no note of its page, and an unknown one nothing", async ($, on) => {
   const state = engine(on, new Set(["session-a"]));
   const call = (input: Record<string, unknown>, agentId?: string) =>
     $.tool.call({ ...input, agentId } as never);
@@ -277,11 +283,12 @@ test("a resumed session with analyses registers its new process and shows its pa
   expect(state.toasts).toEqual([
     expect.stringContaining("http://127.0.0.1:7391/s/session-a"),
   ]);
+  // Its page was given before the resume: the note gives the analysis's id alone.
   await call(start("After the resume"), "rc");
   expect(state.toasts).toHaveLength(1);
-  expect((await call({ tool: "Read", file_path: "/x" })).context ?? []).toEqual(
-    [],
-  );
+  expect((await call({ tool: "Read", file_path: "/x" })).context).toEqual([
+    expect.stringContaining("started analysis rc-20261020-3f9a2c"),
+  ]);
   state.session = "session-new";
   await $.session.start({
     cwd: "/work",

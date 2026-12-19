@@ -12,7 +12,8 @@
 // Claude's: says (the person's message, typed elsewhere), reply (text with tag lines), thread, ask,
 // settle, file (the arguments of the model's tools), working (whether a turn runs), wait (story time that
 // passes, such as "3m"), read: "all" (the person has read everything so far), share (files put in
-// the session's shared folder: path to text).
+// the session's shared folder: path to text), started (a background task: id and description), ended
+// (a background task's id and how it ended).
 
 const REQUEST =
   "Three things: importing my bank's CSV double-counts transfers between my own accounts; I'd like the monthly report as an HTML page; and test_rollover fails on CI about once a week.";
@@ -304,6 +305,11 @@ index 9e14ad5..fb172f2 100644
 `;
 
 const T = (id) => `.list a[href="#/t/${id}"]`;
+// A thread's box in the graph of the threads.
+const G = (id) =>
+  `.dagpop .dag-graph g.node[aria-label="Open the thread ${id}"]`;
+// The background task that the importer's fix waits on in the fourth video.
+const REIMPORT = "b5k8m2q7";
 
 // What Claude shares in the last videos: the yearly summary so far, as Markdown, a chart, its data,
 // and a first draft of the page. The chart follows the page's light or dark theme.
@@ -658,8 +664,20 @@ const steps = [
       },
       { thread: { id: "flaky-ci", status: "Pinning the test's clock." } },
       {
+        started: {
+          id: REIMPORT,
+          description: "Re-import March and compare the totals",
+        },
+      },
+      { thread: { id: "import-dupes", blocked_by: [REIMPORT] } },
+      {
         reply:
-          "[[import-dupes]]\nThe importer's tests pass on CI too. The one red run today was [[flaky-ci]]'s, not this change's.",
+          "[[import-dupes]]\nThe importer's tests pass on CI too. The one red run today was [[flaky-ci]]'s, not this change's. March is importing again in the background, so I can compare its totals.",
+      },
+      { thread: { id: "budgets", blocked_by: ["import-dupes"] } },
+      {
+        reply:
+          '[[budgets]]\nFive of the six are set. "Other" comes to 640 a month because its three months hold transfers that were booked twice, so I\'ll set it once [[import-dupes]] is fixed.',
       },
     ],
     hold: 2000,
@@ -748,6 +766,53 @@ const steps = [
     caption: "A thread that waits on other work says what it waits on",
     at: ".tstatus >> visible=true",
   },
+  { phone: [{ click: "a.back", hold: 900 }] },
+  {
+    caption: "Graph draws every thread and what it waits on",
+    at: '[data-act="dag"] >> visible=true',
+  },
+  { click: '[data-act="dag"] >> visible=true', hold: 400 },
+  { until: ".dagpop .dag-graph svg", hold: 2400 },
+  {
+    desktop: [
+      { hover: G("import-dupes"), hold: 1200 },
+      {
+        caption: "Point at a thread to pick out its arrows",
+        at: G("import-dupes"),
+      },
+      { hover: G("budgets"), hold: 1200 },
+      { caption: "Press a thread to open it", at: G("budgets") },
+      { click: G("budgets"), hold: 300 },
+      { hover: '[data-mid]:has-text("comes to 640")', hold: 2400 },
+      { click: T("release-05"), hold: 1200 },
+    ],
+    phone: [
+      // A phone shows the graph at a size it can read, wider than the window: the background task
+      // that import-dupes waits on is off to the side.
+      {
+        scroll: `.dagpop .dag-graph g.node[data-key*="${REIMPORT}"]`,
+        block: "nearest",
+        inline: "end",
+        hold: 1600,
+      },
+      { click: G("import-dupes"), hold: 1200 },
+      {
+        caption: "Tap a thread to pick out its arrows",
+        at: G("import-dupes"),
+      },
+      { scroll: G("budgets"), block: "nearest", inline: "start" },
+      { click: G("budgets"), hold: 1200 },
+      { caption: "Tap it again to open it", at: G("budgets") },
+      { click: G("budgets"), hold: 600 },
+      {
+        scroll: '[data-mid]:has-text("comes to 640")',
+        block: "end",
+        hold: 2400,
+      },
+      { click: "a.back", hold: 900 },
+      { click: '[data-k="row-release-05"] .rtitle', hold: 1200 },
+    ],
+  },
   {
     claude: [
       { wait: "4m" },
@@ -772,6 +837,7 @@ const steps = [
   {
     claude: [
       { wait: "1m" },
+      { ended: { id: REIMPORT, how: "completed" } },
       {
         reply:
           "[[import-dupes]]\nMerged: a transfer between your accounts is booked once, as a Transfer, and the March import no longer counts 14 of them twice.",
@@ -783,6 +849,11 @@ const steps = [
         },
       },
       { wait: "30s" },
+      {
+        reply:
+          '[[budgets]]\nWith each transfer booked once, "other" comes to 320 a month. All six budgets are set.',
+      },
+      { thread: { id: "budgets", close: "Set all six budgets." } },
       { thread: { id: "release-05", status: "Tagging v0.5.0." } },
       {
         reply: "[[release-05]]\nBoth fixes are in. Tagging v0.5.0 now.",

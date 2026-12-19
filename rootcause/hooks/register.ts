@@ -17,6 +17,7 @@ It returns a report of the causes it found and the steps it recommends fixing at
 - If a cause is a design that an earlier session chose, judge it and change it when the report says to: it is yours. If a cause is a decision the user made or asked for, and that decision may be the mistake, say so and ask the user before you build around it.
 - The report also says what would have avoided the defect: a design, interface, check or process that made it easy to make or slow to find. Make the changes it marks worth it when they are yours and small; propose the others to the user.
 - In your report to the user, give the causes, each fix of the report with what you changed for it or that you did not and why, the deeper causes you left alone, and what would have avoided the defect.
+- Name an analysis by its id (such as \`rc-20260301-0a0b0c\`) whenever you mention it to the user, while it runs and after: a note gives you the id when the agent starts it, and the report's last line names its file.
 
 Do not start the agent for a defect or a correction when it would add nothing: its cause is already known and you checked it in one step, or an agent or the work under way is already answering the question it would ask. Say so in your report to the user, with the cause and your reason.`;
 
@@ -49,6 +50,9 @@ const helperNoRecord =
 
 const staleNote = (listing: string) =>
   `[rootcause] These root cause analyses of this project have been open for more than a day:\n${listing}\nTell the user about them once, and ask whether to finish each (a rootcause agent continues it, briefed with its id) or abandon it (\`rootcause abandon ID\` with a reason). An analysis left open is a finding nobody acts on.`;
+
+const startedNote = (id: string) =>
+  `[rootcause] A rootcause agent started analysis ${id}. Name it by this id when you mention it to the user.`;
 
 const giveLink = (url: string) =>
   `[rootcause] The user can follow this session's root cause analyses live in a browser, at ${url}. Give the user this link in your next reply.`;
@@ -102,6 +106,7 @@ export const register: Register = (on) => {
       if (started === null) return result;
       const session = await $.session.id();
       const url = await serve($, ["--session", session, "--claim", started[1]]);
+      notes.push(startedNote(started[1]));
       if (url !== undefined && !linked.has(session)) {
         linked.add(session);
         $.ui.toast(`Root cause analyses, live: ${url}`, { timeoutMs: 15_000 });

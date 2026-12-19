@@ -8,10 +8,13 @@ import {
   sessionMessaged,
   notifiedEnds,
   startedTask,
+  startedAnalysis,
+  analysisStarted,
   taskEnded,
   tasksInFlight,
   tasksStarted,
   CHANGED_MAX,
+  CHANGED_LIMIT,
   STATUS_MAX,
   heldQuestions,
   waitingOn,
@@ -58,12 +61,16 @@ import {
   settle,
   startTurn,
   stopChecks,
-  narrationAnswered,
+  ENDED_TASKS_KEPT,
+  kindOfType,
+  unwatchedTasks,
   narrationOf,
-  noteNarration,
+  recordNarration,
   stopTurn,
   toolCalled,
   unblockedThreads,
+  lateUnblocked,
+  UNBLOCK_REMIND_MS,
   QUIET_STOPS,
   stopProblems,
   waitsOnUser,
@@ -871,18 +878,26 @@ test("a thread blocked on a thread and a question shows them as its status, is n
   expect(closed.message).not.toContain("unblocked");
   b = closed.book;
   expect(stateOf(b, later())).toBe("Blocked on q1");
-  // The last: the call that settles it says to take the thread up, which has no status now.
+  // The last: the call that settles it says to take the thread up, whose status names what freed it until
+  // Claude changes the thread, and its history says so.
   const settled = settle(b, { question: "q1", answer: "Yes." }, 21);
   expect(settled.message).toContain(
     '[[later]] is unblocked (q1 was answered: "Yes."). Take it up now',
   );
   b = settled.book;
-  expect(stateOf(b, later())).toBe("");
-  expect(statusless(b).map((t) => t.id)).toContain("later");
+  expect(stateOf(b, later())).toBe("Taking up after q1 was answered");
+  expect(later().unblockedAt).toBe(21);
+  expect(later().events?.at(-1)).toMatchObject({
+    event: "status",
+    detail: "Taking up after q1 was answered",
+    at: 21,
+  });
+  expect(statusless(b).map((t) => t.id)).not.toContain("later");
+  expect(unblockedThreads(b).map((t) => t.id)).toContain("later");
   expect(promptContext(b, "hi")).toContain("Unblocked threads: [[later]]");
   // Reopening a blocker does not block it again; a change takes it up.
   b = changeThread(b, { id: "base", reopen: true }, 22).book;
-  expect(stateOf(b, later())).toBe("");
+  expect(stateOf(b, later())).toBe("Taking up after q1 was answered");
   b = changeThread(b, { id: "later", state: "Working on it." }, 23).book;
   expect(promptContext(b, "hi")).not.toContain("Unblocked threads");
 });
@@ -2858,8 +2873,13 @@ test("a revision keeps the version it replaces, and says in one line what it cha
   expect(ask(b, { ...v2, changed: "Light\nor dark." }, 3).message).toContain(
     "one line",
   );
+  // The check takes a note somewhat longer than the length the tool gives, and its refusal gives that
+  // length.
   expect(
-    ask(b, { ...v2, changed: "x".repeat(CHANGED_MAX + 1) }, 3).message,
+    ask(b, { ...v2, changed: "x".repeat(CHANGED_LIMIT) }, 3).isError,
+  ).not.toBe(true);
+  expect(
+    ask(b, { ...v2, changed: "x".repeat(CHANGED_LIMIT + 1) }, 3).message,
   ).toContain(`at most ${CHANGED_MAX} characters`);
   b = ask(b, { ...v2, changed: "Asks about light or dark." }, 3).book;
   b = ask(
@@ -2967,11 +2987,13 @@ test("a text's image, video and audio links of the shared folder are the media i
     "![fenced](shared:fenced.png)",
     "```",
     "![after the fence](shared:after.mp3)",
+    "![dark](shared:clips/take%201%20(dark).mp4)",
   ].join("\n");
   expect(sharedMediaLinks(text)).toEqual([
     "shared:charts/runs.png",
     "shared:clips/run%20one.webm",
     "shared:after.mp3",
+    "shared:clips/take%201%20(dark).mp4",
   ]);
   expect(
     embeddedFiles(
@@ -3065,6 +3087,10 @@ test("a link to a shared: address goes to the real path in the shared folder, ou
   // So is a video the page plays inline.
   expect(sharedLinks("![the run](shared:clips/run.webm)", root)).toBe(
     "[the run](file:///home/u/.claude/threads/shared/s1/clips/run.webm)",
+  );
+  // An address may hold balanced parentheses, which the file:// link escapes.
+  expect(sharedLinks("[dark](shared:clips/take%201%20(dark).mp4).", root)).toBe(
+    "[dark](file:///home/u/.claude/threads/shared/s1/clips/take%201%20%28dark%29.mp4).",
   );
   // Code is left as written, and so is an address that would leave the folder.
   expect(
@@ -3380,20 +3406,32 @@ test("a thread blocks on background work by its task id until the task ends", as
   b = quietPrompts(b, 10, 0);
   expect(idleFor(b, build())).toBeUndefined();
   // One task ends: still blocked on the rest. An unknown task, or one ended twice, changes nothing.
-  b = taskEnded(b, "b7k2q9x", "completed");
-  expect(taskEnded(b, "b7k2q9x", "failed")).toBe(b);
-  expect(taskEnded(b, "zzz", "completed")).toBe(b);
+  b = taskEnded(b, "b7k2q9x", "completed", 1000);
+  expect(taskEnded(b, "b7k2q9x", "failed", 1000)).toBe(b);
+  expect(taskEnded(b, "zzz", "completed", 1000)).toBe(b);
   expect(stateOf(b, build())).toBe(
     'Blocked on [[gate]], "Review the parser change"',
   );
   b = changeThread(b, { id: "gate", close: "Merged." }, 20).book;
   expect(build().unblocked).toBeUndefined();
+  // Waiting on background work alone, it is running, not blocked.
+  expect(stateOf(b, build())).toBe('Running "Review the parser change"');
+  // The history's status event names every blocker, marked as written by blocking.
+  expect(
+    build().events.find((e) => e.event === "status" && e.blocked),
+  ).toMatchObject({
+    detail:
+      'Blocked on "Run the test suite", [[gate]], "Review the parser change"',
+  });
   // The last ends: the thread is unblocked, named in the next prompt's context and at the turn's end.
-  b = taskEnded(b, "a3f9e1c0d2", "completed");
+  b = taskEnded(b, "a3f9e1c0d2", "completed", 1000);
   expect(build().unblocked).toBe(
     'the background task "Review the parser change" completed',
   );
-  expect(stateOf(b, build())).toBe("");
+  expect(stateOf(b, build())).toBe(
+    'Taking up after the background task "Review the parser chan…',
+  );
+  expect(stateOf(b, build()).length).toBe(STATUS_MAX);
   expect(promptContext(b, "hi")).toContain(
     'Unblocked threads: [[build]] (the background task "Review the parser change" completed)',
   );
@@ -3422,22 +3460,23 @@ test("a thread blocks on a one-shot cron job until it fires, and on a recurring 
   expect(once).toEqual({
     id: "c41a",
     description: "Check the deploy.",
+    kind: "cron",
     scheduled: { prompt: "Check the deploy.", recurring: false },
   });
   b = tasksStarted(b, [once, every]);
   b = changeThread(b, { id: "deploy", blockedBy: ["c41a"] }, 2).book;
   b = changeThread(b, { id: "nightly", blockedBy: ["c52b"] }, 2).book;
   expect(stateOf(b, threadOf(b, "deploy")!)).toBe(
-    'Blocked on "Check the deploy."',
+    'Awaiting "Check the deploy."',
   );
   // The turn's end lists background work, which holds no scheduled jobs: they go on.
-  b = tasksInFlight(b, []);
+  b = tasksInFlight(b, [], 1000);
   expect(stateOf(b, threadOf(b, "deploy")!)).toBe(
-    'Blocked on "Check the deploy."',
+    'Awaiting "Check the deploy."',
   );
   // Another prompt changes nothing; the recurring job's fires it and leaves it running.
-  expect(scheduledFired(b, "Something else.")).toBe(b);
-  b = scheduledFired(b, "Read the nightly  report.");
+  expect(scheduledFired(b, "Something else.", 1000)).toBe(b);
+  b = scheduledFired(b, "Read the nightly  report.", 1000);
   expect(threadOf(b, "nightly")!.unblocked).toBe(
     'the scheduled job "Read the nightly report." fired',
   );
@@ -3446,10 +3485,10 @@ test("a thread blocks on a one-shot cron job until it fires, and on a recurring 
   // Blocked again, it waits for the next firing.
   b = changeThread(b, { id: "nightly", blockedBy: ["c52b"] }, 3).book;
   expect(stateOf(b, threadOf(b, "nightly")!)).toBe(
-    'Blocked on "Read the nightly report."',
+    'Awaiting "Read the nightly report."',
   );
   // The one-shot job fires once and ends.
-  b = scheduledFired(b, "Check the deploy.");
+  b = scheduledFired(b, "Check the deploy.", 1000);
   expect(threadOf(b, "deploy")!.unblocked).toBe(
     'the scheduled job "Check the deploy." fired',
   );
@@ -3458,7 +3497,7 @@ test("a thread blocks on a one-shot cron job until it fires, and on a recurring 
   expect(
     endedScheduled({ tool: "CronDelete", id: "c52b" }, { id: "c52b" }),
   ).toEqual({ id: "c52b", status: "deleted" });
-  b = taskEnded(b, "c52b", "deleted");
+  b = taskEnded(b, "c52b", "deleted", 1000);
   expect(threadOf(b, "nightly")!.unblocked).toBe(
     'the scheduled job "Read the nightly report." deleted',
   );
@@ -3489,23 +3528,25 @@ test("a cron job the turn's end no longer lists has ended, and the pending wakeu
   ]);
   b = changeThread(b, { id: "ci", blockedBy: ["wakeup"] }, 2).book;
   b = changeThread(b, { id: "poll", blockedBy: ["c9"] }, 2).book;
-  expect(stateOf(b, threadOf(b, "ci")!)).toBe(
-    'Blocked on "watching the CI run"',
-  );
+  expect(stateOf(b, threadOf(b, "ci")!)).toBe('Awaiting "watching the CI run"');
   // Listed under the engine's own id, the wakeup is still pending.
-  const listed = cronsScheduled(b, [
-    { id: "c9", recurring: true },
-    { id: "e7f1", recurring: false },
-  ]);
+  const listed = cronsScheduled(
+    b,
+    [
+      { id: "c9", recurring: true },
+      { id: "e7f1", recurring: false },
+    ],
+    1000,
+  );
   expect(listed).toBe(b);
   // A wakeup fires with a prompt the engine may rewrite: no job's prompt matches, so the wakeup fired.
-  const fired = scheduledFired(b, "<<the loop's own text>>");
+  const fired = scheduledFired(b, "<<the loop's own text>>", 1000);
   expect(threadOf(fired, "ci")!.unblocked).toBe(
     'the scheduled job "watching the CI run" fired',
   );
   expect(threadOf(fired, "poll")!.unblocked).toBeUndefined();
   // Gone from the list, both have ended.
-  const gone = cronsScheduled(b, []);
+  const gone = cronsScheduled(b, [], 1000);
   expect(gone.tasks!.map((x) => [x.id, x.ended])).toEqual([
     ["wakeup", "ended"],
     ["c9", "ended"],
@@ -3551,13 +3592,13 @@ test("a thread blocked on another session waits for that session's next message"
     changeThread(b, { id: "docs", blockedBy: ["session:"] }, 2).isError,
   ).toBe(true);
   // Another session's message changes nothing.
-  expect(sessionMessaged(b, "billing")).toBe(b);
+  expect(sessionMessaged(b, "billing", 1000)).toBe(b);
   // Its message: still blocked on the open thread, no longer on the session.
-  b = sessionMessaged(b, "docs-site");
+  b = sessionMessaged(b, "docs-site", 1000);
   expect(threadOf(b, "api")!.blockedBy).toEqual(["docs"]);
   expect(stateOf(b, threadOf(b, "api")!)).toBe("Blocked on [[docs]]");
   b = changeThread(b, { id: "api", blockedBy: ["session:docs-site"] }, 3).book;
-  b = sessionMessaged(b, "docs-site");
+  b = sessionMessaged(b, "docs-site", 1000);
   expect(threadOf(b, "api")!.unblocked).toBe(
     "a message came from the session docs-site",
   );
@@ -3577,7 +3618,7 @@ test("a thread blocked on another session waits for that session's next message"
 test("blocked_by refuses a background task that ended or that threads never saw", async () => {
   let b = opened(emptyBook(), "build");
   b = tasksStarted(b, [{ id: "b1", description: "Build the docs" }]);
-  b = taskEnded(b, "b1", "failed");
+  b = taskEnded(b, "b1", "failed", 1000);
   const ended = changeThread(b, { id: "build", blockedBy: ["b1"] }, 3);
   expect(ended.isError).toBe(true);
   expect(ended.message).toContain('"Build the docs") ended already (failed)');
@@ -3592,6 +3633,47 @@ test("blocked_by refuses a background task that ended or that threads never saw"
   ).toBeUndefined();
 });
 
+test("the turn's end is refused while background work runs that no open thread is blocked on", async () => {
+  let b = opened(opened(emptyBook(), "build"), "docs");
+  b = tasksStarted(b, [
+    { id: "b1", description: "Build the site\nand its assets" },
+    { id: "a2", description: "" },
+    {
+      id: "nightly",
+      description: "Check the mirror",
+      scheduled: { prompt: "Check the mirror", recurring: true },
+    },
+  ]);
+  b = changeThread(b, { id: "build", state: "Building." }, 3).book;
+  b = changeThread(b, { id: "docs", state: "Writing." }, 3).book;
+  // Scheduled jobs are left out.
+  expect(unwatchedTasks(b).map((x) => x.id)).toEqual(["b1", "a2"]);
+  const check = stopChecks(b).find((c) => c.kind === "unwatched")!;
+  expect(check.text).toContain(
+    "These background tasks run with no open thread blocked on them",
+  );
+  expect(check.text).toContain("- b1: “Build the site”");
+  expect(check.text).toContain("- a2\n");
+  expect(check.text).not.toContain("nightly");
+  expect(stopTurn(b).refusal).toContain("- b1: “Build the site”");
+  // A turn's end that did not list the work in flight leaves the check out.
+  expect(
+    stopChecks(b, { inFlightKnown: false }).some((c) => c.kind === "unwatched"),
+  ).toBe(false);
+  // A thread blocked on it watches it, and one that closed does not.
+  b = changeThread(b, { id: "build", blockedBy: ["b1"] }, 4).book;
+  b = changeThread(b, { id: "docs", blockedBy: ["a2"] }, 4).book;
+  expect(stopChecks(b).some((c) => c.kind === "unwatched")).toBe(false);
+  b = changeThread(b, { id: "docs", close: "Wrote the guide." }, 5).book;
+  expect(unwatchedTasks(b).map((x) => x.id)).toEqual(["a2"]);
+  expect(stopChecks(b).find((c) => c.kind === "unwatched")!.text).toContain(
+    "This background work runs with no open thread blocked on it:\n- a2",
+  );
+  // Ended work needs no thread.
+  b = taskEnded(b, "a2", "completed", 6);
+  expect(stopChecks(b).some((c) => c.kind === "unwatched")).toBe(false);
+});
+
 test("the list of work in flight at a turn's end ends the tasks it leaves out", async () => {
   let b = opened(emptyBook(), "build");
   b = tasksStarted(b, [
@@ -3599,14 +3681,18 @@ test("the list of work in flight at a turn's end ends the tasks it leaves out", 
     { id: "b2", description: "Lint" },
   ]);
   b = changeThread(b, { id: "build", blockedBy: ["b1"] }, 3).book;
-  b = tasksInFlight(b, [
-    { id: "b2", description: "Lint" },
-    { id: "b3", description: "Watch the logs" },
-  ]);
+  b = tasksInFlight(
+    b,
+    [
+      { id: "b2", description: "Lint" },
+      { id: "b3", description: "Watch the logs" },
+    ],
+    1000,
+  );
   expect(b.tasks).toEqual([
-    { id: "b1", description: "Build", ended: "ended" },
+    { id: "b1", description: "Build", ended: "ended", endedAt: 1000 },
     { id: "b2", description: "Lint" },
-    { id: "b3", description: "Watch the logs" },
+    { id: "b3", description: "Watch the logs", startedAt: 1000 },
   ]);
   expect(threadOf(b, "build")!.unblocked).toBe(
     'the background task "Build" ended',
@@ -3617,15 +3703,17 @@ test("the book keeps running tasks, ended ones an open thread names, and the lat
   let b = opened(emptyBook(), "build");
   b = tasksStarted(b, [{ id: "keep", description: "Long run" }]);
   b = changeThread(b, { id: "build", blockedBy: ["keep"] }, 3).book;
-  for (let i = 0; i < 30; i++) {
+  const n = ENDED_TASKS_KEPT + 10;
+  for (let i = 0; i < n; i++) {
     b = tasksStarted(b, [{ id: `t${i}`, description: `Task ${i}` }]);
-    b = taskEnded(b, `t${i}`, "completed");
+    b = taskEnded(b, `t${i}`, "completed", 1000);
   }
   const ids = (b.tasks ?? []).map((x) => x.id);
   expect(ids).toContain("keep");
-  expect(ids).not.toContain("t0");
-  expect(ids).toContain("t29");
-  expect(ids.length).toBe(21);
+  expect(ids).not.toContain("t9");
+  expect(ids).toContain("t10");
+  expect(ids).toContain(`t${n - 1}`);
+  expect(ids.length).toBe(ENDED_TASKS_KEPT + 1);
 });
 
 test("a task notification names the tasks it reports ended", () => {
@@ -3645,19 +3733,85 @@ test("a task notification names the tasks it reports ended", () => {
   expect(notifiedEnds("no notification here")).toEqual([]);
 });
 
+test("a task keeps its kind, when it started and ended, and its output; one that runs again starts anew", () => {
+  let b = tasksStarted(
+    emptyBook(),
+    [
+      {
+        id: "a3f9",
+        description: "Review",
+        kind: "subagent",
+        output: "/tmp/a3f9.output",
+      },
+    ],
+    100,
+  );
+  // Seen again while it runs, by the list of work in flight, it keeps what it had.
+  b = tasksInFlight(
+    b,
+    [{ id: "a3f9", description: "", kind: "subagent" }],
+    200,
+  );
+  expect(b.tasks).toEqual([
+    {
+      id: "a3f9",
+      description: "Review",
+      kind: "subagent",
+      startedAt: 100,
+      output: "/tmp/a3f9.output",
+    },
+  ]);
+  b = taskEnded(b, "a3f9", "completed", 300);
+  expect(b.tasks![0]).toMatchObject({ ended: "completed", endedAt: 300 });
+  // Resumed, it runs again from then.
+  b = tasksStarted(b, [{ id: "a3f9", description: "", kind: "subagent" }], 400);
+  expect(b.tasks).toEqual([
+    {
+      id: "a3f9",
+      description: "Review",
+      kind: "subagent",
+      startedAt: 400,
+      output: "/tmp/a3f9.output",
+    },
+  ]);
+  expect(kindOfType("shell")).toBe("command");
+  expect(kindOfType("subagent")).toBe("subagent");
+  expect(kindOfType("monitor")).toBe("monitor");
+  expect(kindOfType(undefined)).toBeUndefined();
+});
+
 test("a tool call's result names the background work it started", () => {
   expect(
     startedTask(
       { tool: "Bash", description: "Run the test suite" },
-      { stdout: "", backgroundTaskId: "b7k2q9x" },
+      {
+        stdout: "",
+        backgroundTaskId: "b7k2q9x",
+        backgroundOutputPath: "/tmp/work/tasks/b7k2q9x.output",
+      },
     ),
-  ).toEqual({ id: "b7k2q9x", description: "Run the test suite" });
+  ).toEqual({
+    id: "b7k2q9x",
+    description: "Run the test suite",
+    kind: "command",
+    output: "/tmp/work/tasks/b7k2q9x.output",
+  });
   expect(
     startedTask(
       { tool: "Agent", description: "Review" },
-      { status: "async_launched", agentId: "a3f9", description: "Review" },
+      {
+        status: "async_launched",
+        agentId: "a3f9",
+        description: "Review",
+        outputFile: "/tmp/work/tasks/a3f9.output",
+      },
     ),
-  ).toEqual({ id: "a3f9", description: "Review" });
+  ).toEqual({
+    id: "a3f9",
+    description: "Review",
+    kind: "subagent",
+    output: "/tmp/work/tasks/a3f9.output",
+  });
   expect(
     startedTask(
       { tool: "Workflow" },
@@ -3667,13 +3821,13 @@ test("a tool call's result names the background work it started", () => {
         workflowName: "review-changes",
       },
     ),
-  ).toEqual({ id: "w5", description: "review-changes" });
+  ).toEqual({ id: "w5", description: "review-changes", kind: "workflow" });
   expect(
     startedTask(
       { tool: "Monitor", description: "Watch the deploy" },
       { taskId: "m2", timeoutMs: 0 },
     ),
-  ).toEqual({ id: "m2", description: "Watch the deploy" });
+  ).toEqual({ id: "m2", description: "Watch the deploy", kind: "monitor" });
   // A subagent that ran in the foreground, and a foreground command, start nothing.
   expect(
     startedTask(
@@ -3700,10 +3854,30 @@ test("a blocked thread's history and Claude's notes name a background task by it
     detail: 'Blocked on [[docs]], "Rebuild the search index for every locale"',
   });
   b = changeThread(b, { id: "docs", close: "Written." }, 4).book;
-  b = taskEnded(b, "b9", "completed");
+  b = taskEnded(b, "b9", "completed", 1000);
   expect(site().unblocked).toBe(
     'the background task "Rebuild the search index for every locale" completed',
   );
+});
+
+// The web page's graph reads a closed thread's last blockers back from these words (lastBlockerKeys in
+// web/index.html), so each kind of blocker keeps a form it can tell apart.
+test("a blocked thread's history names each kind of blocker in a form of its own", async () => {
+  let b = opened(opened(opened(emptyBook(), "site"), "docs"), "gate");
+  b = ask(b, { thread: "gate", question: "Ship it?" }, 2).book;
+  b = tasksStarted(b, [
+    { id: "b9", description: 'Run the "nightly" suite, then report' },
+  ]);
+  b = changeThread(
+    b,
+    { id: "site", blockedBy: ["docs", "q1", "b9", "session:docs-site"] },
+    3,
+  ).book;
+  expect(historyOf(b, "site").at(-1)).toMatchObject({
+    event: "status",
+    detail:
+      "Blocked on [[docs]], q1, \"Run the 'nightly' suite, then report\", the session docs-site",
+  });
 });
 
 // A thinking block's signature with a header naming its kind, as the API writes one.
@@ -3815,7 +3989,7 @@ test("reply text with no tag line is hinted at once on the next tool result that
   expect(stopProblems(b) ?? "").not.toContain("Checking the build first.");
 });
 
-test("an update that came as narration is told once on a tool result, and holds the turn's end until reply text comes", () => {
+test("an update that came as narration is untagged text: told once on a tool result, and holding the turn's end until it is filed by quote", () => {
   expect(
     narrationOf([
       {
@@ -3839,22 +4013,116 @@ test("an update that came as narration is told once on a tool result, and holds 
   ]);
   expect(said).toBe("The build is out; press Reload on the page.");
   let b = startTurn(emptyBook(), "[[main]] go", "p1", 1);
-  b = noteNarration(b, said!, "r1", 2);
+  b = changeThread(
+    b,
+    { id: "build", title: "Build", state: "Building." },
+    1,
+  ).book;
+  // Reply text under a tag line before it: the narration still goes to no thread.
+  b = recordReply(b, "[[build]]\nBuilding now.", "r0", 1);
+  b = recordNarration(b, said!, "r1", 2);
   expect(stopProblems(b)).toContain(
-    "- “The build is out; press Reload on the page.”",
+    "- “The build is out; press Reload on the page.” (came as narration)",
   );
   // A refused call's result cannot carry the note: it waits for the next.
   expect(toolCalled(b, false).note).toBeUndefined();
   const told = toolCalled(b);
   expect(told.note).toContain("came as narration");
   expect(told.note).toContain("press Reload on the page");
+  expect(told.note).toContain("held no reply text");
+  expect(told.note).not.toContain("has no [[thread]] tag line");
   expect(toolCalled(told.book).note).toBeUndefined();
   expect(stopProblems(told.book)).toContain("came as narration");
-  b = recordReply(
-    narrationAnswered(told.book),
-    "[[main]]\nThe build is out.",
-    "r2",
-    3,
+  // Later reply text does not take it off the list.
+  b = recordReply(told.book, "[[build]]\nStill building.", "r2", 3);
+  expect(stopProblems(b)).toContain("came as narration");
+  // Filed by quote, it is a reply section of its thread, under its row.
+  const filed = fileUntagged(b, ["build"], 4, false, "press Reload");
+  expect(filed.isError).toBeFalsy();
+  expect(stopProblems(filed.book) ?? "").not.toContain("narration");
+  expect(
+    filed.book.messages.some(
+      (m) =>
+        m.kind === "reply" &&
+        m.uuid === "r1" &&
+        m.text === "The build is out; press Reload on the page.",
+    ),
+  ).toBe(true);
+});
+
+test("a thread unblocked over a minute ago with no status of Claude's is told once on a tool result", async () => {
+  let b = opened(opened(emptyBook(), "base"), "later");
+  b = changeThread(b, { id: "later", blockedBy: ["base"] }, 10).book;
+  b = changeThread(b, { id: "base", close: "Merged." }, 1_000).book;
+  const later = () => b.threads.find((t) => t.id === "later")!;
+  expect(later().unblockedAt).toBe(1_000);
+  // Within the minute: nothing.
+  expect(lateUnblocked(b, 1_000 + UNBLOCK_REMIND_MS - 1)).toEqual([]);
+  expect(
+    toolCalled(b, true, 1_000 + UNBLOCK_REMIND_MS - 1).note,
+  ).toBeUndefined();
+  // After it: the next tool result that runs names it, once.
+  const at = 1_000 + UNBLOCK_REMIND_MS;
+  expect(toolCalled(b, false, at).note).toBeUndefined();
+  const told = toolCalled(b, true, at);
+  expect(told.note).toContain(
+    'Unblocked over a minute ago and not taken up since (its status is still the one the plugin drew from what freed it): [[later]] ([[base]] closed with "Merged.")',
   );
-  expect(stopProblems(b) ?? "").not.toContain("narration");
+  b = told.book;
+  expect(toolCalled(b, true, at + 1).note).toBeUndefined();
+  // A status of Claude's takes it up, and a later unblock starts the minute again.
+  b = changeThread(b, { id: "later", state: "Rebasing on base." }, at + 2).book;
+  expect(later().unblocked).toBeUndefined();
+  expect(later().unblockedAt).toBeUndefined();
+  expect(later().unblockReminded).toBeUndefined();
+  expect(lateUnblocked(b, at + 10 * UNBLOCK_REMIND_MS)).toEqual([]);
+});
+
+test("a subagent's task keeps the root cause analyses it starts", () => {
+  const start = { tool: "Bash", command: "rootcause start <<'EOF'\n...\nEOF" };
+  const reply = {
+    stdout: "Started rc-20300101-a1b2c3. What is it for?",
+    stderr: "",
+  };
+  expect(startedAnalysis(start, reply)).toBe("rc-20300101-a1b2c3");
+  // Another command whose output names an analysis, as a search of old ones would, starts none.
+  expect(
+    startedAnalysis({ tool: "Bash", command: "grep -r Started ." }, reply),
+  ).toBeUndefined();
+  expect(
+    startedAnalysis(start, { stdout: "rootcause: no symptom", stderr: "" }),
+  ).toBeUndefined();
+  let b = tasksStarted(emptyBook(), [
+    {
+      id: "a71",
+      description: "Rootcause: export drops a row",
+      kind: "subagent",
+    },
+  ]);
+  b = analysisStarted(b, "a71", "rc-20300101-a1b2c3");
+  b = analysisStarted(b, "a71", "rc-20300101-a1b2c3");
+  b = analysisStarted(b, "a71", "rc-20300101-d4e5f6");
+  expect(b.tasks?.[0].analyses).toEqual([
+    "rc-20300101-a1b2c3",
+    "rc-20300101-d4e5f6",
+  ]);
+  expect(analysisStarted(b, "nope", "rc-20300101-a1b2c3")).toBe(b);
+  // The task keeps them when a turn's end lists it in flight, when it ends, and when it runs again.
+  const seen = {
+    id: "a71",
+    description: "Rootcause: export drops a row",
+    kind: "subagent",
+  };
+  b = tasksInFlight(b, [seen], 5);
+  expect(b.tasks?.[0].analyses).toHaveLength(2);
+  b = taskEnded(b, "a71", "completed", 6);
+  expect(b.tasks?.[0]).toMatchObject({ ended: "completed", endedAt: 6 });
+  b = tasksStarted(b, [{ id: "a71", description: "" }], 7);
+  expect(b.tasks?.[0].ended).toBeUndefined();
+  expect(b.tasks?.[0].endedAt).toBeUndefined();
+  expect(b.tasks?.[0].startedAt).toBe(7);
+  expect(b.tasks?.[0].analyses).toEqual([
+    "rc-20300101-a1b2c3",
+    "rc-20300101-d4e5f6",
+  ]);
 });

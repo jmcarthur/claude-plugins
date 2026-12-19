@@ -1,9 +1,11 @@
 """Tests of the threads-server command, on scratch Claude Code folders with invented sessions."""
 import argparse
+import base64
 import contextlib
 import errno
 import fcntl
 import hashlib
+import http.server
 import importlib.machinery
 import importlib.util
 import io
@@ -205,6 +207,17 @@ class Transcript(unittest.TestCase):
         rows = self.rows(user('This session is being continued.', isCompactSummary=True))
         self.assertEqual([(r['kind'], r['trigger'], r['summary']) for r in rows], [('compaction', None, 'This session is being continued.')])
 
+    def test_a_narration_is_drawn_as_claudes_text_and_other_thinking_is_not(self):
+        def signed(kind):
+            head = b'\x08\x04\x12\x40\x0a\x11\x08\x24\x18\x02\x38\x01\x42' + bytes([len(kind)]) + kind.encode() + b'\x12\x0cABCDEFGHIJKLMNOPQRSTUVWXYZ'
+            return base64.b64encode(head).decode()
+        rows = self.rows(
+            assistant('u1', {'type': 'thinking', 'thinking': 'Weighing it.', 'signature': signed('thinking')}),
+            assistant('u2', {'type': 'thinking', 'thinking': ' The tests pass. ', 'signature': signed('narration')}),
+            assistant('u3', {'type': 'thinking', 'thinking': 'No signature.'}),
+        )
+        self.assertEqual([(r['kind'], r['uuid'], r['text']) for r in rows], [('text', 'u2', 'The tests pass.')])
+
     def test_a_missing_transcript_has_no_rows(self):
         self.assertEqual(ts.transcript_rows('/nonexistent/none.jsonl'), [])
 
@@ -253,6 +266,49 @@ class Web(Folder):
         except urllib.error.HTTPError as e:
             e.close()
             return e.code, None
+
+    def test_the_rootcause_ui_is_passed_on_to_its_server_with_the_path_it_is_served_under(self):
+        seen = []
+
+        class Rootcause(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('Host'), self.headers.get('X-Forwarded-Prefix')))
+                if self.path == '/events':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.end_headers()
+                    self.wfile.write(b'data: rc-20260301-0a0b0c.json\n\n')
+                    self.wfile.flush()
+                    return
+                body = b'<html lang="en">page</html>'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        rootcause = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Rootcause)
+        threading.Thread(target=rootcause.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+        self.addCleanup(rootcause.server_close)
+        self.addCleanup(rootcause.shutdown)
+        port = rootcause.server_address[1]
+        web, base = self.serve()
+        with unittest.mock.patch.dict(os.environ, {'ROOTCAUSE_PORT': str(port)}):
+            self.assertEqual(self.get(f'{base}/rootcause/a/rc-20260301-0a0b0c?step=1'), (200, '<html lang="en">page</html>'))
+            self.assertEqual(seen[-1], ('/a/rc-20260301-0a0b0c?step=1', f'127.0.0.1:{port}', '/rootcause'))
+            with urllib.request.urlopen(f'{base}/rootcause/events', timeout=5) as r:
+                self.assertEqual(r.headers['Content-Type'], 'text/event-stream')
+                self.assertEqual(r.readline(), b'data: rc-20260301-0a0b0c.json\n')
+            # Only the server's own host names reach it.
+            self.assertEqual(self.get(f'{base}/rootcause/', host='evil.example')[0], 403)
+        rootcause.shutdown()
+        rootcause.server_close()
+        with unittest.mock.patch.dict(os.environ, {'ROOTCAUSE_PORT': str(port)}):
+            status, _ = self.get(f'{base}/rootcause/')
+            self.assertEqual(status, 502)
 
     def fill(self):
         # D's book holds only the thread for the session as a whole that a book could start with, which
@@ -438,6 +494,79 @@ class Web(Folder):
         self.assertEqual(self.get(f'{base}/api/s/{A}/compaction/x')[0], 404)
         self.assertEqual(self.get(f'{base}/api/s/{B}/compaction/2')[0], 404, 'no threads')
         self.assertEqual(web.compactions(C), [], 'no transcript')
+
+    def test_it_serves_a_background_task_with_its_output_and_a_subagents_transcript(self):
+        out = self.claude / 'tmp-tasks'
+        out.mkdir()
+        (out / 'b7.output').write_text('building\r50%\r100%\ndone\n')
+        (out / 'x.output').write_text('not its file\n')
+        tasks = [{'id': 'b7', 'description': 'Build', 'kind': 'command', 'output': str(out / 'b7.output')},
+                 {'id': 'b8', 'description': 'Lint', 'kind': 'command', 'output': str(out / 'x.output')},
+                 {'id': 'b9', 'description': 'Gone', 'kind': 'command', 'output': str(out / 'b9.output')},
+                 {'id': 'a4', 'description': 'Review', 'kind': 'subagent', 'ended': 'completed'},
+                 {'id': 'a5', 'description': 'Recorded without its kind'}]
+        self.store('threads_one-111.json', {A: {**book(thread('p')), 'tasks': tasks}})
+        sub = self.claude / 'projects' / '-scratch-app' / A / 'subagents'
+        sub.mkdir(parents=True)
+        (sub / 'agent-a5.jsonl').write_text(json.dumps({**user('Look.'), 'isSidechain': True}) + '\n')
+        (sub / 'agent-a4.jsonl').write_text(''.join(json.dumps({**r, 'isSidechain': True}) + '\n' for r in (
+            user('Review the parser.'), assistant('u9', {'type': 'text', 'text': 'It looks fine.'}))))
+        web, base = self.serve()
+        status, found = self.get(f'{base}/api/s/{A}/task/b7')
+        self.assertEqual(status, 200)
+        self.assertEqual(found['task']['description'], 'Build')
+        self.assertEqual(found['output'], {'kind': 'text', 'size': 23, 'head': '100%\ndone\n', 'tail': '', 'omittedBytes': 0, 'omittedLines': 0})
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/b8')[1]['output']['kind'], 'none', 'a file not named for it')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/b9')[1]['output'], {'kind': 'none', 'reason': 'Its output file is gone.'})
+        _, agent = self.get(f'{base}/api/s/{A}/task/a4')
+        self.assertEqual([(r['kind'], r['text']) for r in agent['output']['rows']], [('prompt', 'Review the parser.'), ('text', 'It looks fine.')])
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/a5')[1]['output']['rows'][0]['text'], 'Look.', 'a subagent recorded without its kind')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/nope')[0], 404)
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/..%2Fx')[0], 404)
+
+    def test_a_subagents_root_cause_analyses_are_found_in_its_transcript(self):
+        def rows(*rs):
+            return ''.join(json.dumps({**r, 'isSidechain': True}) + '\n' for r in rs)
+        start = assistant('u1', {'type': 'tool_use', 'id': 't1', 'name': 'Bash', 'input': {'command': 'rootcause start <<EOF\n{}\nEOF'}})
+        started = {'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't1', 'content': [{'type': 'text', 'text': 'Started rc-20300101-a1b2c3. What is it for?'}]}]}}
+        # Another command whose output names an analysis, as a search of old analyses would, does not count.
+        grep = assistant('u2', {'type': 'tool_use', 'id': 't2', 'name': 'Bash', 'input': {'command': 'grep -r Started ~/.claude'}})
+        found = {'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't2', 'content': 'x.log: Started rc-20290101-ffffff.'}]}}
+        tasks = [{'id': 'a6', 'description': 'Find why the export drops a row', 'kind': 'subagent'},
+                 {'id': 'a7', 'description': 'Find why the build is slow', 'kind': 'subagent', 'ended': 'completed'},
+                 {'id': 'a8', 'description': 'Review the parser', 'kind': 'subagent'}]
+        self.store('threads_one-111.json', {A: {**book(thread('p')), 'tasks': tasks}})
+        self.transcript(A, user('one'))
+        sub = self.claude / 'projects' / '-scratch-app' / A / 'subagents'
+        sub.mkdir(parents=True)
+        (sub / 'agent-a6.jsonl').write_text(rows(user('Find it.'), grep, found))
+        (sub / 'agent-a7.jsonl').write_text(rows(user('Find it.'), start, started))
+        (sub / 'agent-a8.jsonl').write_text(rows(user('Review it.')))
+        web, base = self.serve()
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['analyses'], {})
+        with open(sub / 'agent-a6.jsonl', 'a') as f:
+            f.write(rows(start, started))
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['analyses'], {'a6': ['rc-20300101-a1b2c3']},
+                         'a running subagent, from what it appended; not one that ended')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/a7')[1]['analyses'], ['rc-20300101-a1b2c3'], 'an ended one on its page')
+        self.assertEqual(self.get(f'{base}/api/s/{A}/task/a8')[1]['analyses'], [])
+
+    def test_a_long_output_keeps_its_first_and_last_lines_and_counts_what_it_leaves_out(self):
+        path = self.claude / 'long.output'
+        path.write_text(''.join(f'line {i}\n' for i in range(1000)))
+        parts = ts.output_parts(path)
+        head, tail = parts['head'].splitlines(), parts['tail'].splitlines()
+        self.assertEqual((len(head), head[0], head[-1]), (ts.OUTPUT_HEAD, 'line 0', f'line {ts.OUTPUT_HEAD - 1}'))
+        self.assertEqual((len(tail), tail[0], tail[-1]), (ts.OUTPUT_TAIL, f'line {1000 - ts.OUTPUT_TAIL}', 'line 999'))
+        self.assertEqual(parts['omittedLines'], 1000 - ts.OUTPUT_HEAD - ts.OUTPUT_TAIL)
+        self.assertEqual(parts['omittedBytes'] + len(parts['head']) + len(parts['tail']), parts['size'])
+        # One line longer than a part is cut by bytes.
+        path.write_text('x' * (3 * ts.OUTPUT_PART_MAX))
+        parts = ts.output_parts(path)
+        self.assertEqual((len(parts['head']), len(parts['tail'])), (ts.OUTPUT_PART_MAX, ts.OUTPUT_PART_MAX))
+        self.assertEqual(parts['omittedBytes'], ts.OUTPUT_PART_MAX)
 
     def test_the_transcript_route_reads_only_what_was_appended(self):
         self.store('threads_one-111.json', {A: book(thread('p'))})

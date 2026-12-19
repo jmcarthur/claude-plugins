@@ -89,7 +89,9 @@ the state it reaches shows, and a step without one shows no frame of its own.
   the model's tools), `working` (whether a turn runs), `wait` (story time that
   passes, such as `"3m"`), `says` (a message from the person typed elsewhere),
   `share` (files, by their path in the session's shared folder, with their
-  text).
+  text), `started` (a background task, by its `id` and `description`, which a
+  thread's `blocked_by` can then name) and `ended` (a background task's `id` and
+  `how` it ended).
 - `{ desktop: [...], phone: [...] }` runs steps in one layout only, where a
   phone gets somewhere a different way.
 

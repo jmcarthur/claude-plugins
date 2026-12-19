@@ -273,6 +273,11 @@ A browser shows the analyses as they change, at `http://127.0.0.1:7391` (set
 `ROOTCAUSE_PORT` for another port). The server listens on 127.0.0.1 only, and
 refuses a request whose `Host` is not `127.0.0.1` or `localhost`.
 
+Another server on the same machine can serve the UI under a path of its own by
+passing requests on with that path in an `X-Forwarded-Prefix` header (such as
+`/rootcause`): the page then makes its links and requests under that path. The
+threads plugin's page does this.
+
 - `/` lists every analysis, newest first with a link to its session's page, or
   grouped by session; a toggle at the top switches, and the page remembers it.
   Each session's card starts collapsed: click its header to open or close it. A
@@ -343,6 +348,11 @@ when an agent's `rootcause start` succeeds, it runs
 - That registers the session, the analysis, and the Claude Code process that
   runs the command (the nearest ancestor whose executable path names `claude`,
   else `CLAUDE_PID`) in `~/.claude/rootcause/sessions/<session id>.json`.
+- A server keeps the code it started with. When the server on the port reports
+  an older plugin version than this one (`GET /api/version`), `serve` asks it to
+  quit (`POST /api/quit` with `{"for": "<version>"}`) and waits up to 10 seconds
+  for it to go. A server quits only for a newer version, and refuses a request
+  that comes from a web page.
 - It then binds the port and forks the server into the background; if the port
   is taken, a server already runs, and it does nothing more. It prints the
   session's page.
@@ -350,6 +360,10 @@ when an agent's `rootcause start` succeeds, it runs
   adds a note to the main session's next tool call result that asks it to give
   the user the link. A `/clear` goes on under a new session id, so its first
   analysis gets its own page and note.
+- At every analysis's start, the hooks module adds a note with the analysis's id
+  to the main session's next tool call result, and asks it to name the analysis
+  by that id when it mentions it. Pages that draw the conversation can then link
+  the id.
 
 The server stays up while a registered Claude Code process runs or a page is
 open, and exits 5 minutes after neither is so. It checks every 30 seconds, by

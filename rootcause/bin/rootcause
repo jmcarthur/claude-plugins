@@ -50,6 +50,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 STATUSES = ('checked', 'supported', 'hypothesis', 'refuted')
 
@@ -1241,6 +1242,17 @@ SESSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 ANALYSIS = re.compile(r'rc-\d{8}-[0-9a-f]{6}')
 
 PAGE = pathlib.Path(__file__).resolve().parent.parent / 'web' / 'index.html'
+# A prefix another server on this machine serves the page under, as its X-Forwarded-Prefix names it.
+PREFIX = re.compile(r'(/[A-Za-z0-9_-]+)+')
+
+
+def page(prefix=None):
+    """The page, told the path it is served under when a forwarding server gives one: its links, its
+    requests and its routing then go under that path."""
+    body = PAGE.read_bytes()
+    if prefix is None or not PREFIX.fullmatch(prefix):
+        return body
+    return body.replace(b'<html lang="en">', f'<html lang="en" data-base="{prefix}">'.encode(), 1)
 
 
 def claude_dir():
@@ -1501,11 +1513,56 @@ def unclaimed(analyses, regs):
     return [a for a in analyses if 'session' not in a and a['id'] not in claimed]
 
 
+MANIFEST = pathlib.Path(__file__).resolve().parent.parent / '.claude-plugin' / 'plugin.json'
+
+
+def plugin_version():
+    """The version in this plugin's manifest, or '' when it cannot be read."""
+    try:
+        version = json.loads(MANIFEST.read_text()).get('version')
+    except (OSError, ValueError, AttributeError):
+        return ''
+    return version if isinstance(version, str) else ''
+
+
+def version_of(text):
+    """A version such as '1.2.3' as a tuple of numbers, or () when it is not one."""
+    parts = text.split('.') if isinstance(text, str) else []
+    return tuple(int(x) for x in parts) if parts and all(x.isdigit() for x in parts) else ()
+
+
+def local_json(url, body=None):
+    """GETs, or with a body POSTs, JSON on this computer's server; None when nothing answers as it should."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'} if data else {})
+    try:
+        # No proxy: the server is on this computer.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError):
+        return None
+
+
+def make_way(port):
+    """Asks a server on the port whose version is below this plugin's to quit, and waits for it to go. A server keeps the code it
+    started with, so without this a newer plugin's page would be served by the older code."""
+    base, mine = f'http://127.0.0.1:{port}', plugin_version()
+    running = local_json(f'{base}/api/version')
+    if not isinstance(running, dict) or version_of(running.get('version')) >= version_of(mine):
+        return
+    if (local_json(f'{base}/api/quit', {'for': mine}) or {}).get('quit') is True:
+        for _ in range(40):
+            if local_json(f'{base}/api/version') is None:
+                return
+            time.sleep(0.25)
+
+
 class Web(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, root, port, claude=None):
         super().__init__(('127.0.0.1', port), Page)
+        self.version = plugin_version()
         self.store, self.sessions = Store(root), Sessions(root, claude)
         self.names = Names(self.sessions.claude.parent)
         self.clients, self.lock = 0, threading.Lock()
@@ -1603,7 +1660,9 @@ class Page(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         parts = path.strip('/').split('/')
         if path == '/' or (len(parts) == 2 and parts[0] in ('s', 'a')):
-            return self.send(200, 'text/html; charset=utf-8', PAGE.read_bytes())
+            return self.send(200, 'text/html; charset=utf-8', page(self.headers.get('X-Forwarded-Prefix')))
+        if path == '/api/version':
+            return self.json({'version': self.server.version})
         if path == '/api/sessions':
             return self.json(self.server.listing())
         if len(parts) == 3 and parts[:2] == ['api', 's'] and SESSION.fullmatch(parts[2]):
@@ -1614,6 +1673,24 @@ class Page(http.server.BaseHTTPRequestHandler):
         if path == '/events':
             return self.events()
         self.send(404, 'text/plain', b'Not found')
+
+    # A newer plugin's serve asks a server of an older one to make way for its own: {"for": version}.
+    def do_POST(self):
+        host = (self.headers.get('Host') or '').rsplit(':', 1)[0]
+        if host not in ('127.0.0.1', 'localhost') or self.headers.get('Origin') is not None:
+            return self.send(403, 'text/plain', b'Forbidden')
+        if urllib.parse.urlsplit(self.path).path != '/api/quit':
+            return self.send(404, 'text/plain', b'Not found')
+        size = self.headers.get('Content-Length') or '0'
+        try:
+            body = json.loads(self.rfile.read(int(size))) if size.isdigit() and 0 < int(size) <= 1024 else None
+        except ValueError:
+            body = None
+        newer = body.get('for') if isinstance(body, dict) else None
+        quits = version_of(newer) > version_of(self.server.version)
+        self.json({'quit': quits})
+        if quits:
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     def send(self, code, kind, body):
         self.send_response(code)
@@ -1675,6 +1752,7 @@ def serve(args, stdout, claude=None):
             return 0
         sessions.register(session, claude_process(), args.claim)
     url = f"http://127.0.0.1:{port}{f'/s/{session}' if session else '/'}"
+    make_way(port)
     try:
         web = Web(r, port, claude)
     except OSError as e:

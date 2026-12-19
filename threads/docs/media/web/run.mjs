@@ -260,6 +260,12 @@ async function play(layout) {
       fs.writeFileSync(at, text);
       fs.utimesSync(at, new Date(now), new Date(now));
     }
+    // Background work, as the hooks note it: a task started (its id and description), which a thread
+    // can then be blocked on, and a task that ended (its id and how), which unblocks the threads it held.
+    if (op.started !== undefined)
+      books.set(s.id, M.tasksStarted(bookOf(s.id), [op.started]));
+    if (op.ended !== undefined)
+      books.set(s.id, M.taskEnded(bookOf(s.id), op.ended.id, op.ended.how));
     if (op.thread !== undefined) {
       const { status, blocked_by, ...rest } = op.thread;
       tool(s, "thread", op.thread, (b) =>

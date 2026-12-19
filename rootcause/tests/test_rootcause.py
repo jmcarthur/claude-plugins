@@ -844,8 +844,8 @@ class Web(unittest.TestCase):
         self.addCleanup(web.shutdown)
         return web, f'http://127.0.0.1:{web.server_address[1]}'
 
-    def get(self, url, host=None):
-        request = urllib.request.Request(url, headers={'Host': host} if host else {})
+    def get(self, url, host=None, headers=None):
+        request = urllib.request.Request(url, headers={**({'Host': host} if host else {}), **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=5) as r:
                 body = r.read()
@@ -878,7 +878,54 @@ class Web(unittest.TestCase):
         status, page = self.get(f'{base}/a/rc-20261020-000001')
         self.assertEqual(status, 200)
         self.assertIn('<title>rootcause</title>', page)
+        self.assertIn('<html lang="en">', page)
         self.assertEqual(self.get(f'{base}/api/sessions', host='evil.example')[0], 403)
+
+    def test_a_server_that_forwards_to_this_one_names_the_path_the_page_is_served_under(self):
+        web, base = self.serve()
+        status, page = self.get(f'{base}/a/rc-20261020-000001', headers={'X-Forwarded-Prefix': '/rootcause'})
+        self.assertEqual(status, 200)
+        self.assertIn('<html lang="en" data-base="/rootcause">', page)
+        # A prefix that is not a plain path is ignored.
+        page = self.get(f'{base}/', headers={'X-Forwarded-Prefix': '/x"><script>'})[1]
+        self.assertIn('<html lang="en">', page)
+
+    def test_a_server_tells_its_version_and_quits_only_for_a_newer_one(self):
+        web, base = self.serve()
+        web.version = '1.4.0'
+        self.assertEqual(self.get(f'{base}/api/version'), (200, {'version': '1.4.0'}))
+        self.assertEqual(rc.local_json(f'{base}/api/quit', {'for': '1.3.9'}), {'quit': False})
+        self.assertEqual(rc.local_json(f'{base}/api/quit', {'for': 'soon'}), {'quit': False})
+        # A page of another site cannot ask it to quit.
+        request = urllib.request.Request(f'{base}/api/quit', data=b'{"for": "9.0.0"}', headers={'Content-Type': 'application/json', 'Origin': 'http://evil.example'})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(request, timeout=5)
+        e.exception.close()
+        self.assertEqual(e.exception.code, 403)
+        self.assertEqual(rc.local_json(f'{base}/api/version'), {'version': '1.4.0'})
+        self.assertEqual(rc.local_json(f'{base}/api/quit', {'for': '1.10.0'}), {'quit': True})
+        for _ in range(40):
+            if rc.local_json(f'{base}/api/version') is None:
+                break
+            time.sleep(0.05)
+        self.assertIsNone(rc.local_json(f'{base}/api/version'))
+
+    def test_serve_asks_a_server_of_an_older_version_to_make_way(self):
+        web, base = self.serve()
+        port = web.server_address[1]
+        web.version = '0.0.1'
+        rc.make_way(port)
+        self.assertIsNone(rc.local_json(f'{base}/api/version'))
+
+    def test_serve_leaves_a_server_of_the_same_or_a_newer_version(self):
+        web, base = self.serve()
+        port = web.server_address[1]
+        web.version = '999.0.0'
+        rc.make_way(port)
+        self.assertEqual(rc.local_json(f'{base}/api/version'), {'version': '999.0.0'})
+        web.version = rc.plugin_version()
+        rc.make_way(port)
+        self.assertEqual(rc.local_json(f'{base}/api/version'), {'version': rc.plugin_version()})
 
     def test_a_record_whose_fix_has_no_causes_loads_and_an_open_one_is_asked_deeper(self):
         record = {**walk({'causes': [LOOP]}, {'causes': [RANGE]}), 'id': 'rc-20261001-000001', 'started': '2026-10-01T10:00:00+00:00'}

@@ -9,7 +9,8 @@
 // Its status in the list and in its header names the first three and not the one that ended: the header
 // with the task's whole description, the list with it cut, and both with the whole one on hover. The
 // status event in the thread's history and a preview of the thread name it in full too, and the pointer
-// reaches the list's cut name, past the row's link. BLOCKED_CHECK_BROWSERS lists
+// reaches the list's cut name, past the row's link. The mirror thread, blocked on that task alone, is
+// running it: its row reads Running and the cut name, with no "on". BLOCKED_CHECK_BROWSERS lists
 // the Playwright browsers to run, `chromium,firefox` by default. It prints what failed and exits 1, or
 // prints "ok".
 import { createRequire } from "node:module";
@@ -59,7 +60,33 @@ for (const name of browsers) {
       problems.push(
         `${name}: the list does not name the task cut: ${JSON.stringify(list)}`,
       );
+    // A thread waiting on background work alone is running it.
+    const mirror = await page
+      .locator('.row[data-k="row-mirror"] .taskname')
+      .first()
+      .evaluate((el) => el.parentElement.textContent.replace(/\s+/g, " "))
+      .catch(() => "");
+    if (!mirror.includes(`Running "${CUT}"`) || /Blocked|on "/.test(mirror))
+      problems.push(
+        `${name}: the mirror thread's row does not say it is running the task: ${JSON.stringify(mirror)}`,
+      );
+    // A thread blocked on another session and a scheduled job names both in its row.
+    const rollout = await page
+      .locator('.row[data-k="row-rollout"] .rstatus')
+      .evaluate((el) => el.textContent.replace(/\s+/g, " ").trim())
+      .catch(() => "");
+    if (
+      !rollout.includes("the session infra-oncall") ||
+      / on and /.test(rollout)
+    )
+      problems.push(
+        `${name}: the rollout thread's row does not name what it is blocked on: ${JSON.stringify(rollout)}`,
+      );
     // In the list, the pointer reaches the cut name, not the row's link over it, so its hover shows.
+    // The row may sit below the list's fold, under the newer blocked threads.
+    await page
+      .locator('.row[data-k="row-announce"] .taskname')
+      .scrollIntoViewIfNeeded();
     const under = await page.evaluate(() => {
       const el = document.querySelector(
         '.row[data-k="row-announce"] .taskname',

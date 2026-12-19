@@ -3,11 +3,12 @@
 //   python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
 //   NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/newthread_check.mjs http://127.0.0.1:7493
 //
-// At desktop width, New thread sits in the page's header, apart from the search box, and opens a box for
-// the thread's first message, with the box focused. Escape and Cancel close it. Enter sends what it holds
-// as a message marked newThread, closes the box and shows a placeholder thread: a row in the list and a
+// At desktop width, New thread sits in the foot of the inbox, apart from the search box, and opens a box for
+// the thread's first message, with the box focused. Escape and Cancel close it, and drop its files. A file
+// picked with the box's attach button or pasted into it shows as a chip. Enter sends what it holds, with a
+// link to each file below the words, as a message marked newThread, closes the box and shows a placeholder thread: a row in the list and a
 // pane with the message, waiting for Claude. A placeholder whose message Claude filed under a thread (the
-// fixture's outbox id 77, in flaky-ci) shows that thread instead. At phone width, the inbox's header has
+// fixture's outbox id 77, in flaky-ci) shows that thread instead. At phone width, the inbox's foot has
 // the button too, and it opens the same box. The list has no row for main. NEWTHREAD_CHECK_BROWSERS
 // lists the Playwright browsers to run, `chromium` by default. It sends one message per browser to the
 // fixture, so run it against a fixture no other check reads the conversation of afterwards. It prints what
@@ -23,6 +24,12 @@ const browsers = (process.env.NEWTHREAD_CHECK_BROWSERS ?? "chromium")
   .split(",")
   .filter(Boolean);
 const problems = [];
+
+// A one-pixel PNG.
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+  "base64",
+);
 
 const box = (page) => page.locator('[role="dialog"][aria-label="New thread"]');
 
@@ -42,6 +49,18 @@ async function opens(page, where) {
   return true;
 }
 
+async function pick(page, where, file) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    box(page).locator('[data-act="attach"]').click(),
+  ]);
+  await chooser.setFiles(file);
+  await box(page)
+    .locator(".file:not(.up)", { hasText: file.name })
+    .waitFor({ timeout: 5000 })
+    .catch(() => problems.push(`${where}: ${file.name} never uploaded`));
+}
+
 async function closes(page, where) {
   await box(page)
     .waitFor({ state: "detached", timeout: 5000 })
@@ -58,8 +77,10 @@ for (const name of browsers) {
     await desk.waitForSelector(".list .row");
     if (await desk.locator('[data-k="row-main"]').count())
       problems.push(`${name}: the list has a row for main`);
-    if (!(await desk.locator('header.hdr [data-act="newthread"]').count()))
-      problems.push(`${name}: New thread is not in the header`);
+    if (!(await desk.locator('.list .lfoot [data-act="newthread"]').count()))
+      problems.push(`${name}: New thread is not in the inbox's foot`);
+    if (await desk.locator('header.hdr [data-act="newthread"]').count())
+      problems.push(`${name}: New thread is in the header`);
     if (await desk.locator('.search [data-act="newthread"]').count())
       problems.push(`${name}: New thread is in the search row`);
 
@@ -71,10 +92,17 @@ for (const name of browsers) {
     });
     if (await opens(desk, `${name}: desktop`)) {
       await desk.keyboard.type("Never sent");
+      await pick(desk, `${name}: Escape`, {
+        name: "dropped.png",
+        mimeType: "image/png",
+        buffer: PNG,
+      });
       await desk.keyboard.press("Escape");
       await closes(desk, `${name}: Escape`);
     }
     if (await opens(desk, `${name}: desktop`)) {
+      if (await box(desk).locator(".file").count())
+        problems.push(`${name}: the files stayed after Escape`);
       await box(desk).locator('[data-act="newcancel"]').first().click();
       await closes(desk, `${name}: Cancel`);
     }
@@ -84,6 +112,27 @@ for (const name of browsers) {
     if (await opens(desk, `${name}: desktop`)) {
       await desk.locator("#newtext").fill("");
       await desk.keyboard.type(text);
+      await pick(desk, `${name}: desktop`, {
+        name: "photos.png",
+        mimeType: "image/png",
+        buffer: PNG,
+      });
+      await desk.locator("#newtext").evaluate((ta) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(["a list"], "dates.txt", { type: "text/plain" }));
+        ta.dispatchEvent(
+          new ClipboardEvent("paste", {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await box(desk)
+        .locator(".file:not(.up)", { hasText: "dates.txt" })
+        .waitFor({ timeout: 5000 })
+        .catch(() => problems.push(`${name}: the pasted file never uploaded`));
+      await desk.locator("#newtext").focus();
       await desk.keyboard.press("Enter");
       await closes(desk, `${name}: after sending`);
       await desk
@@ -107,7 +156,10 @@ for (const name of browsers) {
       )
         problems.push(`${name}: the list has no placeholder row`);
       const sent = posts.filter((p) => p?.newThread === true);
-      if (sent.length !== 1 || sent[0].text !== text)
+      const want = new RegExp(
+        `^${text.replace(/[()]/g, "\\$&")}\n\n!\\[photos\\.png\\]\\(shared:uploads/[^)]+\\)\n\\[dates\\.txt\\]\\(shared:uploads/[^)]+\\)$`,
+      );
+      if (sent.length !== 1 || !want.test(sent[0].text))
         problems.push(
           `${name}: the page posted ${JSON.stringify(posts)}, not one message marked newThread`,
         );

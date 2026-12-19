@@ -5,8 +5,9 @@
 //
 // The fixture's last reply in the parser thread holds, on the second line of one paragraph, a shared
 // image, a link to a shared file and a question's id; each must draw as an image that loads, a link and
-// a chip. A bare URL draws as a link to itself, without the punctuation after it or a ) it did not
-// open; a URL in code, in a markdown link or in a button's flat text draws no link of its own.
+// a chip. A root cause analysis's id draws as a link to its page. A bare URL draws as a link to itself, without the punctuation after it or a ) it did not
+// open; a URL in code, in a markdown link or in a button's flat text draws no link of its own. A markdown
+// link's address, shared or not, may hold balanced parentheses.
 // MARKUP_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by default. It
 // prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
@@ -76,15 +77,35 @@ for (const name of browsers) {
         "[the docs](https://example.com/d)",
         [["https://example.com/d", "the docs"]],
       ],
+      // A link's address may hold balanced parentheses, as in CommonMark.
+      [
+        "[a wiki page](https://en.example.org/wiki/Foo_(bar)), then",
+        [["https://en.example.org/wiki/Foo_(bar)", "a wiki page"]],
+      ],
+      [
+        "[the dark take](shared:clips/take%201%20(dark).mp4).",
+        [["clips/take 1 (dark).mp4", "the dark take"]],
+      ],
       ["`https://example.com/code`", []],
       ["ftp://example.com and javascript:alert(1)", []],
+      // A root cause analysis's id, bare or in code, opens its page under /rootcause/; one inside a word
+      // or a URL does not.
+      [
+        "See rc-20260301-0a0b0c, then `rc-20260302-0d0e0f`.",
+        [
+          ["/rootcause/a/rc-20260301-0a0b0c", "rc-20260301-0a0b0c"],
+          ["/rootcause/a/rc-20260302-0d0e0f", "rc-20260302-0d0e0f"],
+        ],
+      ],
+      ["xrc-20260301-0a0b0c and rc-20260301-0a0b0c9", []],
     ];
     for (const [text, want] of links) {
       const got = await page.evaluate((t) => {
         const d = document.createElement("div");
         d.innerHTML = inline(t);
+        // A shared link's own address is its data-path.
         return [...d.querySelectorAll("a")].map((a) => [
-          a.getAttribute("href"),
+          a.dataset.path ?? a.getAttribute("href"),
           a.textContent,
         ]);
       }, text);

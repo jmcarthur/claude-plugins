@@ -1038,8 +1038,17 @@
         if (parent) parent.appendChild(e);
         return e;
       };
+      // The path the page is served under: "" from rootcause's own server, or the prefix another server
+      // that forwards to it names (the server puts it in the html element's data-base).
+      const BASE = (document.documentElement.dataset.base || "").replace(
+        /\/$/,
+        "",
+      );
+      const at = (path) => BASE + path;
+      for (const a of document.querySelectorAll("a.brand"))
+        a.setAttribute("href", at("/"));
       const getJSON = async (url) => {
-        const r = await fetch(url, { cache: "no-store" });
+        const r = await fetch(at(url), { cache: "no-store" });
         if (!r.ok) throw new Error(`${url}: ${r.status}`);
         return r.json();
       };
@@ -1134,7 +1143,7 @@
       const listeners = [];
       function connect() {
         const live = $("#live");
-        const source = new EventSource("/events");
+        const source = new EventSource(at("/events"));
         source.onopen = () => {
           live.className = "live on";
           live.textContent = "live";
@@ -1151,7 +1160,7 @@
 
       function crumbs(items) {
         $("#crumbs").innerHTML =
-          '<a class="brand" href="/">rootcause</a>' +
+          `<a class="brand" href="${esc(at("/"))}">rootcause</a>` +
           items
             .map(
               ([text, href]) =>
@@ -1170,9 +1179,9 @@
       const sessionLink = (s, info) =>
         s === "none"
           ? "no session"
-          : `<a href="/s/${esc(s)}" title="${esc(s)}${info && info.cwd ? ` · ${esc(info.cwd)}` : ""}">${esc(sessionName(s, info))}</a>`;
+          : `<a href="${esc(at(`/s/${s}`))}" title="${esc(s)}${info && info.cwd ? ` · ${esc(info.cwd)}` : ""}">${esc(sessionName(s, info))}</a>`;
       const analysisRow = (a, fresh, session, info) =>
-        `<li class="${fresh ? "fresh-row" : ""}">${statusChip(a.status)}<span><a class="sym" href="/a/${esc(a.id)}">${esc(a.symptom)}</a>${a.more ? ` <span class="more">and ${a.more} more</span>` : ""}${session === undefined ? "" : `<span class="from">${sessionLink(session, info)}${info && info.cwd ? ` · <code>${esc(home(info.cwd))}</code>` : ""}</span>`}</span>` +
+        `<li class="${fresh ? "fresh-row" : ""}">${statusChip(a.status)}<span><a class="sym" href="${esc(at(`/a/${a.id}`))}">${esc(a.symptom)}</a>${a.more ? ` <span class="more">and ${a.more} more</span>` : ""}${session === undefined ? "" : `<span class="from">${sessionLink(session, info)}${info && info.cwd ? ` · <code>${esc(home(info.cwd))}</code>` : ""}</span>`}</span>` +
         `<span class="meta" title="${esc(a.started)}">${esc(when(a.started))} · ${a.steps} step${a.steps === 1 ? "" : "s"}</span></li>`;
 
       async function sessionsView() {
@@ -1236,7 +1245,7 @@
                           (a) => seen && !seen.has(a.id) && open.add(r.session),
                         );
                       return (
-                        `<div class="card fold${isOpen ? " open" : ""}" data-fold="${esc(r.session)}"><div class="top"><a href="/s/${esc(r.session)}">${name}</a>${also}<span class="when">${r.analyses.length} analys${r.analyses.length === 1 ? "is" : "es"} · latest ${esc(ago(latest))}</span></div>` +
+                        `<div class="card fold${isOpen ? " open" : ""}" data-fold="${esc(r.session)}"><div class="top"><a href="${esc(at(`/s/${r.session}`))}">${name}</a>${also}<span class="when">${r.analyses.length} analys${r.analyses.length === 1 ? "is" : "es"} · latest ${esc(ago(latest))}</span></div>` +
                         `<ul class="rows">${r.analyses.map((a) => analysisRow(a, seen && !seen.has(a.id))).join("")}</ul></div>`
                       );
                     })
@@ -2016,7 +2025,7 @@
           const a = data;
           crumbs([
             ...(a.session
-              ? [[sessionName(a.session, a.sessionInfo), `/s/${a.session}`]]
+              ? [[sessionName(a.session, a.sessionInfo), at(`/s/${a.session}`)]]
               : []),
             [a.id],
           ]);
@@ -2813,7 +2822,11 @@
 
       // ---------- routing ----------
 
-      const parts = location.pathname
+      const parts = (
+        location.pathname.startsWith(`${BASE}/`)
+          ? location.pathname.slice(BASE.length)
+          : location.pathname
+      )
         .split("/")
         .filter(Boolean)
         .map(decodeURIComponent);

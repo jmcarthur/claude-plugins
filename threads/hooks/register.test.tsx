@@ -161,10 +161,11 @@ const RULE_STATED: Record<StopKind, string> = {
   replied:
     "When the user answers a question, or the work makes it moot, settle it at once",
   unasked: "Only open questions show as waiting on the user",
-  narrated: NARRATION_RULE,
   unfiled: "A message with neither is in no thread until you file it",
   unblocked:
     "A turn cannot end while an open thread is neither blocked nor waiting on a question to the user",
+  unwatched:
+    "A turn cannot end while background work runs with no open thread blocked on it",
 };
 
 test("the instructions state the rule of every check of a turn's end, and the terms the refusals use", async ($, on) => {
@@ -182,6 +183,7 @@ test("the instructions state the rule of every check of a turn's end, and the te
   for (const rule of Object.values(RULE_STATED))
     expect(section.text).toContain(rule);
   expect(section.text).toContain(REPLY_TEXT);
+  expect(section.text).toContain(NARRATION_RULE);
   expect(section.text).toContain(TURN_MESSAGES);
 });
 
@@ -5534,7 +5536,7 @@ test("a subagent that ended and runs again can block a thread, which its next en
   // Resumed (from anywhere): the engine lists it running before the book has heard of it.
   agents = agent("running");
   expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
-    'Blocked on \\"Review\\"',
+    'Running \\"Review\\"',
   );
   agents = agent("completed");
   await $.prompt.submit({
@@ -5592,7 +5594,7 @@ test("a subagent whose start the book missed is taken from the engine's list: ru
   );
   // Named with running work: the thread is blocked on the rest, and the result says the ended one is done.
   const both = await thread({ id: "review", blocked_by: ["a1b2", "a3c4"] });
-  expect(both).toContain('Blocked on \\\"Read the draft\\\"');
+  expect(both).toContain('Running \\\"Read the draft\\\"');
   expect(both).toContain(
     'It is not blocked on the background task a3c4 (\\\"Second pass\\\"), which ended already (completed): what it was for is done or its result is in, so take that up now.',
   );
@@ -5601,7 +5603,7 @@ test("a subagent whose start the book missed is taken from the engine's list: ru
     "No thread [[a5d6]]",
   );
   expect(await thread({ id: "review", blocked_by: ["a1b2"] })).toContain(
-    'Blocked on \\"Read the draft\\"',
+    'Running \\"Read the draft\\"',
   );
   agents = [
     {
@@ -5695,7 +5697,7 @@ test("a subagent resumed with SendMessage counts as running again at once", asyn
         blocked_by: ["a9f3"],
       } as never),
     ),
-  ).toContain('Blocked on \\"Review\\"');
+  ).toContain('Running \\"Review\\"');
 });
 
 test("a thread blocked on background work is unblocked when its notification comes, when its subagent stops, or when a turn's end no longer lists it", async ($, on) => {
@@ -5762,7 +5764,7 @@ test("a thread blocked on background work is unblocked when its notification com
   for (const id of ["tests", "review", "docs"])
     await thread({ id, title: id, summary: `The ${id}.`, status: "Starting." });
   expect(await thread({ id: "tests", blocked_by: ["b7k2"] })).toContain(
-    'Blocked on \\"Run the test suite\\"',
+    'Running \\"Run the test suite\\"',
   );
   expect(await thread({ id: "review", blocked_by: ["a9f3"] })).toContain(
     "Updated [[review]]",
@@ -5793,6 +5795,19 @@ test("a thread blocked on background work is unblocked when its notification com
     origin: { kind: "task-notification" },
   } as never);
   expect(seen.contexts.at(-1)?.join("\n")).not.toContain("[[review]] (");
+  expect(await thread({ id: "review", status: "Reading." })).toContain(
+    "blocked_by",
+  );
+  // The main turn's end leaves it out of the work in flight, as the engine lists only running and
+  // pending tasks there, but the list of subagents still gives it as waiting: it has not ended.
+  expect(
+    JSON.stringify(
+      await $.classic.Stop({
+        stop_hook_active: false,
+        background_tasks: [],
+      } as never),
+    ),
+  ).not.toContain("[[review]]: unblocked");
   expect(await thread({ id: "review", status: "Reading." })).toContain(
     "blocked_by",
   );
@@ -5866,6 +5881,41 @@ test("a turn's end ends the background work it no longer lists, and unblocks wha
   );
 });
 
+test("a turn's end is refused while background work it lists runs with no open thread blocked on it", async ($, on) => {
+  world(on);
+  await start($);
+  const inFlight = [
+    {
+      id: "m4",
+      type: "monitor",
+      status: "running",
+      description: "Watch the deploy",
+    },
+  ];
+  const first = await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: inFlight,
+  } as never);
+  expect(JSON.stringify(first)).toContain(
+    "This background work runs with no open thread blocked on it:\\n- m4: “Watch the deploy”",
+  );
+  // A turn's end with no list of the work in flight leaves it be.
+  const unlisted = await $.classic.Stop({ stop_hook_active: true } as never);
+  expect(JSON.stringify(unlisted)).not.toContain("m4");
+  await $.tool.call({
+    tool: "mcp__threads__thread",
+    id: "ship",
+    title: "Ship",
+    summary: "Ship it.",
+    blocked_by: ["m4"],
+  } as never);
+  const blocked = await $.classic.Stop({
+    stop_hook_active: true,
+    background_tasks: inFlight,
+  } as never);
+  expect(JSON.stringify(blocked)).not.toContain("m4");
+});
+
 test("a thread blocked on a cron job, the pending wakeup or another session is unblocked when it fires, ends or sends", async ($, on) => {
   on(
     "tool.call",
@@ -5922,7 +5972,7 @@ test("a thread blocked on a cron job, the pending wakeup or another session is u
     reason: "watching the CI run",
   } as never);
   expect(await thread({ id: "deploy", blocked_by: ["c41a"] })).toContain(
-    'Blocked on \\"Check the deploy.\\"',
+    'Awaiting \\"Check the deploy.\\"',
   );
   await thread({ id: "ci", blocked_by: ["wakeup"] });
   await thread({ id: "api", blocked_by: ["session:docs-site"] });
@@ -5991,7 +6041,7 @@ test("a thread blocked on a cron job, the pending wakeup or another session is u
   );
 });
 
-test("an update that came as narration is told on the next tool result and holds the turn's end until reply text comes; a subagent's end is never held", async ($, on) => {
+test("an update that came as narration is untagged text: told on the next tool result, holding the turn's end until it is filed by quote; a subagent's end is never held", async ($, on) => {
   on("tool.call", { tool: "Bash" }, async () => ({ result: "done" }) as never);
   world(on);
   await start($);
@@ -6024,6 +6074,7 @@ test("an update that came as narration is told on the next tool result and holds
   const ran = await $.tool.call({ tool: "Bash", command: "true" } as never);
   expect(JSON.stringify(ran)).toContain("came as narration");
   expect(JSON.stringify(ran)).toContain("press Reload on the page");
+  expect(JSON.stringify(ran)).toContain("rather than write it again");
   const again = await $.tool.call({ tool: "Bash", command: "true" } as never);
   expect(JSON.stringify(again)).not.toContain("narration");
   // A subagent's end is not the main conversation's.
@@ -6033,13 +6084,19 @@ test("an update that came as narration is told on the next tool result and holds
   ).toBeUndefined();
   const held = await $.classic.Stop({ stop_hook_active: false } as never);
   expect(held.block).toContain(
-    "- “The build is out; press Reload on the page.”",
+    "- “The build is out; press Reload on the page.” (came as narration)",
   );
-  await reply(
-    $,
-    "[[build]]\nThe build is out: press Reload on the page.",
-    "r1",
-  );
+  // Reply text under a tag line does not file it: only Claude, naming its threads, does.
+  await reply($, "[[build]]\nChecking the page next.", "r1");
+  expect(
+    (await $.classic.Stop({ stop_hook_active: true } as never)).block,
+  ).toContain("press Reload on the page");
+  const filed = await $.tool.call({
+    tool: "mcp__threads__file",
+    threads: ["build"],
+    quote: "The build is out",
+  } as never);
+  expect(JSON.stringify(filed)).toContain("Filed under [[build]]");
   await $.tool.call({
     tool: "mcp__threads__thread",
     id: "build",
@@ -6048,4 +6105,63 @@ test("an update that came as narration is told on the next tool result and holds
   expect(
     (await $.classic.Stop({ stop_hook_active: true } as never)).block,
   ).toBeUndefined();
+});
+
+test("a subagent's task keeps the root cause analysis it started through a turn's end that lists it in flight", async ($, on) => {
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: "a9f3",
+          description: "Rootcause: export drops a row",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "Bash" },
+    async () =>
+      ({
+        result: {
+          stdout: "Started rc-20300101-a1b2c3. What is it for?",
+          stderr: "",
+          interrupted: false,
+        },
+      }) as never,
+  );
+  const { store } = world(on);
+  await start($);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Rootcause: export drops a row",
+    prompt: "Find why.",
+    run_in_background: true,
+  } as never);
+  await $.tool.call({
+    tool: "Bash",
+    command: "rootcause start <<'EOF'\nsymptom: The export drops a row\nEOF",
+    agentId: "a9f3",
+  } as never);
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      {
+        id: "a9f3",
+        type: "local_agent",
+        status: "running",
+        description: "Rootcause: export drops a row",
+      },
+    ],
+  } as never);
+  const kept = store.get(`book:${ID}`) as {
+    tasks?: { id: string; analyses?: string[] }[];
+  };
+  expect(kept.tasks?.find((x) => x.id === "a9f3")?.analyses).toEqual([
+    "rc-20300101-a1b2c3",
+  ]);
 });

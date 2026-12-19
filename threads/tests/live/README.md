@@ -311,3 +311,19 @@ when each reload ran once and when it should, 1 when something else happened,
 and 2 when the run itself failed. Its scratch folder, transcript and store go as
 `midturn_command.py`'s do, under the names `reload-button`, and so does its
 scratch marketplace, `/tmp/reload-button-market`.
+
+# Message blocks
+
+`message_blocks.py` prints the blocks of each assistant message in a stretch of
+a session's transcript, in order, with the kind each thinking block's signature
+names (`narration` or `thinking`), and the hook's narration notes among them. It
+shows whether the message before a tool call held reply text or only a
+narration, which Claude cannot tell from its own context.
+
+```
+python3 -I threads/tests/live/message_blocks.py TRANSCRIPT (--at TIME | --note UUID) [--minutes N]
+```
+
+- `--at TIME`: end the stretch at a UTC time, such as `2026-01-02T10:30:00`.
+- `--note UUID`: end it at the row of that uuid, or of a uuid that starts so.
+- `--minutes N`: how far back the stretch starts, 5 by default.

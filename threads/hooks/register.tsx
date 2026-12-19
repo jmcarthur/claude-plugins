@@ -24,11 +24,15 @@ import {
   scheduledFired,
   sessionMessaged,
   startedTask,
+  startedAnalysis,
+  analysisStarted,
   taskEnded,
   hasUntold,
+  lateUnblocked,
   taskOf,
   blockerKind,
   tasksInFlight,
+  kindOfType,
   tasksStarted,
   type TaskSeen,
   answerMessage,
@@ -85,9 +89,8 @@ import {
   promptContext,
   promptRefs,
   recordReply,
-  narrationAnswered,
   narrationOf,
-  noteNarration,
+  recordNarration,
   stopTurn,
   toolCalled,
   dropReplyRow,
@@ -427,7 +430,7 @@ const SECTION = `# Threads
 This session keeps its lines of thought as threads. The user reads one thread at a time, often after being away, by filtering the conversation down to it, so each thread must make sense on its own. A thread's history holds every part of your replies tagged with it, and the user's messages filed under it.
 
 - Tag every reply. ${REPLY_TEXT} Start the turn's first text with a line holding only a thread's tag, such as \`[[parser-errors]]\`; later text stays under that line's threads until the next tag line, so start a new tag line wherever the reply moves to another thread. When no open thread fits what the reply is about, open one for it first. A line of several tags (\`[[a]] [[b]]\`) files the section under each. Text before a turn's first tag line belongs to no thread. ${NARRATION_RULE} An inline \`[[id]]\` in a sentence refers to that thread, and a question's id (q3) to that question: in the transcript each draws as a link that filters the conversation to it, so name threads and questions that way wherever you mention them.
-- No thread stands for the session as a whole: every message belongs to the thread of the work it is about. Open a thread with \`mcp__threads__thread\` (a short kebab-case id and a title) whenever a question or a piece of work comes up that can be settled on its own, and file under it the messages of the user's that led to it, from this turn or earlier ones (\`mcp__threads__file\`), so that it holds what it answers. Give it a summary and a status: every open thread has one. The summary says what the thread is: what it is about or for (the question it answers or the work it does, and why), in a few sentences a reader coming back cold can follow; change it when the thread's scope changes. ${STATUS_RULE} While questions of the thread wait on the user, its status is theirs, derived from them ("Waiting on q3, q6"), and you cannot set it; asking drops the status you set before. Once none waits (the user answered), set its status again in the same step. Keep it current without being asked: update it the moment what is happening changes (you start the next step), so it never says it waits on something already done. The list shows every thread's status and a change is not unread, so a status update is how you report progress: prefer it to a progress message in the thread, and write a message only for what the user needs to read. Subagents and background jobs belong to the thread whose work they do: tag what you say about them with it.
+- No thread stands for the session as a whole: every message belongs to the thread of the work it is about. Open a thread with \`mcp__threads__thread\` (a short kebab-case id and a title) whenever a question or a piece of work comes up that can be settled on its own, and file under it the messages of the user's that led to it, from this turn or earlier ones (\`mcp__threads__file\`), so that it holds what it answers. Give it a summary and a status: every open thread has one. The summary says what the thread is: what it is about or for (the question it answers or the work it does, and why), in a few sentences a reader coming back cold can follow; change it when the thread's scope changes. ${STATUS_RULE} While questions of the thread wait on the user, its status is theirs, derived from them ("Waiting on q3, q6"), and you cannot set it; asking drops the status you set before. Once none waits (the user answered), set its status again in the same step. Keep it current without being asked: update it the moment what is happening changes (you start the next step), so it never says it waits on something already done. The list shows every thread's status and a change is not unread, so a status update is how you report progress: prefer it to a progress message in the thread, and write a message only for what the user needs to read. Subagents and background jobs belong to the thread whose work they do: tag what you say about them with it, and block that thread on each while it runs (a background command, a monitor, a workflow or a subagent), opening a thread for one whose work has none. A turn cannot end while background work runs with no open thread blocked on it.
 - Put what a thread needs in that thread. When a question depends on something explained elsewhere (a plan, a diff, findings), tag that explanation with both threads, or restate it under the thread that asks.
 - Each question has a subthread of its own within its thread, named by its id: the question, its answers, and what is said about it. Tag a section about a question with its id beside its thread's tag, such as \`[[parser-errors]] [[q3]]\`, when you ask it, clarify it or discuss it; the user's messages that open with \`q3:\` or \`[[q3]]\` go there by themselves. To add an earlier message, give the id to \`mcp__threads__file\`. A question's id never names a thread.
 - Ask the user every question with \`mcp__threads__ask\`, never with AskUserQuestion, giving the context needed to answer it cold. A question is free text, a choice (pick one option) or a checklist (check any of them): give options for the last two, and kind checklist for a checklist. Mark the option you recommend with recommended: true, one per choice, and say why in its description; leave it off only when you truly have no view. Ask each decision as a question of its own: when the user is to decide two things (which store to order from, and what to do about one item on the list), ask two questions, not one whose options each combine an answer to both, which leaves out the pairs you did not think of. When the user asks about a question instead of answering it, answer them, then revise the question with \`mcp__threads__ask\` (revise: its id), giving the whole question again with what you clarified in its text, context or options, and in changed one line on what this version changes, so that it waits on them again as it should now read. When the user changes the answer they gave to a question you already settled, or takes up a retracted one again, ask it again in place with \`mcp__threads__ask\` (revise: its id, and reopen: true), with what they proposed among its options, rather than asking a new question: the decision keeps one subthread, and the card keeps the earlier answer under its version.
@@ -495,7 +498,7 @@ const ASK_DESCRIPTION =
   "Ask the user a question under a thread. Use this for every question to the user, instead of AskUserQuestion. Give context: what the user needs to answer it cold (the plan, the trade-off, what each option leads to). Give options when the answer is a choice, each with a label, a description of what it means or leads to, and, where seeing it helps, a Markdown preview (a code sketch, a mockup, or a change as a ```diff or ```diff-files block, which the web page draws as a diff), and mark the one you recommend with recommended: true. Ask one decision per question: ask two decisions as two questions, never as one whose options combine an answer to each. Set kind to choice (pick one, the default) or checklist (pick any: which of these to do, which files to keep, or the user's own to-dos that you wait on, re-asked with what is left after each answer). The user can always add a note or answer in their own words, and write a note on any option, which reaches you beside it, picked or not: `SQLite [note: one worker for now]; not picked: Redis [note: no new services]`. The question waits where you asked it, in the list of threads, and above the prompt while the conversation is filtered to its thread, and does not block the turn: the answer comes as a later message. Returns the question's id; write the question in your reply too, under the thread's tag, citing the id. With revise: an open question's id, it replaces that question in place instead, after the user asked about it, and changed says in one line what the new version changes. With revise and reopen: true, it asks a settled question again in place, when the user reconsiders their answer to it.";
 const SETTLE_DESCRIPTION =
   "Settle a question once the user answered it (answer: the answer as they gave it, and for a question with options, picks: the options it picks) or once it no longer needs answering (retract: why). Answer only when the reply answers what the question asked. When the user tables or declines it, or says they cannot or will not answer it, retract it with their words as the reason. When they defer it (later, not now), it still waits on them: do not settle it, but ask it again with revise, so that it shows as waiting on them. When they send it back to you with work to do before they can answer it, put it on hold instead (hold: that work): it stays open and they can still answer it, but it waits on nobody, so its thread's status is yours to set; ask it again with revise once the work is done, which lifts the hold. Settle each question as soon as it is answered or moot, without being asked. To correct a question you settled the wrong way (answered when the user tabled it, or the reverse), settle it again the other way. When the user changes their answer to a settled question, or takes up a retracted one again, ask it again with mcp__threads__ask revise and reopen: true, then settle it with the new answer.";
-const FILE_DESCRIPTION = `File this turn's untagged reply text (all text outside thinking and tool calls written before any [[thread]] tag line, notes between tool calls included) under the threads it was about. With prompts: true, file instead the user's message of this turn under these threads as well, for a message that is about them too; it shows there as sent under its own threads. ${SEVERAL[0].toUpperCase()}${SEVERAL.slice(1)}, give quote for each one instead. With quote: words from one block of this turn's untagged text, file that block alone; or words from an earlier message of the user's or section of your reply, from any turn, file that one under these threads as well, in its place in their history. A question's id (q3) among the threads files into its subthread, within its thread. With unfile: true and quote, take a message filed there by mistake out of these threads instead; it stays where it was sent or written. Do not repeat the text.`;
+const FILE_DESCRIPTION = `File this turn's untagged text (all text outside thinking and tool calls written before any [[thread]] tag line, notes between tool calls included, and every update that came as narration) under the threads it was about. With prompts: true, file instead the user's message of this turn under these threads as well, for a message that is about them too; it shows there as sent under its own threads. ${SEVERAL[0].toUpperCase()}${SEVERAL.slice(1)}, give quote for each one instead. With quote: words from one block of this turn's untagged text, file that block alone; or words from an earlier message of the user's or section of your reply, from any turn, file that one under these threads as well, in its place in their history. A question's id (q3) among the threads files into its subthread, within its thread. With unfile: true and quote, take a message filed there by mistake out of these threads instead; it stays where it was sent or written. Do not repeat the text.`;
 
 const strings = (value: unknown): string[] | undefined =>
   Array.isArray(value)
@@ -1109,30 +1112,42 @@ async function endTasks(
 ) {
   if (ends.length === 0) return;
   try {
+    const now = await $.clock.now();
     await change($, (b) =>
-      ends.reduce((x, { id, status }) => taskEnded(x, id, status), b),
+      ends.reduce((x, { id, status }) => taskEnded(x, id, status, now), b),
     );
   } catch (error) {
     writeFailed($, "note the background work that ended", error);
   }
 }
 
-// The ends a task notification reports, less those of subagents the engine still lists as not ended: a
-// subagent that stops while background work of its own runs is notified as completed, and is `waiting`
-// until that work reports and it resumes (Claude Code 2.1.346).
+// The ids of the subagents that the engine's list gives as not ended (pending, running, waiting or idle),
+// or undefined when the list cannot be read. A subagent that stops while background work of its own runs
+// is notified as completed and is left out of Stop's background_tasks, but the list gives it as `waiting`
+// until that work reports and it resumes (Claude Code 2.1.346). Every path that ends a subagent's task on
+// the engine's word asks this first: its notification (notifiedEndsOf) and a turn's end (noteInFlight).
+async function agentsNotEnded(
+  $: EngineInterface,
+): Promise<Set<string> | undefined> {
+  try {
+    const agents = await $.agent.list();
+    return new Set(
+      agents.filter((a) => !ENDED_AGENT.has(a.status)).map((a) => a.id),
+    );
+  } catch (error) {
+    writeFailed($, "read the subagents", error);
+    return undefined;
+  }
+}
+
+// The ends a task notification reports, less those of subagents not ended (agentsNotEnded).
 async function notifiedEndsOf($: EngineInterface, text: string) {
   const ends = notifiedEnds(text);
   if (ends.length === 0) return ends;
-  try {
-    const agents = await $.agent.list();
-    return ends.filter(({ id }) => {
-      const a = agents.find((x) => x.id === id);
-      return a === undefined || ENDED_AGENT.has(a.status);
-    });
-  } catch (error) {
-    writeFailed($, "read the subagents", error);
-    return ends;
-  }
+  const running = await agentsNotEnded($);
+  return running === undefined
+    ? ends
+    : ends.filter(({ id }) => !running.has(id));
 }
 
 // Before a blocked_by names a subagent, the book is brought in line with the engine's list of the main
@@ -1169,16 +1184,29 @@ async function checkAgents(
     (a) => taskOf(b, a.id) !== undefined && !ENDED_AGENT.has(a.status),
   );
   const missed = listed.filter((a) => taskOf(b, a.id) === undefined);
+  const now = await $.clock.now();
   if (revived.length + missed.length > 0)
     await change($, (b2) =>
       missed
         .filter((a) => ENDED_AGENT.has(a.status))
         .reduce(
-          (x, a) => taskEnded(x, a.id, a.status),
-          tasksStarted(b2, [
-            ...revived.map((a) => ({ id: a.id, description: "" })),
-            ...missed.map((a) => ({ id: a.id, description: a.description })),
-          ]),
+          (x, a) => taskEnded(x, a.id, a.status, now),
+          tasksStarted(
+            b2,
+            [
+              ...revived.map((a) => ({
+                id: a.id,
+                description: "",
+                kind: "subagent",
+              })),
+              ...missed.map((a) => ({
+                id: a.id,
+                description: a.description,
+                kind: "subagent",
+              })),
+            ],
+            now,
+          ),
         ),
     ).catch((error) => writeFailed($, "note the subagents", error));
   return [];
@@ -1210,7 +1238,8 @@ async function endStoppedAgents($: EngineInterface) {
 
 async function noteInFlight($: EngineInterface, tasks: unknown[]) {
   const seen: TaskSeen[] = tasks.flatMap((t) => {
-    const x = t as { id?: unknown; description?: unknown };
+    const x = t as { id?: unknown; description?: unknown; type?: unknown };
+    const kind = kindOfType(x?.type);
     return typeof x?.id === "string" && x.id !== ""
       ? [
           {
@@ -1219,12 +1248,34 @@ async function noteInFlight($: EngineInterface, tasks: unknown[]) {
               typeof x.description === "string"
                 ? x.description.slice(0, BACKGROUND_TEXT_MAX)
                 : "",
+            ...(kind === undefined ? {} : { kind }),
           },
         ]
       : [];
   });
+  // A running task of the book's that the list leaves out has ended, unless it is a subagent not ended
+  // (agentsNotEnded), which stays in flight.
   try {
-    await change($, (b) => tasksInFlight(b, seen));
+    const unlisted = (await look($, book)).tasks?.some(
+      (x) =>
+        x.ended === undefined &&
+        !x.scheduled &&
+        !seen.some((y) => y.id === x.id),
+    );
+    const running = unlisted ? await agentsNotEnded($) : undefined;
+    const now = await $.clock.now();
+    await change($, (b) =>
+      tasksInFlight(
+        b,
+        [
+          ...seen,
+          ...(b.tasks ?? [])
+            .filter((x) => x.ended === undefined && running?.has(x.id))
+            .map((x) => ({ id: x.id, description: "" })),
+        ],
+        now,
+      ),
+    );
   } catch (error) {
     writeFailed($, "note the background work in flight", error);
   }
@@ -2662,10 +2713,10 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
   } else if (e.door === "response" && m.type === "assistant") {
     const text = textOf(m.content);
     if (text.trim() === "") {
-      // An update to the user that came as narration: kept until reply text comes after it.
+      // An update to the user that came as narration: untagged text, for Claude to file by quote.
       const narration = narrationOf(m.content);
       if (narration !== undefined)
-        await change($, (b, now) => noteNarration(b, narration, e.uuid, now));
+        await change($, (b, now) => recordNarration(b, narration, e.uuid, now));
       // Thinking with text of another kind is recorded nowhere: the log shows when one first comes.
       else if (
         m.content.some(
@@ -2682,9 +2733,7 @@ async function recordRow($: EngineInterface, e: SessionAppendInput) {
         );
       return;
     }
-    await change($, (b, now) =>
-      recordReply(narrationAnswered(b), text, e.uuid, now),
-    );
+    await change($, (b, now) => recordReply(b, text, e.uuid, now));
     if (e.uuid !== undefined)
       lastReply = { uuid: e.uuid, at: await $.clock.now() };
     const paths = embeddedFiles(text);
@@ -3072,7 +3121,7 @@ export const register: Register = (on, options) => {
               type: "string",
               description:
                 STATUS_RULE +
-                " The list shows it, so update it whenever the work moves on, in place of a progress message; a change is not unread.",
+                " The list shows it, so update it whenever the work moves on, in place of a progress message; a change is not unread. Give status or blocked_by, not both: a blocked thread's status names what blocks it.",
             },
             close: {
               type: "string",
@@ -3086,7 +3135,7 @@ export const register: Register = (on, options) => {
               type: "array",
               items: { type: "string" },
               description:
-                "The threads (by id, such as parser), questions of other threads (such as q12) and running background work (by the id its tool's result gives: a background command's, a monitor's or a workflow's task id, a subagent's agent id), scheduled jobs (a cron job by the id CronCreate gives, the pending ScheduleWakeup by wakeup) and other Claude sessions (session: and the name ListAgents prints, such as session:docs-site) that this thread cannot go on without. While any is open, running or not yet heard from, its status is derived from them (\"Blocked on [[parser]], q12, \"Run the test suite\"\"), and it is never named idle; once the last is closed, settled, ended or fired, or the session's next message comes, you are told to take it up. A recurring cron job unblocks it at each firing: block it again to wait for the next. An empty list unblocks it. Work named here that ended already is left out when others are named too, and the result says so. A closed thread is blocked only with reopen: true in the same call.",
+                'The threads (by id, such as parser), questions of other threads (such as q12) and running background work (by the id its tool\'s result gives: a background command\'s, a monitor\'s or a workflow\'s task id, a subagent\'s agent id), scheduled jobs (a cron job by the id CronCreate gives, the pending ScheduleWakeup by wakeup) and other Claude sessions (session: and the name ListAgents prints, such as session:docs-site) that this thread cannot go on without. Give blocked_by or status, not both. A thread named here must exist already: open it in an earlier call, not in the same batch of parallel calls. While any is open, running or not yet heard from, its status is derived from them ("Blocked on [[parser]], q12, "Run the test suite""; "Running "Run the test suite"" while it waits on background work alone, "Awaiting …" when that includes a scheduled job), and it is never named idle; once the last is closed, settled, ended or fired, or the session\'s next message comes, you are told to take it up. A recurring cron job unblocks it at each firing: block it again to wait for the next. An empty list unblocks it. Work named here that ended already is left out when others are named too, and the result says so. A closed thread is blocked only with reopen: true in the same call.',
             },
           },
           ["id"],
@@ -3323,18 +3372,22 @@ export const register: Register = (on, options) => {
   // blocked on. A failure to note it leaves the call's result as it is: the call never runs twice.
   on("tool.call", async ($, e, next) => {
     let done = await next(e);
-    // A tool call that runs clears the stop check's count of refused turn ends, and tells Claude of an update that
-    // came as narration. A failure to note it leaves the call's result as it is.
+    // A tool call that runs clears the stop check's count of refused turn ends, and tells Claude of untagged
+    // text (reply text with no tag line, or an update that came as narration) and of threads unblocked over a
+    // minute ago that Claude gave no status since. A failure to note it leaves the call's result as it is.
     if (e.agentId === undefined) {
       const b = await look($, book).catch(() => undefined);
+      const now = await $.clock.now();
       if (
         b !== undefined &&
-        (b.turn.quietStops !== undefined || hasUntold(b))
+        (b.turn.quietStops !== undefined ||
+          hasUntold(b) ||
+          lateUnblocked(b, now).length > 0)
       ) {
         let note: string | undefined;
         await change($, (b) => {
           // A refused call keeps the count, and has no context: the note waits for the next call that runs.
-          const out = toolCalled(b, done.deny === undefined);
+          const out = toolCalled(b, done.deny === undefined, now);
           note = out.note;
           return out.book;
         }).catch((error) => writeFailed($, "note the tool call", error));
@@ -3344,12 +3397,26 @@ export const register: Register = (on, options) => {
     }
     if (e.agentId === undefined && done.result !== undefined) {
       const seen = startedTask(e as Record<string, unknown>, done.result);
-      if (seen !== undefined)
-        await change($, (b) => tasksStarted(b, [seen])).catch((error) =>
+      if (seen !== undefined) {
+        const now = await $.clock.now();
+        await change($, (b) => tasksStarted(b, [seen], now)).catch((error) =>
           writeFailed($, "note the background work started", error),
         );
+      }
       const ended = endedScheduled(e as Record<string, unknown>, done.result);
       if (ended !== undefined) await endTasks($, [ended]);
+    }
+    // A subagent that starts a root cause analysis: its task keeps the analysis's id, which the page links.
+    const agent = e.agentId;
+    if (agent !== undefined && done.result !== undefined) {
+      const analysis = startedAnalysis(
+        e as Record<string, unknown>,
+        done.result,
+      );
+      if (analysis !== undefined)
+        await change($, (b) => analysisStarted(b, agent, analysis)).catch(
+          (error) => writeFailed($, "note the analysis started", error),
+        );
     }
     return done;
   });
@@ -3531,16 +3598,20 @@ export const register: Register = (on, options) => {
     if (e0.origin?.kind === "task-notification")
       await endTasks($, await notifiedEndsOf($, e0.text));
     // A scheduled job that fired, or another session's message, ends what threads waited on.
-    if (e0.origin?.kind === "scheduled-trigger")
-      await change($, (b) => scheduledFired(b, e0.text)).catch((error) =>
+    if (e0.origin?.kind === "scheduled-trigger") {
+      const now = await $.clock.now();
+      await change($, (b) => scheduledFired(b, e0.text, now)).catch((error) =>
         writeFailed($, "note the scheduled job that fired", error),
       );
+    }
     const peer =
       e0.origin === undefined ? undefined : peerNameOf(e0.origin, e0.text);
-    if (peer !== undefined)
-      await change($, (b) => sessionMessaged(b, peer)).catch((error) =>
+    if (peer !== undefined) {
+      const now = await $.clock.now();
+      await change($, (b) => sessionMessaged(b, peer, now)).catch((error) =>
         writeFailed($, "note the session's message", error),
       );
+    }
     // A message from the browser gets its context at its row (session.append), whether or not the engine
     // runs this hook on it. Of the prompts the engine makes, only those that can unblock a thread get it.
     if (
@@ -3809,7 +3880,8 @@ export const register: Register = (on, options) => {
       await noteInFlight($, e.background_tasks);
     if (e.agent_id === undefined && Array.isArray(e.session_crons)) {
       const crons = e.session_crons;
-      await change($, (b) => cronsScheduled(b, crons)).catch((error) =>
+      const now = await $.clock.now();
+      await change($, (b) => cronsScheduled(b, crons, now)).catch((error) =>
         writeFailed($, "note the scheduled jobs", error),
       );
     }
@@ -3821,7 +3893,9 @@ export const register: Register = (on, options) => {
     if (result.block !== undefined || e.agent_id !== undefined) return result;
     let refusal: string | undefined;
     await change($, (b) => {
-      const out = stopTurn(b);
+      const out = stopTurn(b, {
+        inFlightKnown: Array.isArray(e.background_tasks),
+      });
       refusal = out.refusal;
       return out.book;
     }).catch(() => {
