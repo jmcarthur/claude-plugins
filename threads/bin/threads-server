@@ -1943,6 +1943,9 @@ class Web(http.server.ThreadingHTTPServer):
             behind = self.behind(s, version, on_disk) if s in running else []
             rows[s] = ({'session': s, 'name': info['name'] or s[:8], 'cwd': info['cwd'], 'running': s in running, 'working': s in running and s in self.books.working,
                         'background': self.books.background.get(s, []) if s in running else [], 'waiting': waiting_count(book),
+                        # The questions counted, in the words a list has room for: one line, no Markdown.
+                        'waitingOn': [{'id': id, 'thread': q.get('thread'), 'text': plain_text(str(q.get('text') or ''))}
+                                      for id, q in waiting_questions(book).items()],
                         'unread': unread_threads(book), 'threads': len(book['threads']), 'updated': written,
                         # The version the session's hooks loaded, and whether it runs one older than this server's,
                         # which a /reload-plugins in it brings up to date.

@@ -317,68 +317,202 @@
         background: var(--card);
         overflow: hidden;
       }
-      .sthead,
-      .srow {
+      .sgroup {
         display: flex;
-        flex-wrap: wrap;
-        gap: 8px 16px;
-        padding: 8px 18px;
-      }
-      .sthead {
+        gap: 8px;
+        margin: 0;
+        padding: 7px 18px;
         background: var(--list);
-        border-bottom: var(--rule) solid var(--ink);
-        font-size: 11.5px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--t2);
-      }
-      .srow {
-        align-items: center;
-        padding: 14px 18px;
         border-bottom: 1px solid var(--light);
-        text-decoration: none;
-        color: inherit;
+        color: var(--gfg, var(--t2));
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .srow + .sgroup {
+        border-top: 1px solid var(--line2);
+      }
+      .sgroup span {
+        color: var(--t3);
+        font-weight: 500;
+      }
+      /* The whole row is a press on the session, by its name's link, which covers it; the questions are
+         links of their own above that. */
+      .srow {
+        position: relative;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto 100px 84px 40px;
+        gap: 0 14px;
+        align-items: baseline;
+        padding: 10px 18px;
+        border-bottom: 1px solid var(--light);
       }
       .srow:last-child {
         border-bottom: none;
       }
       .srow:hover {
         background: var(--page);
-        color: inherit;
       }
-      .srow.first {
-        background: var(--card);
-      }
-      .srow:hover.first {
-        background: var(--page);
-      }
-      .c1 {
-        flex: 3 1 260px;
+      .srow .who {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0 10px;
         min-width: 0;
       }
-      .c2 {
-        flex: 1 1 130px;
+      .srow .sn {
+        color: inherit;
+        text-decoration: none;
       }
-      .c3,
-      .c4 {
-        flex: 1 1 120px;
+      .srow .sn::after {
+        content: "";
+        position: absolute;
+        inset: 0;
       }
-      /* Too narrow for columns, a row's cells wrap under each other: the header would wrap its titles
-         the same way, under nothing, so each cell names its own column instead. */
+      .srow .sn:focus-visible {
+        outline: none;
+      }
+      .srow .sn:focus-visible::after {
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+      }
+      .srow.off .sn {
+        color: var(--t2);
+        font-weight: 600;
+      }
+      .srow .slast {
+        grid-column: 5;
+        font-size: 12.5px;
+        color: var(--t3);
+        text-align: right;
+        white-space: nowrap;
+      }
+      /* A mark on a session that needs a reload or a restart, which opens the box about it (.upds). */
+      .srow .marks {
+        grid-column: 2;
+        display: flex;
+        gap: 6px;
+        align-self: center;
+        margin: -4px 0;
+      }
+      .srow .mark {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 1px solid var(--ox);
+        border-radius: 50%;
+        background: var(--ox-bg);
+        color: var(--ox);
+      }
+      .srow .mark:hover {
+        background: var(--ox);
+        color: var(--on-accent);
+      }
+      .srow .mark.pending {
+        border: 1px dashed var(--line2);
+        background: transparent;
+        color: var(--t3);
+      }
+      .upds {
+        margin: 0 0 14px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+      }
+      .upds > div {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 14px;
+        padding: 10px 14px;
+      }
+      .upds > div + div {
+        border-top: 1px solid var(--light);
+      }
+      .upds p {
+        flex: 1 1 260px;
+        margin: 0;
+      }
+      .upds .sreload {
+        margin: 0;
+        padding: 4px 12px;
+        font-size: 13px;
+      }
+      .srow .pill {
+        grid-column: 3;
+        justify-self: start;
+        white-space: nowrap;
+      }
+      .srow .sunread {
+        grid-column: 4;
+        color: var(--blue);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .srow .asks {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        margin-top: 2px;
+      }
+      .srow .asks a {
+        position: relative;
+        max-width: 100%;
+        padding: 2px 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--t2);
+        font-size: 13px;
+        text-decoration: none;
+      }
+      .srow .asks a::before {
+        content: "? ";
+        color: var(--ox);
+        font-weight: 700;
+      }
+      .srow .asks a:hover {
+        color: var(--ink);
+        text-decoration: underline;
+      }
+      /* Too narrow for columns: the counts and the time follow the name, and the folder goes below it. */
       @media (max-width: 700px) {
-        .sthead {
-          display: none;
+        .srow {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 2px 10px;
+          padding: 10px 14px;
         }
-        .srow .c3,
-        .srow .c4 {
+        .srow .who {
+          display: contents;
+        }
+        .srow .sn:not(:has(+ .sstate)),
+        .srow .sstate {
+          margin-right: auto;
+        }
+        .srow .sd {
+          order: 1;
           flex: 1 1 100%;
-          white-space: nowrap;
         }
-        .srow [data-col]::before {
-          content: attr(data-col) " · ";
-          color: var(--t3);
-          font-size: 12px;
+        .srow .mark {
+          width: 32px;
+          height: 32px;
+        }
+        .srow .asks {
+          order: 2;
+          flex: 1 1 100%;
+        }
+        .srow .asks a {
+          padding: 5px 0;
+        }
+        .sgroup {
+          padding-left: 14px;
+          padding-right: 14px;
         }
       }
       .sn {
@@ -419,10 +553,6 @@
         background: var(--gr);
         border-color: var(--gr);
       }
-      .slast {
-        font-size: 12px;
-        color: var(--t3);
-      }
       .sver {
         display: block;
         font-size: 12px;
@@ -439,16 +569,6 @@
       .hdr .sver {
         margin-left: 10px;
         font-size: 13px;
-      }
-      /* In a session's row, the version and the button that reloads it share a line. */
-      .srow .svline {
-        display: block;
-      }
-      .srow .svline .sver {
-        display: inline;
-      }
-      .srow .sreload {
-        margin-left: 6px;
       }
       /* Runs /reload-plugins in a session that runs older code than the server. */
       .sreload {
@@ -469,6 +589,9 @@
         background: var(--ox);
         color: #fff;
       }
+      .sreload[aria-disabled="true"] {
+        opacity: 0.5;
+      }
       .sreload.pending {
         border-style: dashed;
         background: transparent;
@@ -482,25 +605,6 @@
         background: var(--ox-bg);
         padding: 1px 8px;
         border-radius: var(--r);
-      }
-      .sunread {
-        font-size: 13px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .sunread i {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        display: block;
-      }
-      .sunread.yes {
-        color: var(--blue);
-        font-weight: 600;
-      }
-      .sunread.yes i {
-        background: var(--blue);
       }
       .empty {
         padding: 28px 18px;
@@ -3954,6 +4058,7 @@
     <div id="cmdask"></div>
     <div id="modelpick"></div>
     <div id="bellbox"></div>
+    <div id="updbox"></div>
     <div id="newthread"></div>
     <input type="file" id="filepick" multiple hidden />
     <script>
@@ -7255,6 +7360,8 @@
         reloadAsked: {},
         // When the page asked each session to restart, by session id.
         restartAsked: {},
+        // The session whose box about its reload or restart is open in the list of sessions, by its id.
+        updates: null,
         // The box that changes the session's model and effort, while open: the alias and level picked, and
         // a model typed by its full id.
         modelPick: null,
@@ -9906,8 +10013,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
 
       // The plugin version the session's hooks loaded, and when it or another plugin of the marketplace
-      // the session loaded is older than its folder holds now, the button that reloads them, in its header
-      // and in its row of the list of sessions alike. A session that named no version shows the button alone.
+      // the session loaded is older than its folder holds now, the button that reloads them, for its header.
+      // A session that named no version shows the button alone.
       function versionHtml(s) {
         return modelHtml(s) + pluginVersionHtml(s) + restartHtml(s);
       }
@@ -9928,14 +10035,18 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       // The Claude Code a running session runs, when a newer one is installed, with the button that restarts
       // the session on it; and how the session's last restart from the page went. The session comes back
       // in a detached tmux session, which the person reaches with `tmux attach -t <name>`.
-      function restartHtml(s) {
+      function isRestarting(s) {
         const r = s.restart;
         const asked = S.restartAsked[s.session];
-        if (
-          s.restarting ||
+        return (
+          !!s.restarting ||
           (asked !== undefined && Date.now() - asked < RESTART_ASK_MS) ||
           (r?.state === "waiting" && Date.now() - r.at * 1000 < RESTART_WAIT_MS)
-        )
+        );
+      }
+      function restartHtml(s) {
+        const r = s.restart;
+        if (isRestarting(s))
           return `<span class="sreload pending" role="status" title="The session restarts once its turn ends">Restarting…</span>`;
         let note = "";
         if (r?.state === "failed")
@@ -9945,8 +10056,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!s.running || !s.claudeBehind) return note;
         const version = `<span class="sver behind" title="Claude Code ${esc(s.claudeInstalled)} is installed${s.restarts ? "" : ": reload this session's plugins to restart it from here"}">Claude Code ${esc(s.claude)}</span>`;
         if (!s.restarts) return note + version;
+        return `${note}<span class="svline">${version}${restartButton(s)}</span>`;
+      }
+      function restartButton(s) {
         const busy = s.working || s.background?.length;
-        return `${note}<span class="svline">${version}<button type="button" class="sreload behind" data-act="restart" data-s="${esc(s.session)}"${busy ? ' aria-disabled="true"' : ""} title="${busy ? "Restart once Claude's turn and background work end" : `Restart this session on Claude Code ${esc(s.claudeInstalled)}: it resumes in a detached tmux session`}">Restart</button></span>`;
+        return `<button type="button" class="sreload behind" data-act="restart" data-s="${esc(s.session)}"${busy ? ' aria-disabled="true"' : ""} title="${busy ? "Restart once Claude's turn and background work end" : `Restart this session on Claude Code ${esc(s.claudeInstalled)}: it resumes in a detached tmux session`}">Restart</button>`;
       }
       async function askRestart(session) {
         const s =
@@ -10069,8 +10183,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}${m[4] ? " (1M)" : ""}`;
       }
       // The model and effort a running session runs, as its hooks noted them: in its header a button
-      // that opens the box to change them, where its hooks run the page's /model and /effort; in the list
-      // of sessions, text. A choice not yet run shows after an arrow.
+      // that opens the box to change them, where its hooks run the page's /model and /effort. A choice not yet run shows after an arrow.
       function modelHtml(s) {
         if (!s.running || !s.model) return "";
         const now = `${esc(modelName(s.model))}${s.effort ? ` · ${esc(s.effort)}` : ""}`;
@@ -10195,6 +10308,134 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `<div class="shell" data-k="shell">${header}<div class="cols"><nav class="list" aria-label="Threads" data-k="list"><div class="search">${SEARCH}<input id="find" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div>${listHtml(t?.id)}${listFoot()}</nav><button type="button" class="vsep" data-drag="list" aria-label="Resize thread list (arrow keys)"><span></span><span class="grip"></span></button>${S.route.newId !== null ? newPane(S.route.newId) : t ? threadPane(t) : '<main class="pane"><div class="empty">No threads yet. Start one with New thread, or write to Claude in the <a href="#/conv">Conversation</a> view.</div></main>'}</div></div>`;
       }
 
+      // The groups of the list of sessions, by what each needs of the person, as the inbox groups threads;
+      // each newest first, as the server lists them, and one with no session is left out.
+      const SESSION_GROUPS = [
+        ["waits", "Waits on you", (s) => s.running && s.waiting > 0],
+        ["work", "Claude working", (s) => s.running && sessionBusy(s) !== ""],
+        ["idle", "Idle", (s) => s.running],
+        ["ended", "Not running", () => true],
+      ];
+      const sessionBusy = (s) =>
+        s.working ? "Working" : s.background?.length ? "Background work" : "";
+      function sessionGroups(rows) {
+        const groups = SESSION_GROUPS.map(([key, label]) => ({
+          key,
+          label,
+          rows: [],
+        }));
+        for (const s of rows)
+          groups[SESSION_GROUPS.findIndex(([, , holds]) => holds(s))].rows.push(
+            s,
+          );
+        return groups.filter((g) => g.rows.length);
+      }
+      // A session on one line, and below it each question that waits on the person, which opens in its
+      // thread. An ended session shows how many wait: no Claude is there to take an answer.
+      function sessionRow(s) {
+        const href = `/s/${encodeURIComponent(s.session)}`;
+        const busy = s.running ? sessionBusy(s) : "";
+        // The group says that Claude works; the row says so where the group does not.
+        const state =
+          busy && (s.waiting || busy !== "Working")
+            ? `<span class="sstate on"><i></i>${busy}</span>`
+            : "";
+        const asks = s.running
+          ? (s.waitingOn || [])
+              .map(
+                (q) =>
+                  `<a href="${href}#/t/${encodeURIComponent(q.thread)}/${encodeURIComponent(q.id)}" title="${esc(q.text)}">${esc(q.text)}</a>`,
+              )
+              .join("")
+          : "";
+        return `<div class="srow${s.running ? "" : " off"}" data-k="s-${esc(s.session)}"><span class="who"><a class="sn${s.name === s.session.slice(0, 8) ? " id" : ""}" href="${href}">${esc(s.name)}</a>${state}<span class="sd">${esc(s.cwd || "")}</span></span>${marksHtml(s)}${s.waiting ? `<span class="pill">${plural(s.waiting, "question", "questions")}</span>` : ""}${s.unread ? `<span class="sunread" title="${plural(s.unread, "thread", "threads")} with something you haven't read">${s.unread} unread</span>` : ""}<span class="slast" title="Last active ${esc(agoWords(s.updated))}">${ago(s.updated)}</span>${asks ? `<span class="asks">${asks}</span>` : ""}</div>`;
+      }
+      // What an update left a running session to do: a reload for older plugins, a restart for an older Claude
+      // Code. Each is a mark in its row, dashed while it is under way; a press on either opens the box, which
+      // says what the session runs and holds the buttons.
+      const needsReload = (s) =>
+        s.running && (s.behind || s.versionBehind || isReloading(s));
+      const needsRestart = (s) =>
+        s.running &&
+        (s.claudeBehind || isRestarting(s) || s.restart?.state === "failed");
+      const MARK = {
+        reload:
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 4L20 15M20 20v-5h-5"/></svg>',
+        restart:
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9M6.8 6.8a7.5 7.5 0 1 0 10.4 0"/></svg>',
+      };
+      function marksHtml(s) {
+        const mark = (kind, pending, words) =>
+          `<button type="button" class="mark${pending ? " pending" : ""}" data-act="updates" data-s="${esc(s.session)}" title="${words}" aria-label="${esc(s.name)}: ${words}">${MARK[kind]}</button>`;
+        const marks = [
+          needsReload(s) &&
+            mark(
+              "reload",
+              isReloading(s),
+              isReloading(s) ? "Reloading plugins" : "Needs a plugin reload",
+            ),
+          needsRestart(s) &&
+            mark(
+              "restart",
+              isRestarting(s),
+              isRestarting(s)
+                ? "Restarting"
+                : s.restart?.state === "failed"
+                  ? "Failed to restart"
+                  : "Needs a restart",
+            ),
+        ].filter(Boolean);
+        return marks.length
+          ? `<span class="marks">${marks.join("")}</span>`
+          : "";
+      }
+      function renderUpdates() {
+        const host = $("#updbox");
+        const s = (S.list || []).find((x) => x.session === S.updates);
+        if (!s) {
+          if (host.firstChild) host.replaceChildren();
+          return;
+        }
+        const rows = [];
+        if (needsReload(s)) {
+          const names = s.behindPlugins?.length ? s.behindPlugins : ["threads"];
+          const newer =
+            names.length === 1
+              ? `A newer version of ${esc(names[0])} is installed.`
+              : `Newer versions of ${esc(names.slice(0, -1).join(", "))} and ${esc(names.at(-1))} are installed.`;
+          rows.push(
+            `<div><p><b>Plugins.</b> ${
+              isReloading(s)
+                ? "They reload once the session is idle."
+                : `${newer}${s.reloads ? "" : " Run <code>/reload-plugins</code> in its terminal."}`
+            }</p>${reloadHtml(s)}</div>`,
+          );
+        }
+        if (needsRestart(s)) {
+          const busy = s.working || s.background?.length;
+          const failed =
+            s.restart?.state === "failed" && !isRestarting(s)
+              ? ` The last restart failed: ${esc(s.restart.error || "no reason given")}.`
+              : "";
+          const how = !s.restarts
+            ? " Reload its plugins to restart it from here."
+            : busy
+              ? " It can restart once Claude's turn and background work end."
+              : " A restart brings it back in a detached tmux session.";
+          rows.push(
+            `<div><p><b>Claude Code.</b> ${
+              isRestarting(s)
+                ? "It restarts once the session is idle."
+                : `${s.claudeBehind ? `It runs ${esc(s.claude)}, and ${esc(s.claudeInstalled)} is installed.${how}` : `It runs ${esc(s.claude)}, the version installed.`}${failed}`
+            }</p>${isRestarting(s) ? '<span class="sreload pending" role="status">Restarting…</span>' : s.claudeBehind && s.restarts ? restartButton(s) : ""}</div>`,
+          );
+        }
+        morph(
+          host,
+          `<div class="dpback" data-act="updclose"></div><div class="askpop" role="dialog" aria-label="Updates for ${esc(s.name)}" aria-modal="true"><h2>${esc(s.name)}</h2>${rows.length ? `<div class="upds">${rows.join("")}</div>` : "<p>It is up to date.</p>"}<div class="askbtns"><button type="button" class="btn" data-act="updclose">Close</button></div></div>`,
+        );
+      }
+
       function entryPage() {
         const rows = S.list;
         const head = `<header class="hdr"><div class="left"><a class="logo" href="/">${LOGO}<span>threads</span></a></div><div class="hright">${bellHtml()}${themeHtml()}</div></header>`;
@@ -10203,10 +10444,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         else if (!rows.length)
           body = `<div class="stable"><div class="empty">${S.error ? esc(S.error) : "No session is running, and none has threads yet."}</div></div>`;
         else
-          body = `<div class="stable"><div class="sthead"><span class="c1">Session</span><span class="c2">State</span><span class="c3">Waits on you</span><span class="c4">Unread threads</span></div>${rows
+          body = `<div class="stable">${sessionGroups(rows)
             .map(
-              (s, i) =>
-                `<a class="srow${i === 0 ? " first" : ""}" href="/s/${encodeURIComponent(s.session)}" data-k="s-${esc(s.session)}"><span class="c1"><span class="sn${s.name === s.session.slice(0, 8) ? " id" : ""}">${esc(s.name)}</span><span class="sd">${esc(s.cwd || "")}</span></span><span class="c2"><span class="sstate${s.running ? " on" : ""}"><i></i>${!s.running ? "Not running" : s.working ? "Working" : s.background?.length ? "Background work" : "Idle"}</span><span class="slast">${s.running ? `active ${ago(s.updated)}${ago(s.updated) === "now" ? "" : " ago"}` : `last active ${agoWords(s.updated)}`}</span>${versionHtml(s)}</span><span class="c3" data-col="Waits on you">${s.waiting ? `<span class="pill">${plural(s.waiting, "question", "questions")}</span>` : '<span class="muted">None</span>'}</span><span class="c4" data-col="Unread"><span class="sunread${s.unread ? " yes" : ""}"><i></i>${s.unread ? plural(s.unread, "thread", "threads") : "All read"}</span></span></a>`,
+              (g) =>
+                `<h2 class="sgroup g-${g.key}" data-k="sg-${g.key}">${g.label} <span>${g.rows.length}</span></h2>${g.rows.map(sessionRow).join("")}`,
             )
             .join("")}</div>`;
         return `<div class="entry" data-k="entry">${head}<main><h1>Sessions</h1>${body}</main></div>`;
@@ -10600,6 +10841,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         renderCmdAsk();
         renderModelPick();
         renderBell();
+        renderUpdates();
         renderNewThread();
         scrollRuns();
         measureCharts();
@@ -11690,12 +11932,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             askInterrupt();
             break;
           case "reload":
-            // In the list of sessions the button sits in its row's link, which it must not follow.
-            e.preventDefault();
             askReload(el.dataset.s);
             break;
+          case "updates":
+            S.updates = el.dataset.s;
+            render();
+            break;
+          case "updclose":
+            S.updates = null;
+            render();
+            break;
           case "restart":
-            e.preventDefault();
             askRestart(el.dataset.s);
             break;
           case "chat":
@@ -11815,6 +12062,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         if (e.key === "Escape" && S.bellBox) {
           S.bellBox = null;
+          render();
+          return;
+        }
+        if (e.key === "Escape" && S.updates !== null) {
+          S.updates = null;
           render();
           return;
         }

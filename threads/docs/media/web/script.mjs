@@ -396,7 +396,7 @@ const steps = [
   { goto: "/", hold: 800 },
   {
     caption: "Here's every Claude Code session on your computer",
-    at: 'a[href="/s/{session}"]',
+    at: '.srow:has(a[href="/s/{session}"])',
   },
   { click: 'a[href="/s/{session}"]', hold: 1200 },
   {
@@ -1145,7 +1145,7 @@ const steps = [
       { wait: "30s" },
       {
         reply:
-          "[[html-report]]\nThe $40 is your transfer to savings on March 9. The card app counts it as spending; the ledger books it as a transfer between your own accounts, so it isn't in the 870.",
+          "[[html-report]]\nThe $40 is your transfer to savings on March 9. The card app counts it as spending; the ledger books it as a transfer between your own accounts, so it isn't in the 870. `pair_transfers` in `ledger/importer.py:21` does that.",
       },
       { working: false },
       { read: "all" },
@@ -1165,6 +1165,15 @@ const steps = [
     block: "end",
     hold: 2400,
   },
+  {
+    caption: "Press a file Claude names to open it right at that line",
+    at: 'a.shlink:has(code:text-is("ledger/importer.py:21"))',
+  },
+  {
+    click: 'a.shlink:has(code:text-is("ledger/importer.py:21"))',
+    hold: 3000,
+  },
+  { click: '.shpop button[data-act="sharedclose"]', hold: 1000 },
 
   // ---------------------------------------------------------------- 7. Diagrams, charts and math
   { video: "7-diagrams", title: "Diagrams, charts and math" },

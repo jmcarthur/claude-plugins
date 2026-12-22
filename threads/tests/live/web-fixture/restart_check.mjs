@@ -7,8 +7,8 @@
 // installed, whose hooks restart it, which gets the version and an enabled Restart button; the same while
 // Claude works, whose button is disabled; one whose hooks cannot restart it, which gets the version alone;
 // one on the installed Claude Code, which gets nothing; one whose restart is queued, which says
-// Restarting…; and ones whose last restart started in tmux or failed, which say so. Then it presses the
-// first one's button in the list of sessions, dismisses the confirmation, and checks that the page asked
+// Restarting…; and ones whose last restart started in tmux or failed, which say so. Then it opens
+// the box behind the mark on the first one's row in the list of sessions, presses the button there, dismisses the confirmation, and checks that the page asked
 // for nothing. RESTART_CHECK_BROWSERS lists the Playwright browsers to run, `chromium` by default. It
 // prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
@@ -136,6 +136,7 @@ for (const name of browsers) {
       });
       render();
     });
+    await page.click('.srow button[data-act="updates"]');
     await page.click('button[data-act="restart"]');
     await page.waitForTimeout(300);
     if (!asked.includes("2.1.41") || !asked.includes("tmux"))

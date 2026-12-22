@@ -563,6 +563,20 @@ server already runs).
     on under after `/clear`, or a `/resume` typed in it. A session with no
     thread leaves the list when it ends.
   - A `claude -p` or SDK session is listed only once something happens in it.
+- The entry page groups the sessions, newest first in each group: **Waits on
+  you** (running, with a question open for you), **Claude working** (a turn or
+  background work runs), **Idle**, and **Not running**. A group with no session
+  is not shown. A row shows the session's name and folder, how many questions
+  wait on you, how many threads hold something unread, and how long ago it was
+  last active. It says _Working_ or _Background work_ where the group does not.
+  Below a running session's row is each question that waits on you, on one line;
+  a press on one opens it in its thread, and a press anywhere else on the row
+  opens the session. An ended session shows only how many questions wait.
+- A running session that an update left behind has a mark on its row: one for a
+  plugin reload, one for a restart on a newer Claude Code, or both. The mark is
+  dashed while the reload or restart is under way, and a restart that failed
+  keeps its mark. A press on a mark opens a box that says what the session runs
+  and what is installed, with the buttons below.
 - A session's name is the one you or Claude Code gave it, else its title, else
   its first eight characters of id; its working directory comes from its
   transcript and Claude Code's registry of live processes. It runs while a
@@ -580,10 +594,10 @@ server already runs).
   the version it runs (it was updated or removed; a manifest unreadable for a
   moment is read again a second later), it exits, and a session's next check
   starts a server from that session's own copy.
-- Each session's hooks write the plugin version they loaded to the store. The
-  entry page and a session's header show it as `threads <version>`, in the
-  warning colour while the session runs a version older than the server's. A
-  session that wrote no version shows none.
+- Each session's hooks write the plugin version they loaded to the store. A
+  session's header shows it as `threads <version>`, in the warning colour while
+  the session runs a version older than the server's, and then the entry page's
+  list marks its row too. A session that wrote no version shows none.
 - The hooks also write the versions of the plugins the session loaded from the
   marketplace folder threads sits in (`plugins:<session id>` in the store):
   threads, and each plugin that the `marketplace.json` in the folder above
@@ -594,17 +608,18 @@ server already runs).
   marketplace lists, whether or not the session enabled it.
 - While a running session's threads is behind the server's, or another plugin it
   loaded is older than its folder holds now, a **Reload plugins** button follows
-  the version, naming those plugins in its tooltip, in the session's row of the
-  entry page and in its header, when the session's hooks say they run a reload
-  the page asks for (`reloads:<session id>` in the store); a session whose hooks
-  do not say so gets `run /reload-plugins in it` instead. The button runs
-  `/reload-plugins` in the session as if typed there: at once while the session
-  is idle, and once the turn ends while Claude works. Until then the button
-  reads _Reloading when idle…_; a second press asks for nothing more. The
-  messages you send meanwhile wait in the queue until the reload has run, so the
-  reloaded hooks take them in. A `/reload-plugins` typed in the terminal holds
-  nothing back: Claude Code queues it until the session is idle without telling
-  any hook, so the page's messages go in under the hooks that run until then.
+  the version, naming those plugins in its tooltip, in the box behind its row's
+  mark on the entry page and in the session's header, when the session's hooks
+  say they run a reload the page asks for (`reloads:<session id>` in the store);
+  a session whose hooks do not say so gets `run /reload-plugins in it` instead.
+  The button runs `/reload-plugins` in the session as if typed there: at once
+  while the session is idle, and once the turn ends while Claude works. Until
+  then the button reads _Reloading when idle…_; a second press asks for nothing
+  more. The messages you send meanwhile wait in the queue until the reload has
+  run, so the reloaded hooks take them in. A `/reload-plugins` typed in the
+  terminal holds nothing back: Claude Code queues it until the session is idle
+  without telling any hook, so the page's messages go in under the hooks that
+  run until then.
 - A running session shows the model and effort it runs, as its hooks note them
   (`model:<session id>` in the store): the model as the session starts, and both
   from each request of the main conversation. In the session's header it is a
@@ -627,11 +642,11 @@ server already runs).
   typed in the terminal still asks.
 - A running session that runs an older Claude Code than the one installed now
   shows `Claude Code <version>` in the warning colour, with a **Restart**
-  button, in its row of the entry page and in its header. The version it runs
-  comes from Claude Code's registry of its processes; the one installed is the
-  versioned file that `claude` on the server's `PATH` links to, as Claude Code's
-  own installer lays it out, so another install shows no button. The button
-  shows only when the session's hooks say they restart it
+  button, in the box behind its row's mark on the entry page and in its header.
+  The version it runs comes from Claude Code's registry of its processes; the
+  one installed is the versioned file that `claude` on the server's `PATH` links
+  to, as Claude Code's own installer lays it out, so another install shows no
+  button. The button shows only when the session's hooks say they restart it
   (`restarts:<session id>` in the store), and it works only while the session is
   idle and has no background work, since ending the process would end them.
   After you confirm, the hooks run `threads-server relaunch`, then `/exit`:
@@ -1036,8 +1051,9 @@ Routes:
   running process), `background` (the background work, such as subagents and
   background commands, still in flight when its last turn ended, each
   `{"type", "description"}`; empty unless it runs), `waiting` (open questions
-  that wait on you), `unread` (threads with an entry you have not seen),
-  `threads` and `updated`.
+  that wait on you), `waitingOn` (those questions, each
+  `{"id", "thread", "text"}`, the text on one line without Markdown), `unread`
+  (threads with an entry you have not seen), `threads` and `updated`.
 - `/api/s/<session id>`: the same row, with `book`, the session's book as the
   store holds it, `drafts`, the answers drafted on its cards by question (as the
   hooks keep them, `{"picks": [...], "note": "..."}`, with `revision` for one

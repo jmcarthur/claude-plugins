@@ -109,4 +109,6 @@ run.
 The session lets the page run commands, as the plugin's `commands` setting does,
 and a command runs for real in that scratch copy. The server runs under a shim
 that maps the session's folder in the story (`cwd`, which does not exist) to the
-scratch copy, so the page shows the story's folder.
+scratch copy, so the page shows the story's folder. A path in Claude's reply
+that names one of those files, such as `ledger/importer.py:21`, is a link that
+opens it in the page.

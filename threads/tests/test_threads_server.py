@@ -319,6 +319,15 @@ class Web(Folder):
         self.transcript(A, {'type': 'ai-title', 'aiTitle': 'Fix the parser'}, {'type': 'user', 'cwd': '/scratch/app'})
         self.process(A, nameSource='user', name='parser work')
 
+    def test_a_row_names_the_questions_that_wait_in_plain_words(self):
+        self.store('threads_one-111.json', {A: book(thread('beds'), questions=[
+            question('q1', 'beds', text='Plant **peas** in\n`bed 2`, as [[beds]] says?'), question('q2', 'beds', status='answered'),
+            question('q3', 'beds', hold='until the soil test'), question('q4', 'beds', sent=5)])})
+        self.process(A)
+        _, base = self.serve()
+        row = self.get(f'{base}/api/sessions')[1][0]
+        self.assertEqual((row['waiting'], row['waitingOn']), (1, [{'id': 'q1', 'thread': 'beds', 'text': 'Plant peas in bed 2, as beds says?'}]))
+
     def test_it_lists_every_session_with_threads_and_every_running_one_across_store_files(self):
         self.fill()
         web, base = self.serve()
@@ -329,6 +338,7 @@ class Web(Folder):
         self.assertEqual((by[A]['name'], by[A]['cwd'], by[A]['running'], by[A]['waiting'], by[A]['unread']), ('parser work', '/scratch/app', True, 1, 0))
         self.assertEqual((by[C]['name'], by[C]['cwd'], by[C]['running'], by[C]['waiting'], by[C]['unread']), ('9e8d7c6b', None, False, 0, 1))
         self.assertEqual([r['session'] for r in rows], [C, A], 'newest write first')
+        self.assertEqual((by[A]['waitingOn'], by[C]['waitingOn']), ([{'id': 'q1', 'thread': 'parser', 'text': 'Which one?'}], []))
         # Running, a session with no thread is listed too.
         self.process(B)
         self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A, B, C})

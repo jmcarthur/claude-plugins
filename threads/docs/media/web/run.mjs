@@ -69,15 +69,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The session's folder in the story (script.session.cwd) does not exist on this machine. threads-server
 // runs under this shim, which maps it to the scratch copy of the project wherever the server checks or
-// enters a folder, so that a command the page runs really runs there while the page shows the story's
-// folder. The runner a command starts is a process of its own, so the shim starts it under itself too.
+// enters a folder or reads a file, so that a command the page runs really runs there, and a file of the
+// project opens, while the page shows the story's folder. The runner a command starts is a process of its own, so the shim starts it under itself too.
 const SHIM = `
-import os, runpy, subprocess, sys
+import io, os, runpy, subprocess, sys
 fake, real = os.environ["TOUR_CWD"], os.environ["TOUR_PROJECT"]
 def mapped(p):
+    p = os.fspath(p) if isinstance(p, os.PathLike) else p
     return real + p[len(fake):] if isinstance(p, str) and (p == fake or p.startswith(fake + "/")) else p
-isdir, Popen, run = os.path.isdir, subprocess.Popen, subprocess.run
+isdir, stat, opened, Popen, run = os.path.isdir, os.stat, io.open, subprocess.Popen, subprocess.run
 os.path.isdir = lambda p: isdir(mapped(p))
+os.stat = lambda p, *a, **k: stat(mapped(p), *a, **k)
+io.open = lambda p, *a, **k: opened(mapped(p), *a, **k)
 class Mapped(Popen):
     def __init__(self, *a, cwd=None, **k):
         super().__init__(*a, cwd=mapped(cwd), **k)
@@ -169,7 +172,11 @@ async function play(layout) {
     const at = path.resolve(project, p);
     fs.mkdirSync(path.dirname(at), { recursive: true });
     fs.writeFileSync(at, text);
+    const written = new Date(script.start);
+    fs.utimesSync(at, written, written);
   }
+
+  const realProject = fs.realpathSync(project);
 
   // The virtual clock: the book's times and the page's agree.
   let now = Date.parse(script.start);
@@ -299,14 +306,19 @@ async function play(layout) {
     if (op.reply !== undefined) {
       const uuid = nextUuid();
       let b = M.recordReply(bookOf(s.id), op.reply, uuid, now);
-      const paths = M.diffFilesPaths(op.reply);
+      const paths = [...M.diffFilesPaths(op.reply), ...M.localPaths(op.reply)];
       if (paths.length > 0) {
         const r = spawnSync(
           "python3",
           ["-I", SERVER, "snap", s.id, "--", ...paths],
           { cwd: project, env, encoding: "utf8" },
         );
-        b = M.attachFiles(b, uuid, JSON.parse(r.stdout));
+        const files = JSON.parse(r.stdout);
+        // A file of the project is at the story's folder for the page.
+        for (const f of Object.values(files))
+          if (f.local?.startsWith(realProject))
+            f.local = S.cwd + f.local.slice(realProject.length);
+        b = M.attachFiles(b, uuid, files);
       }
       books.set(s.id, b);
       appendRow(s, {

@@ -35,8 +35,10 @@ Then run `/reload-plugins` in each open session. The
 2. Open <http://127.0.0.1:7402/> in a browser. Each session starts the page's
    server for you (the `server` setting, on by default), and the page lists
    every session on your computer.
-3. Pick a session. Threads sorts its threads by whether they're waiting on you,
-   Claude is working on them, or they're done, and marks what you haven't read.
+3. Pick a session. The ones waiting on you come first, with their questions:
+   press one to open it. In a session, Threads sorts its threads by whether
+   they're waiting on you, Claude is working on them, or they're done, and marks
+   what you haven't read.
 4. Open a thread to read just that thread. When Claude asks you something, it
    lists the options on the question's card; pick one, add a note if you like,
    and send it. Anything you type in the box at the bottom goes to Claude as a
@@ -49,10 +51,10 @@ Then run `/reload-plugins` in each open session. The
 6. A session's header shows its model and effort. Press it to pick another; the
    page asks first when switching models would re-send a context that has grown
    past twice its starting size without the prompt cache.
-7. When a session runs older plugins than you have installed, its row offers
-   **Reload plugins**. When it runs an older Claude Code, as after an update
-   that brings new models, it offers **Restart**: the session exits and comes
-   back in a detached tmux session (`tmux attach -t <name>`, on Linux with tmux
+7. After an update, a session that still runs older plugins or an older Claude
+   Code has a mark on its row. Press the mark to see what it runs, with **Reload
+   plugins** or **Restart**: a restarted session exits and comes back in a
+   detached tmux session (`tmux attach -t <name>`, on Linux with tmux
    installed).
 
 In the terminal, the band above the prompt lists the same threads. Press a
@@ -125,7 +127,7 @@ the same way: press the paper clip by a message box, or drop or paste files onto
 it, and images, videos and sounds show in your message.
 
 <table><tr>
-<td><img src="../media/threads-tour/6-sharing-desktop.gif" width="560" alt="A chart in Claude's reply opens the shared folder, where a Markdown summary and a page's source are browsed; then the person attaches a screenshot to a message, which shows in it."></td>
+<td><img src="../media/threads-tour/6-sharing-desktop.gif" width="560" alt="A chart in Claude's reply opens the shared folder, where a Markdown summary and a page's source are browsed; then the person attaches a screenshot to a message, which shows in it, and presses a file and line that Claude names, which opens at that line."></td>
 <td><img src="../media/threads-tour/6-sharing-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
