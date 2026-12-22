@@ -14,7 +14,7 @@ import {
   type StopKind,
   TURN_MESSAGES,
 } from "./model";
-import { ago, scrollFor } from "./register";
+import { INTERRUPTED_NOTE, ago, scrollFor } from "./register";
 
 type Dollar = Parameters<TestBody>[0];
 
@@ -29,6 +29,7 @@ function world(on: On) {
     opened: [] as string[],
     focusAsked: [] as string[],
     toasts: [] as string[],
+    model: "claude-opus-9-1",
     // While set, the store refuses a write that would take it past this many characters of JSON.
     storeLimit: undefined as number | undefined,
     // The session's id: a /clear goes on under a new one.
@@ -76,6 +77,8 @@ function world(on: On) {
   });
   on("session.start", async ($, e) => ({ cwd: e.cwd }));
   on("session.id", async () => ({ value: seen.sessionId }));
+  // The model the session runs, which a test may change.
+  on("session.model", async () => ({ value: seen.model }) as never);
   on("tool.register", async ($, e) => ({ value: { tool: e.name } }) as never);
   on(
     "command.register",
@@ -239,7 +242,7 @@ test("the system prompt says in a section of its own how to show each kind of di
   expect(sections[0].text).not.toContain("diff-files");
 });
 
-test("the session names the plugin version it loaded in the store, and a session after /clear names it with its first turn", async ($, on) => {
+test("the session names the plugin version it loaded in the store, and a session whose start could not name it does with its first turn", async ($, on) => {
   const { store, seen } = world(on);
   const read: string[] = [];
   on("fs.read", async ($, e) => {
@@ -263,6 +266,58 @@ test("the session names the plugin version it loaded in the store, and a session
   expect(store.get("version:session-2")).toBe("1.4.0");
   // The manifest is read once: a later write on disk is not the code this module runs.
   expect(read.filter((p) => p.endsWith("plugin.json"))).toHaveLength(1);
+});
+
+test("the session a process goes on under after /clear is noted at once, and the page's messages reach it", async ($, on) => {
+  const { store, seen, clock } = world(on);
+  on("fs.read", async ($, e) => {
+    if (!e.path.endsWith("/.claude-plugin/plugin.json"))
+      throw new Error("no such file");
+    return { value: '{"name": "threads", "version": "1.4.0"}' } as never;
+  });
+  on("session.end", async () => ({ sessionId: ID }) as never);
+  on("classic.SessionStart", async () => ({}) as never);
+  const followed: string[] = [];
+  on("process.spawn", async function* ($, e) {
+    followed.push(e.argv.at(-1)!);
+    for (;;) await wait(1000);
+  });
+  const sessionStart = (source: string) =>
+    $.classic.SessionStart({ source, session_id: seen.sessionId } as never);
+  // A process that starts fires SessionStart first, which begins nothing by itself.
+  await sessionStart("startup");
+  await wait(30);
+  expect(followed).toEqual([]);
+  await start($);
+  for (let i = 0; i < 50 && followed.length < 1; i++) await wait(10);
+  // Nor does the one after a compaction, which ends no session.
+  await sessionStart("compact");
+  await wait(30);
+  expect(followed).toEqual([ID]);
+  await $.session.end({ reason: "clear" } as never);
+  seen.sessionId = "session-2";
+  await sessionStart("clear");
+  for (let i = 0; i < 50 && !store.has("models:session-2"); i++) await wait(10);
+  expect(store.get("version:session-2")).toBe("1.4.0");
+  expect(store.get("model:session-2")).toBeDefined();
+  expect(Object.keys(store.get("sessions") as object)).toContain("session-2");
+  expect(followed).toEqual([ID, "session-2"]);
+  // A /resume in the session fires its SessionStart while the engine still names the session before.
+  await $.session.end({ reason: "resume" } as never);
+  await $.classic.SessionStart({
+    source: "resume",
+    session_id: "session-3",
+  } as never);
+  await clock.advance(100);
+  expect(followed).toEqual([ID, "session-2"]);
+  seen.sessionId = "session-3";
+  await clock.advance(100);
+  for (let i = 0; i < 50 && followed.length < 3; i++) await wait(10);
+  expect(followed).toEqual([ID, "session-2", "session-3"]);
+  // The page of the session before finds the one its process went on under.
+  expect(store.get(`next:${ID}`)).toBe("session-2");
+  expect(store.get("next:session-2")).toBe("session-3");
+  expect(store.get("version:session-3")).toBe("1.4.0");
 });
 
 test("the session names the versions of the plugins its marketplace folder holds, and names them again after /reload-plugins", async ($, on) => {
@@ -4413,6 +4468,291 @@ test("a message the page sends after its reload goes in once the reload has run,
   expect(reload.seen.runs).toBe(1);
 });
 
+// A follower printed the page's restart, then a message the person sent after it: what the outbox and
+// the relauncher heard, and the commands run, which never settle, as the session's process ends.
+function restartThenMessage(
+  on: On,
+  relaunched: { exitCode: number; stderr: string },
+) {
+  const seen = { order: [] as string[], spawns: 0 };
+  const acked = new Set<number>();
+  on("process.spawn", async function* () {
+    seen.spawns++;
+    const entries = [
+      { id: 9, kind: "command", command: "restart" },
+      { id: 10, text: "Sort the photos by date" },
+    ].filter((m) => !acked.has(m.id));
+    if (entries.length > 0)
+      yield {
+        stream: "stdout",
+        text: entries.map((m) => `${JSON.stringify(m)}\n`).join(""),
+      } as never;
+    for (;;) await wait(1000);
+  });
+  on("process.run", async ($, e) => {
+    const verb = ["claim", "ack", "relaunch"].find((v) => e.argv.includes(v));
+    if (verb !== undefined) {
+      const rest = e.argv.slice(e.argv.indexOf(verb) + 1);
+      seen.order.push(
+        verb === "relaunch"
+          ? `relaunch ${rest.join(" ")}`
+          : `${verb} ${rest.slice(1).join(" ")}`,
+      );
+      if (verb === "ack") for (const id of rest.slice(1)) acked.add(Number(id));
+    }
+    if (verb === "relaunch")
+      return { value: { ...relaunched, stdout: "" } } as never;
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  on("command.run", async ($, e) => {
+    seen.order.push(`run ${e.command}`);
+    for (;;) await wait(1000);
+  });
+  return seen;
+}
+
+test("a restart the page asks for is acked, starts the relauncher, then runs /exit, and the message after it waits for the restarted session", async ($, on) => {
+  const { seen } = world(on);
+  const restart = restartThenMessage(on, { exitCode: 0, stderr: "" });
+  await start($);
+  for (let i = 0; i < 200 && !restart.order.includes("run exit"); i++)
+    await wait(10);
+  await wait(50);
+  expect(restart.order).toEqual(["ack 9", `relaunch ${ID}`, "run exit"]);
+  expect(seen.prompts).toEqual([]);
+});
+
+test("a restart whose relauncher cannot start says why, runs no /exit, and lets the message after it go in", async ($, on) => {
+  const { seen } = world(on);
+  const restart = restartThenMessage(on, {
+    exitCode: 1,
+    stderr: "threads-server: tmux is not installed\n",
+  });
+  await start($);
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  await wait(50);
+  expect(seen.toasts.at(-1)).toContain("tmux is not installed");
+  expect(restart.order).toEqual([
+    "ack 9",
+    `relaunch ${ID}`,
+    "claim 10",
+    "ack 10",
+  ]);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+});
+
+// A step's answer, for tests whose steps only need to run.
+function answerSteps(on: On) {
+  on("turn.step", async function* ($, e) {
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: "",
+      toolUses: [],
+      stopReason: "end_turn" as const,
+      usage: {
+        model: e.model,
+        input_tokens: 10,
+        output_tokens: 10,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
+    } as never;
+  });
+}
+
+test("each request of the main conversation notes the model and effort it runs on, and a subagent's notes nothing", async ($, on) => {
+  const { store } = world(on);
+  answerSteps(on);
+  await start($);
+  for (let i = 0; i < 50 && !store.has(`model:${ID}`); i++) await wait(10);
+  expect(store.get(`model:${ID}`)).toEqual({ model: "claude-opus-9-1" });
+  const step = async (more: Record<string, unknown>) => {
+    for await (const _ of $.turn.step({
+      turnId: "t",
+      index: 0,
+      model: "claude-opus-9-1",
+      messageCount: 1,
+      ...more,
+    } as never));
+    await wait(20);
+  };
+  await step({ effort: "high" });
+  expect(store.get(`model:${ID}`)).toEqual({
+    model: "claude-opus-9-1",
+    effort: "high",
+  });
+  await step({ model: "claude-haiku-9-1", effort: "low", agentId: "a1" });
+  expect(store.get(`model:${ID}`)).toEqual({
+    model: "claude-opus-9-1",
+    effort: "high",
+  });
+  // A model that takes no effort.
+  await step({ model: "claude-haiku-9-1" });
+  expect(store.get(`model:${ID}`)).toEqual({ model: "claude-haiku-9-1" });
+});
+
+test("a model the page chooses runs /model with its name once the session is idle, the message after it waits until it has run, and the new model is noted", async ($, on) => {
+  const { seen, store } = world(on);
+  const acked = new Set<number>();
+  on("process.spawn", async function* () {
+    const entries = [
+      { id: 9, kind: "command", command: "model", args: "sonnet" },
+      { id: 10, text: "Sort the photos by date" },
+    ].filter((m) => !acked.has(m.id));
+    if (entries.length > 0)
+      yield {
+        stream: "stdout",
+        text: entries.map((m) => `${JSON.stringify(m)}\n`).join(""),
+      } as never;
+    for (;;) await wait(1000);
+  });
+  const order: string[] = [];
+  on("process.run", async ($, e) => {
+    const verb = ["claim", "ack"].find((v) => e.argv.includes(v));
+    if (verb !== undefined) {
+      const ids = e.argv.slice(e.argv.indexOf(verb) + 2);
+      order.push(`${verb} ${ids.join(" ")}`);
+      if (verb === "ack") for (const id of ids) acked.add(Number(id));
+    }
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  let ran = () => {};
+  const running = new Promise<void>((resolve) => (ran = resolve));
+  on("command.run", async ($, e) => {
+    order.push(`run ${e.command} ${e.args}`);
+    await running;
+    seen.model = "claude-sonnet-9-1";
+    return { text: "" } as never;
+  });
+  await start($);
+  for (let i = 0; i < 200 && !order.includes("run model sonnet"); i++)
+    await wait(10);
+  await wait(50);
+  expect(order).toEqual(["ack 9", "run model sonnet"]);
+  expect(seen.prompts).toEqual([]);
+  ran();
+  for (let i = 0; i < 200 && seen.prompts.length === 0; i++) await wait(10);
+  await wait(50);
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+  expect(order).toEqual(["ack 9", "run model sonnet", "claim 10", "ack 10"]);
+  expect(store.get(`model:${ID}`)).toEqual({ model: "claude-sonnet-9-1" });
+});
+
+test("a slash command from the page runs once, the message after it waits, and the store says that it runs, then what it printed or why it did not run", async ($, on) => {
+  const { seen, store } = world(on);
+  on("command.list", async () => ({
+    value: [
+      { name: "context", description: "Show the context", source: "builtin" },
+      { name: "config", description: "Open settings", source: "builtin" },
+      { name: "garden", description: "x".repeat(300), source: "plugin" },
+    ],
+  }));
+  const acked = new Set<number>();
+  on("process.spawn", async function* () {
+    const entries = [
+      { id: 9, kind: "slash", command: "context", args: "all" },
+      { id: 10, kind: "slash", command: "garden", args: "" },
+      { id: 11, text: "Sort the photos by date" },
+    ].filter((m) => !acked.has(m.id));
+    if (entries.length > 0)
+      yield {
+        stream: "stdout",
+        text: entries.map((m) => `${JSON.stringify(m)}\n`).join(""),
+      } as never;
+    for (;;) await wait(1000);
+  });
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack"))
+      for (const id of e.argv.slice(e.argv.indexOf("ack") + 2))
+        acked.add(Number(id));
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  let print = () => {};
+  const printing = new Promise<void>((resolve) => (print = resolve));
+  const ran: string[] = [];
+  on("command.run", async ($, e) => {
+    ran.push(`${e.command} ${e.args}`);
+    if (e.command === "garden") throw new Error("no such garden");
+    await printing;
+    return { text: "Plenty left" } as never;
+  });
+  const noted = () => store.get(`ran:${ID}`) as Record<string, unknown>;
+  const until = async (isSo: () => boolean) => {
+    for (let i = 0; i < 200 && !isSo(); i++) await wait(10);
+  };
+  await start($);
+  await until(() => ran.length > 0);
+  await wait(50);
+  expect(noted()).toMatchObject({
+    id: 9,
+    command: "context",
+    state: "running",
+  });
+  expect(ran).toEqual(["context all"]);
+  expect(store.get(`slash:${ID}`)).toEqual([
+    { name: "context", description: "Show the context" },
+    { name: "config", description: "Open settings", terminal: "always" },
+    { name: "garden", description: `${"x".repeat(99)}…` },
+  ]);
+  print();
+  await until(() => seen.prompts.length > 0);
+  await wait(50);
+  expect(ran).toEqual(["context all", "garden "]);
+  expect(noted()).toMatchObject({ id: 10, state: "failed" });
+  expect(String(noted().text)).toContain("Error");
+  expect(seen.prompts).toEqual(["Sort the photos by date"]);
+});
+
+test("Claude Code's question before a model switch is answered for the page's /model while it runs, and for nothing else", async ($, on) => {
+  world(on);
+  on("classic.PreModelSwitch", async () => ({}) as never);
+  let acked = false;
+  on("process.spawn", async function* () {
+    if (!acked)
+      yield {
+        stream: "stdout",
+        text: '{"id": 9, "kind": "command", "command": "model", "args": "Opus"}\n',
+      } as never;
+    for (;;) await wait(1000);
+  });
+  on("process.run", async ($, e) => {
+    if (e.argv.includes("ack")) acked = true;
+    const exitCode = e.argv.includes("book") ? 1 : 0;
+    return { value: { exitCode, stdout: "", stderr: "" } } as never;
+  });
+  const sw = (requested: string, source = "command") =>
+    $.classic.PreModelSwitch({
+      from_model: "claude-opus-9-1",
+      to_model: "claude-opus-9-2",
+      requested_model: requested,
+      source,
+      context_tokens: 40_000,
+      prompt_cache_warm: true,
+    } as never);
+  let ran = () => {};
+  const running = new Promise<void>((resolve) => (ran = resolve));
+  const answers: unknown[] = [];
+  on("command.run", async () => {
+    answers.push((await sw("opus")).permissionDecision);
+    answers.push((await sw("sonnet")).permissionDecision);
+    answers.push((await sw("opus", "picker")).permissionDecision);
+    await running;
+    return { text: "" } as never;
+  });
+  // A /model typed at the terminal, before the page asks for one.
+  expect((await sw("opus")).permissionDecision).toBeUndefined();
+  await start($);
+  for (let i = 0; i < 200 && answers.length < 3; i++) await wait(10);
+  expect(answers).toEqual(["allow", undefined, undefined]);
+  ran();
+  await wait(50);
+  expect((await sw("opus")).permissionDecision).toBeUndefined();
+});
+
 test("a reload the page asks for names the versions of the plugins it loaded", async ($, on) => {
   const { store } = world(on);
   const versions: Record<string, string> = { tidy: "0.5.0" };
@@ -5082,10 +5422,11 @@ test("a browser message that joins the running turn is filed at the row that bri
   ).toContain("db");
 });
 
-test("an interrupt the page asks for is acked and stops the main conversation's running turn, and does nothing while no turn runs", async ($, on) => {
-  world(on);
+test("an interrupt the page asks for stops the running turn only while a message of the page's waits to enter, and a message the stopped turn took in gets a turn", async ($, on) => {
+  const { seen } = world(on);
   on("turn.start", async ($, e) => e as never);
   on("turn.complete", async () => ({ text: "" }));
+  on("ui.log", async () => ({ value: undefined }) as never);
   const aborted: string[] = [];
   on("turn.abort", async ($, e) => {
     aborted.push(e.turnId);
@@ -5099,36 +5440,84 @@ test("an interrupt the page asks for is acked and stops the main conversation's 
       yield { stream: "stdout", text: lines.splice(0).join("") } as never;
     }
   });
-  const ran: string[][] = [];
+  const acked: string[] = [];
   on("process.run", async ($, e) => {
-    if (["shared", "book"].every((x) => !e.argv.includes(x)))
-      ran.push(e.argv.slice(-3));
+    if (e.argv.includes("ack")) acked.push(e.argv.at(-1)!);
     const exitCode = e.argv.includes("book") ? 1 : 0;
     return { value: { exitCode, stdout: "", stderr: "" } } as never;
   });
+  const print = async (...entries: object[]) => {
+    lines.push(entries.map((x) => `${JSON.stringify(x)}\n`).join(""));
+    wake();
+    await wait(30);
+  };
+  const ended = (turnId: string) =>
+    $.turn.complete({
+      turnId,
+      reason: "answer",
+      answer: "",
+      durationMs: 1,
+      isAborted: true,
+    } as never);
+  let release = () => {};
+  const holdNext = () =>
+    (seen.hold = new Promise<void>((resolve) => (release = resolve)));
   await start($);
   await $.turn.start({ turnId: "turn-1" } as never);
   // A subagent's turn is not the one it stops.
   await $.turn.start({ turnId: "sub-1", agentId: "a1" } as never);
   await wait(20);
-  lines.push('{"id": 7, "kind": "command", "command": "interrupt"}\n');
-  wake();
-  for (let i = 0; i < 200 && aborted.length === 0; i++) await wait(10);
-  expect(ran).toEqual([["ack", ID, "7"]]);
+  // No message of the page's waits: the interrupt is acked and stops nothing.
+  await print({ id: 7, kind: "command", command: "interrupt" });
+  expect(acked).toContain("7");
+  expect(aborted).toEqual([]);
+  // A message still waits in the queue: the turn stops, and the message starts the next one, so no note goes.
+  holdNext();
+  await print(
+    { id: 8, text: "[[db]] Stop, and use SQLite." },
+    { id: 9, kind: "command", command: "interrupt" },
+  );
+  expect(acked).toContain("9");
   expect(aborted).toEqual(["turn-1"]);
-  await $.turn.complete({
-    turnId: "turn-1",
-    reason: "answer",
-    answer: "",
-    durationMs: 1,
-    isAborted: false,
+  await ended("turn-1");
+  release();
+  await $.turn.start({ turnId: "turn-2" } as never);
+  await wait(30);
+  expect(seen.prompts).toEqual(["[[db]] Stop, and use SQLite."]);
+  // The running turn takes the message in at a step end just as the interrupt stops it: once that turn
+  // ends, a note starts a turn to answer it.
+  holdNext();
+  await print(
+    { id: 10, text: "[[db]] Postgres after all." },
+    { id: 11, kind: "command", command: "interrupt" },
+  );
+  expect(aborted).toEqual(["turn-1", "turn-2"]);
+  await $.session.append({
+    message: {
+      type: "attachment",
+      name: "queued_command",
+      content: [
+        {
+          type: "text",
+          text: "<system-reminder>\nThe user sent a new message while you were working:\n[[db]] Postgres after all.\n</system-reminder>",
+        },
+      ],
+      isMeta: true,
+    },
+    door: "attachment",
+    uuid: "j-1",
   } as never);
-  lines.push('{"id": 8, "kind": "command", "command": "interrupt"}\n');
-  wake();
-  for (let i = 0; i < 200 && ran.length < 2; i++) await wait(10);
-  await wait(20);
-  expect(ran[1]).toEqual(["ack", ID, "8"]);
-  expect(aborted).toEqual(["turn-1"]);
+  release();
+  await wait(30);
+  expect(seen.prompts).not.toContain(INTERRUPTED_NOTE);
+  await ended("turn-2");
+  for (let i = 0; i < 100 && !seen.prompts.includes(INTERRUPTED_NOTE); i++)
+    await wait(10);
+  expect(seen.prompts.at(-1)).toBe(INTERRUPTED_NOTE);
+  // With no turn running, an interrupt stops nothing.
+  await print({ id: 12, kind: "command", command: "interrupt" });
+  expect(acked).toContain("12");
+  expect(aborted).toEqual(["turn-1", "turn-2"]);
 });
 
 test("a message the page discarded is not submitted, and its discarded entry is acked", async ($, on) => {
@@ -5548,6 +5937,112 @@ test("a subagent that ended and runs again can block a thread, which its next en
   );
 });
 
+test("a subagent or background command that a subagent starts is a task of the book's at once, under that subagent", async ($, on) => {
+  let next = 0;
+  on(
+    "tool.call",
+    { tool: "Agent" },
+    async () =>
+      ({
+        result: {
+          status: "async_launched",
+          agentId: ["a1", "a2"][next++],
+          description: "",
+          prompt: "",
+          outputFile: "",
+        },
+      }) as never,
+  );
+  on(
+    "tool.call",
+    { tool: "Bash" },
+    async () =>
+      ({ result: { backgroundTaskId: "b7", stdout: "", stderr: "" } }) as never,
+  );
+  const { store } = world(on);
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Find the cause",
+    prompt: "Find it.",
+    run_in_background: true,
+  } as never);
+  await $.tool.call({
+    tool: "Agent",
+    description: "Read the logs",
+    prompt: "Read them.",
+    run_in_background: true,
+    agentId: "a1",
+  } as never);
+  await $.tool.call({
+    tool: "Bash",
+    command: "sleep 60",
+    run_in_background: true,
+    agentId: "a1",
+  } as never);
+  await $.classic.Stop({ stop_hook_active: true } as never);
+  const kept = store.get(`book:${ID}`) as {
+    tasks: { id: string; parent?: string; ended?: string }[];
+  };
+  expect(kept.tasks.map((x) => [x.id, x.parent, x.ended])).toEqual([
+    ["a1", undefined, undefined],
+    ["a2", "a1", undefined],
+    ["b7", "a1", undefined],
+  ]);
+});
+
+test("a subagent in flight that another subagent started keeps its parent's id, from the engine's list", async ($, on) => {
+  const { store } = world(on);
+  on(
+    "agent.list",
+    async () =>
+      ({
+        value: [
+          {
+            id: "a1b2",
+            description: "Find the cause",
+            type: "rootcause",
+            status: "running",
+          },
+          {
+            id: "a5d6",
+            description: "Read the logs",
+            type: "Explore",
+            status: "running",
+            parentId: "a1b2",
+          },
+        ],
+      }) as never,
+  );
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  await $.classic.Stop({
+    stop_hook_active: true,
+    background_tasks: [
+      {
+        id: "a1b2",
+        type: "subagent",
+        status: "running",
+        description: "Find the cause",
+      },
+      {
+        id: "a5d6",
+        type: "subagent",
+        status: "running",
+        description: "Read the logs",
+      },
+    ],
+  } as never);
+  const kept = store.get(`book:${ID}`) as {
+    tasks: { id: string; parent?: string }[];
+  };
+  expect(kept.tasks.map((x) => [x.id, x.parent])).toEqual([
+    ["a1b2", undefined],
+    ["a5d6", "a1b2"],
+  ]);
+});
+
 test("a subagent whose start the book missed is taken from the engine's list: running, it can block a thread; ended, the refusal says so", async ($, on) => {
   const { seen } = world(on);
   let agents: unknown[] | undefined = [];
@@ -5629,7 +6124,7 @@ test("a subagent whose start the book missed is taken from the engine's list: ru
   );
   // A refusal about another rule adds nothing about the list.
   expect(
-    await thread({ id: "review", blocked_by: ["a7e8"], status: "Waiting." }),
+    await thread({ id: "review", blocked_by: ["a7e8"], close: "Done." }),
   ).not.toContain("could not read");
 });
 
@@ -5704,13 +6199,14 @@ test("a thread blocked on background work is unblocked when its notification com
   on(
     "tool.call",
     { tool: "Bash" },
-    async () =>
+    async ($, e) =>
       ({
         result: {
           stdout: "",
           stderr: "",
           interrupted: false,
-          backgroundTaskId: "b7k2",
+          backgroundTaskId:
+            (e as { agentId?: string }).agentId === undefined ? "b7k2" : "b9s1",
         },
       }) as never,
   );
@@ -5754,7 +6250,7 @@ test("a thread blocked on background work is unblocked when its notification com
     prompt: "Review it.",
     run_in_background: true,
   } as never);
-  // A subagent's own background command is not the main conversation's.
+  // A subagent's own background command is its own task, under that subagent.
   await $.tool.call({
     tool: "Bash",
     command: "make",
@@ -6075,6 +6571,11 @@ test("an update that came as narration is untagged text: told on the next tool r
   expect(JSON.stringify(ran)).toContain("came as narration");
   expect(JSON.stringify(ran)).toContain("press Reload on the page");
   expect(JSON.stringify(ran)).toContain("rather than write it again");
+  // The recorded words can differ from Claude's own; with one block, no quote is needed.
+  expect(JSON.stringify(ran)).toContain("can differ from the words you wrote");
+  expect(JSON.stringify(ran)).toContain(
+    "no quote: it is this turn's only untagged text",
+  );
   const again = await $.tool.call({ tool: "Bash", command: "true" } as never);
   expect(JSON.stringify(again)).not.toContain("narration");
   // A subagent's end is not the main conversation's.
@@ -6091,6 +6592,17 @@ test("an update that came as narration is untagged text: told on the next tool r
   expect(
     (await $.classic.Stop({ stop_hook_active: true } as never)).block,
   ).toContain("press Reload on the page");
+  // Quoting the words Claude meant, not the recorded ones, misses; the refusal shows the recorded ones.
+  const missed = JSON.stringify(
+    await $.tool.call({
+      tool: "mcp__threads__file",
+      threads: ["build"],
+      quote: "Reload the page now",
+    } as never),
+  );
+  expect(missed).toContain(
+    "This turn's untagged text, which a quote can name, opens: “The build is out; press Reload on the page.” (a narration, in its recorded words",
+  );
   const filed = await $.tool.call({
     tool: "mcp__threads__file",
     threads: ["build"],
@@ -6164,4 +6676,71 @@ test("a subagent's task keeps the root cause analysis it started through a turn'
   expect(kept.tasks?.find((x) => x.id === "a9f3")?.analyses).toEqual([
     "rc-20300101-a1b2c3",
   ]);
+});
+
+test("a blocked thread Claude gives a status is active until the main conversation's turn ends, or until the next prompt", async ($, on) => {
+  const { store } = world(on);
+  on("turn.complete", async () => ({ text: "" }));
+  on("ui.log", async () => ({ value: undefined }) as never);
+  await start($);
+  const thread = async (args: object) =>
+    JSON.stringify(
+      await $.tool.call({ tool: "mcp__threads__thread", ...args } as never),
+    );
+  // The store holds the book as a Stop saved it.
+  const fix = async () => {
+    await $.classic.Stop({ stop_hook_active: false } as never);
+    return (
+      store.get(`book:${ID}`) as {
+        threads: { id: string; state?: string; blockedBy?: string[] }[];
+      }
+    ).threads.find((x) => x.id === "fix")!;
+  };
+  await thread({
+    id: "base",
+    title: "Base",
+    summary: "The base.",
+    status: "Building.",
+  });
+  await thread({
+    id: "fix",
+    title: "Fix",
+    summary: "The fix.",
+    blocked_by: ["base"],
+  });
+  expect(
+    await thread({
+      id: "fix",
+      status: "Building the fix.",
+      blocked_by: ["base"],
+    }),
+  ).toContain("active while this turn runs");
+  expect(await fix()).toMatchObject({
+    state: "Building the fix.",
+    blockedBy: ["base"],
+  });
+  // A subagent's turn ending leaves it active.
+  await $.turn.complete({
+    turnId: "sub-1",
+    agentId: "a1b2",
+    reason: "answer",
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+  } as never);
+  expect((await fix()).state).toBe("Building the fix.");
+  await $.turn.complete({
+    turnId: "turn-1",
+    reason: "answer",
+    answer: "",
+    durationMs: 1,
+    isAborted: false,
+  } as never);
+  expect((await fix()).state).toBeUndefined();
+  expect((await fix()).blockedBy).toEqual(["base"]);
+  // Should no turn.complete come, the next prompt ends it.
+  await thread({ id: "fix", status: "Testing the fix." });
+  expect((await fix()).state).toBe("Testing the fix.");
+  await prompt($, "go on", "u-go-on");
+  expect((await fix()).state).toBeUndefined();
 });

@@ -1,14 +1,14 @@
 # Live checks and the threads server
 
 A live check that loads the threads plugin, `filter_view.py`,
-`midturn_command.py`, `reload_button.py` and `background_block.py`, starts its
-Claude Code session with `THREADS_PORT` set to a scratch port
-(`live_server.py`), so the session's threads server runs there and the run never
-reaches the server on 7402 that your own sessions use. When it ends, it stops
-the scratch server and checks that the server on 7402 has the version and
-process it had before the run; if not, the run fails. It only reads 7402, with
-`GET /api/version`. Another session that starts a newer threads during the run
-also changes that server, and fails the check too.
+`midturn_command.py`, `reload_button.py`, `restart_button.py` and
+`background_block.py`, starts its Claude Code session with `THREADS_PORT` set to
+a scratch port (`live_server.py`), so the session's threads server runs there
+and the run never reaches the server on 7402 that your own sessions use. When it
+ends, it stops the scratch server and checks that the server on 7402 has the
+version and process it had before the run; if not, the run fails. It only reads
+7402, with `GET /api/version`. Another session that starts a newer threads
+during the run also changes that server, and fails the check too.
 
 # Live filter check
 
@@ -311,6 +311,30 @@ when each reload ran once and when it should, 1 when something else happened,
 and 2 when the run itself failed. Its scratch folder, transcript and store go as
 `midturn_command.py`'s do, under the names `reload-button`, and so does its
 scratch marketplace, `/tmp/reload-button-market`.
+
+# Live restart check
+
+`restart_button.py` checks that the page's Restart button restarts a live
+session: its Claude Code process exits, and the same session comes back with
+`--resume` in a detached tmux session on your default tmux server, takes in a
+message the page sent after the restart, and replies to a prompt typed there in
+the same transcript. It posts what the button posts to the session's own scratch
+threads server, so the session need not run an older Claude Code. Checked
+against Claude Code 2.1.354.
+
+It needs `tmux` and a working `claude` on the `PATH`, and spends a few turns of
+a small model. From the repository root:
+
+```
+python3 -I threads/tests/live/restart_button.py [--plugin DIR] [--model MODEL] [--keep]
+```
+
+`--plugin DIR` defaults to the threads folder that holds this script. It exits 0
+when the session restarted as it should, 1 when something else happened, and 2
+when the run itself failed. Its scratch folder, transcript and store go as
+`midturn_command.py`'s do, under the names `restart-button`; the restarted tmux
+session and the session's restart record go too, unless `--keep`, which prints
+how to attach to it.
 
 # Message blocks
 

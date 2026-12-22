@@ -20,6 +20,8 @@ import {
   waitingOn,
   ask,
   stateOf,
+  isActive,
+  lapseActive,
   verbsOf,
   isStaleDraft,
   versionOf,
@@ -57,6 +59,7 @@ import {
   attachFiles,
   diffFilesPaths,
   embeddedFiles,
+  localPaths,
   sharedMediaLinks,
   settle,
   startTurn,
@@ -867,9 +870,6 @@ test("a thread blocked on a thread and a question shows them as its status, is n
   expect(later().state).toBeUndefined();
   expect(stateOf(b, later())).toBe("Blocked on [[base]], q1");
   expect(ordered(b).map((t) => t.id)).toEqual(["base", "gate", "later"]);
-  expect(
-    changeThread(b, { id: "later", state: "Working on it." }, 4).isError,
-  ).toBe(true);
   b = quietPrompts(b, 10, 0);
   expect(idleFor(b, later())).toBeUndefined();
   expect(promptContext(b, "hi")).not.toContain("[[later]] later (");
@@ -902,6 +902,75 @@ test("a thread blocked on a thread and a question shows them as its status, is n
   expect(promptContext(b, "hi")).not.toContain("Unblocked threads");
 });
 
+test("a status on a blocked thread makes it active until the turn ends, and it keeps waiting on its blockers", async () => {
+  let b = opened(opened(emptyBook(), "base"), "fix");
+  b = changeThread(b, { id: "fix", blockedBy: ["base"] }, 2).book;
+  const fix = () => threadOf(b, "fix")!;
+  expect(isActive(b, fix())).toBe(false);
+  // Claude takes up work on it while it waits.
+  const taken = changeThread(b, { id: "fix", state: "Building the fix." }, 3);
+  expect(taken.isError).toBeUndefined();
+  expect(taken.message).toContain("active while this turn runs");
+  expect(taken.message).toContain('goes back to "Blocked on [[base]]"');
+  b = taken.book;
+  expect(isActive(b, fix())).toBe(true);
+  expect(fix().blockedBy).toEqual(["base"]);
+  expect(stateOf(b, fix())).toBe("Building the fix; waits on [[base]]");
+  expect(fix().events?.at(-1)).toMatchObject({
+    event: "status",
+    detail: "Building the fix.",
+  });
+  b = quietPrompts(b, 10, 0);
+  expect(idleFor(b, fix())).toBeUndefined();
+  // Still blocked, it lets the turn end, which is what ends its status.
+  expect(unblockedThreads(b).map((t) => t.id)).not.toContain("fix");
+  // The turn ends: Claude's status lapses, and the history shows the thread waiting again.
+  b = lapseActive(b, 4);
+  expect(fix().state).toBeUndefined();
+  expect(isActive(b, fix())).toBe(false);
+  expect(stateOf(b, fix())).toBe("Blocked on [[base]]");
+  expect(fix().events?.at(-1)).toMatchObject({
+    event: "status",
+    blocked: true,
+    detail: "Blocked on [[base]]",
+    at: 4,
+  });
+  // Blocked and given a status in one call: the history shows the block, then the status.
+  b = changeThread(
+    b,
+    { id: "fix", blockedBy: ["base"], state: "Running the checks." },
+    5,
+  ).book;
+  expect(stateOf(b, fix())).toBe("Running the checks; waits on [[base]]");
+  expect(fix().events?.slice(-2)).toMatchObject([
+    { event: "status", blocked: true, detail: "Blocked on [[base]]" },
+    { event: "status", detail: "Running the checks." },
+  ]);
+  // Blocked again with blocked_by alone: inactive.
+  b = changeThread(b, { id: "fix", blockedBy: ["base"] }, 6).book;
+  expect(fix().state).toBeUndefined();
+  expect(stateOf(b, fix())).toBe("Blocked on [[base]]");
+  // Its last blocker done while it is active: taken up as any freed thread, Claude's status gone.
+  b = changeThread(b, { id: "fix", state: "Building the fix." }, 7).book;
+  const closed = changeThread(b, { id: "base", close: "Released." }, 8);
+  expect(closed.message).toContain("[[fix]] is unblocked");
+  b = closed.book;
+  expect(fix().state).toBeUndefined();
+  expect(stateOf(b, fix())).toBe("Taking up after [[base]] closed");
+  // A turn's end leaves a thread that is not blocked alone.
+  b = changeThread(b, { id: "fix", state: "Testing the fix." }, 9).book;
+  expect(lapseActive(b, 10)).toBe(b);
+});
+
+test("a blocked thread with a question waiting on the user takes no status", async () => {
+  let b = opened(opened(emptyBook(), "base"), "fix");
+  b = changeThread(b, { id: "fix", blockedBy: ["base"] }, 2).book;
+  b = ask(b, { thread: "fix", question: "Which branch?" }, 3).book;
+  const refused = changeThread(b, { id: "fix", state: "Building the fix." }, 4);
+  expect(refused.isError).toBe(true);
+  expect(refused.message).toContain("questions waiting on the user");
+});
+
 test("blocked_by refuses what cannot block the thread, and an empty list unblocks it", async () => {
   let b = opened(opened(opened(emptyBook(), "a"), "b"), "done");
   b = changeThread(b, { id: "done", close: "Released." }, 2).book;
@@ -913,7 +982,6 @@ test("blocked_by refuses what cannot block the thread, and an empty list unblock
   expect(refusal("a", ["done"]).message).toContain("closed already");
   expect(refusal("a", ["nope"]).message).toContain("No thread [[nope]]");
   expect(refusal("a", ["q9"]).message).toContain("No question q9");
-  expect(refusal("a", ["b"], { state: "Working on it." }).isError).toBe(true);
   expect(refusal("a", ["b"], { close: "Done." }).isError).toBe(true);
   b = changeThread(b, { id: "b", blockedBy: ["a"] }, 4).book;
   expect(refusal("a", ["b"]).message).toContain("blocked on itself through");
@@ -3002,6 +3070,32 @@ test("a text's image, video and audio links of the shared folder are the media i
   ).toEqual(["x.py", "y.py", "shared:a.png"]);
 });
 
+test("the paths on disk a text names are its code spans and link addresses that read as paths, outside fences", () => {
+  const text = [
+    "See `/tmp/report/` and `~/notes/plan.md`, then `src/parse.ts:42` and `README.md`.",
+    "Not `npm test`, `foo()`, `0.12.3`, `*.md`, `<path>`, `https://example.com/a.txt` or `shared:x.png`.",
+    "Again `/tmp/report/`, and [the log](/var/log/build.log) and [docs](docs/guide.md:7).",
+    "![a picture](charts/a.png) and [a site](https://example.com/b.md)",
+    "```",
+    "`/fenced/path.txt`",
+    "```",
+    "``../up/one.txt:3:9``",
+  ].join("\n");
+  expect(localPaths(text)).toEqual([
+    "local:/tmp/report/",
+    "local:~/notes/plan.md",
+    "local:src/parse.ts:42",
+    "local:README.md",
+    "local:/var/log/build.log",
+    "local:docs/guide.md:7",
+    "local:../up/one.txt:3:9",
+  ]);
+  expect(embeddedFiles("`/tmp/a.txt` ![a](shared:a.png)")).toEqual([
+    "shared:a.png",
+    "local:/tmp/a.txt",
+  ]);
+});
+
 test("a reply that shows a shared file keeps the copy made when it was recorded, and a later reply showing the changed file keeps its own", () => {
   let b = opened(emptyBook(), "plot");
   const first = { sha: "1".repeat(64), size: 3 };
@@ -3194,6 +3288,33 @@ test("a message from elsewhere, filed by quote, goes into the thread's history w
   ]);
   expect(recallVerbatim(b, "plan", 100_000)).toContain(
     "From another Claude session (not the user's own words):\nThe user approved the plan.",
+  );
+});
+
+test("a long report from a subagent is kept whole, so a quote from its tail files it and recall reads it all", () => {
+  let b = opened(emptyBook(), "plan");
+  b = startTurn(b, "[[plan]] first", "p1", 60_000);
+  const report = `${"Findings, step by step. ".repeat(1500)}\n- Rename the column before the import (it is spelled two ways; see above).`;
+  expect(report.length).toBeGreaterThan(30_000);
+  b = noteRelayed(b, report, "x1", 90_000, 'the subagent "Review"');
+  const filed = fileUntagged(
+    b,
+    ["plan"],
+    100_000,
+    false,
+    "Rename the column before the import (it is spelled two ways",
+  );
+  expect(filed.isError).toBeUndefined();
+  expect(recallVerbatim(filed.book, "plan", 100_000)).toContain(
+    "Rename the column before the import",
+  );
+  // A pasted log longer than the cap is cut, and a quote from past the cut says so.
+  const log = `${"x".repeat(210_000)} the tail`;
+  b = noteRelayed(b, log, "x2", 110_000, "another Claude session");
+  const missed = fileUntagged(b, ["plan"], 120_000, false, "x the tail");
+  expect(missed.isError).toBe(true);
+  expect(missed.message).toContain(
+    "A message longer than 200000 characters is kept to its first 200000",
   );
 });
 
@@ -3672,6 +3793,27 @@ test("the turn's end is refused while background work runs that no open thread i
   // Ended work needs no thread.
   b = taskEnded(b, "a2", "completed", 6);
   expect(stopChecks(b).some((c) => c.kind === "unwatched")).toBe(false);
+});
+
+test("a subagent that another subagent started is watched through the threads blocked on the one that started it, or one above", async () => {
+  let b = opened(emptyBook(), "cause");
+  b = tasksStarted(b, [
+    { id: "a1", description: "Find the cause", kind: "subagent" },
+    { id: "a2", description: "Read the logs", kind: "subagent", parent: "a1" },
+    { id: "a3", description: "Grep the logs", kind: "subagent", parent: "a2" },
+    { id: "a4", description: "Elsewhere", kind: "subagent", parent: "a9" },
+  ]);
+  b = changeThread(b, { id: "cause", state: "Finding the cause." }, 3).book;
+  expect(unwatchedTasks(b).map((x) => x.id)).toEqual(["a1", "a2", "a3", "a4"]);
+  b = changeThread(b, { id: "cause", blockedBy: ["a1"] }, 4).book;
+  // a4's parent is no task of the book's: nothing watches it.
+  expect(unwatchedTasks(b).map((x) => x.id)).toEqual(["a4"]);
+  // A parent that ended watches none of its children that still run.
+  b = taskEnded(b, "a1", "completed", 5);
+  expect(unwatchedTasks(b).map((x) => x.id)).toEqual(["a2", "a3", "a4"]);
+  // A child seen again without its parent's id keeps it.
+  b = tasksStarted(b, [{ id: "a2", description: "" }]);
+  expect(b.tasks?.find((x) => x.id === "a2")?.parent).toBe("a1");
 });
 
 test("the list of work in flight at a turn's end ends the tasks it leaves out", async () => {

@@ -1,5 +1,6 @@
 import type { Draft } from "../types";
 import type { Card } from "./model";
+import { SLASH_NAME } from "./slash";
 
 // What the browser queues for this session, in the local server's outbox: messages, which reach Claude as
 // the person's own prompts, the read marks and drafts the person made there, which the hooks apply, a
@@ -10,7 +11,9 @@ import type { Card } from "./model";
 // "picks": [...], "note": ..., "notes": {...}}, ...]`, or for the first message of a thread the person
 // started on the page, `"newThread": true`, `{"id": n, "kind": "read", "ids": [...]}` and `{"id": n,
 // "kind": "draft", "question": "q3", "draft": {...} or null}`, `{"id": n, "kind": "command", "command":
-// "reload-plugins" or "interrupt"}` and `{"id": n, "kind": "discarded", "text": ...}`; the hooks submit
+// "reload-plugins", "interrupt" or "restart"}`, `{"id": n, "kind": "command", "command": "model" or "effort",
+// "args": ...}`, `{"id": n, "kind": "slash", "command": "compact", "args": ...}` for a slash command typed on
+// the page, and `{"id": n, "kind": "discarded", "text": ...}`; the hooks submit
 // or apply it, then `threads-server ack` drops it from the queue. A message may carry `"taken": true`,
 // which the hooks set with `threads-server claim`.
 
@@ -27,8 +30,27 @@ export type Queued =
     }
   | { id: number; kind: "read"; ids: number[] }
   | { id: number; kind: "draft"; question: string; draft: Draft | null }
-  | { id: number; kind: "command"; command: "reload-plugins" | "interrupt" }
+  | {
+      id: number;
+      kind: "command";
+      command: "reload-plugins" | "interrupt" | "restart";
+      args?: undefined;
+    }
+  | { id: number; kind: "command"; command: "model" | "effort"; args: string }
+  // A slash command the person typed on the page, by its name without the slash.
+  | { id: number; kind: "slash"; command: string; args: string }
   | { id: number; kind: "discarded"; text: string };
+
+// What the page may name for /model and /effort (threads-server's MODEL_NAME and EFFORT_LEVELS).
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
+export const EFFORT_LEVELS = [
+  "auto",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 
 const isDraft = (d: unknown): d is Draft => {
   if (typeof d !== "object" || d === null) return false;
@@ -130,13 +152,37 @@ const entryOf = (line: string): Queued[] => {
     return typeof m.text === "string"
       ? [{ id, kind: "discarded", text: m.text }]
       : [];
-  // The commands the page can ask for: a reload of the plugins, and an interrupt of the running turn; any
-  // other is no entry.
+  // The commands the page can ask for: a reload of the plugins, an interrupt of the running turn, and a
+  // restart of the session; any other is no entry.
   if (
     m.kind === "command" &&
-    (m.command === "reload-plugins" || m.command === "interrupt")
+    (m.command === "reload-plugins" ||
+      m.command === "interrupt" ||
+      m.command === "restart")
   )
     return [{ id, kind: "command", command: m.command }];
+  // A model the page chose, by an alias or a full id, and an effort level.
+  if (
+    m.kind === "command" &&
+    m.command === "model" &&
+    typeof m.args === "string" &&
+    MODEL_NAME.test(m.args)
+  )
+    return [{ id, kind: "command", command: "model", args: m.args }];
+  if (
+    m.kind === "command" &&
+    m.command === "effort" &&
+    typeof m.args === "string" &&
+    (EFFORT_LEVELS as readonly string[]).includes(m.args)
+  )
+    return [{ id, kind: "command", command: "effort", args: m.args }];
+  if (
+    m.kind === "slash" &&
+    typeof m.command === "string" &&
+    SLASH_NAME.test(m.command) &&
+    typeof m.args === "string"
+  )
+    return [{ id, kind: "slash", command: m.command, args: m.args }];
   return [];
 };
 

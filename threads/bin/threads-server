@@ -10,6 +10,7 @@
   threads-server shared  SESSION
   threads-server book    SESSION [--path]
   threads-server run     SESSION ID --folder DIR
+  threads-server relaunch SESSION
 
 serve runs a server on http://127.0.0.1:THREADS_PORT (default 7402) that knows
 every session with threads: its name, working directory, whether a Claude Code
@@ -41,8 +42,12 @@ A path of a diff-files block is relative to the working directory, and is copied
 as text of at most SNAP_MAX bytes. A path written shared:<path> names a file of
 the session's shared folder that an image, video or audio link shows, and is
 copied whatever its bytes and size: a reflink where the filesystem makes one,
-else a copy. Folders of sessions that took no snapshot in KEEP_DAYS days are
-deleted.
+else a copy. A path written local:<path> is one Claude named in its text
+(absolute, ~/ or relative to the working directory, with an optional :line):
+it is copied nowhere, but granted to the page, which may then reach it, and it
+maps to {"local": real path, "dir": bool, "line"?: n}; one that names nothing,
+or has a refused name (REFUSED), is left out. Folders of sessions that took no
+snapshot in KEEP_DAYS days are deleted, as are their grants.
 
 shared, which the hooks run as a session starts, makes the session's shared
 folder, <threads dir>/shared/<session>/, where Claude puts files for the person
@@ -74,10 +79,27 @@ the session's shared folder (the first LOG_CAP bytes, then the last TAIL_KEEP), 
   GET /api/s/<session id>/media/<sha256>/<name>   a shared file a message showed, as snap copied it; typed by name's extension
   GET /api/s/<session id>/shared/<path>   a folder of the session's shared folder, listed, or a file in it, as JSON
   GET /api/s/<session id>/raw/<path>      a file of the shared folder itself: an image or a video (with byte ranges), or a download
+  GET /api/s/<session id>/local/<absolute path>   a file or folder outside the shared folder that the page may reach,
+                            as shared gives one, with its real path and the highest folder above it the page may reach
+  GET /api/s/<session id>/local-raw/<absolute path>   such a file itself, as raw gives one
   GET /api/s/<session id>/runs            the commands the page ran in the session, newest first, each with the end of its log
+  GET /sw.js, /manifest.webmanifest, /icons/<name>   what a browser needs to notify, and to keep the page on a Home Screen
+  GET  /api/push/key        {"key": the public key a browser subscribes with}
+  POST /api/push/subscribe  {"endpoint", "kinds", "was"?}: notify this browser of these kinds (NOTICES), in place of
+                            its endpoint before, was, whose kinds it keeps when it gives none
+  POST /api/push/state      {"endpoint"}: {"kinds", "error"} of a browser, or null
+  POST /api/push/take       {"endpoint"}: {"notices": [...]}: what to notify it of, each given once
+  POST /api/push/test       {"endpoint"}: push it a test notice
+  POST /api/push/unsubscribe   {"endpoint"}
   GET /events               server-sent events: what changed of each session (book, row, drafts, outbox, transcript, runs)
   POST /s/<id>/messages     queue {"text": ..., "answered"?: [...], "newThread"?: true} for the session's agent
   POST /s/<id>/reload       queue /reload-plugins, run in the session once it is idle
+  GET  /api/models          the exact models the model box offers: [{"id", "name"?, "efforts"?}, ...]
+  POST /s/<id>/model        {"model": ...}: queue /model <name>, run in the session once it is idle
+  POST /s/<id>/effort       {"effort": ...}: queue /effort <level>, run in the session once it is idle
+  POST /s/<id>/slash        {"command": "/compact"}: queue a slash command, run in the session once it is idle
+  GET  /api/s/<id>/next     {"next": the session its process went on under, as after /clear, or null}
+  POST /s/<id>/restart      queue a restart of an idle session in a detached tmux session (see relaunch)
   POST /s/<id>/interrupt    queue an interrupt: the session's hooks stop its running turn, so that its queued messages go in
   POST /s/<id>/read         queue {"ids": [...]}: the person read these entries
   POST /s/<id>/drafts       queue {"question": "q3", "draft": {...} or null}: an answer drafted or cleared
@@ -94,11 +116,13 @@ import base64
 import contextlib
 import errno
 import fcntl
+import fnmatch
 import glob
 import gzip
 import hashlib
 import http.client
 import http.server
+import ipaddress
 import json
 import os
 import pathlib
@@ -111,6 +135,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -205,6 +230,17 @@ VENDOR = PAGE.parent / 'vendor'
 VENDOR_TYPES = {'.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2'}
 # Where the page names the vendor files' tag, which the server fills in as it reads the page.
 VENDOR_MARK = b'__VENDOR_TAG__'
+# What the page needs beside itself to notify and to sit on a phone's Home Screen, by the path it is served at.
+EXTRAS = {'/sw.js': 'text/javascript; charset=utf-8', '/manifest.webmanifest': 'application/manifest+json',
+          '/icons/icon.svg': 'image/svg+xml', '/icons/badge.png': 'image/png', '/icons/180.png': 'image/png', '/icons/192.png': 'image/png', '/icons/512.png': 'image/png'}
+
+
+def read_extras(folder):
+    found = {}
+    for path in EXTRAS:
+        with contextlib.suppress(OSError):
+            found[path] = (folder / path[1:]).read_bytes()
+    return found
 
 
 def read_vendor(folder):
@@ -299,12 +335,20 @@ TRANSCRIPTS_KEPT = 16
 
 # The rootcause plugin's analyses that a subagent started: its Bash call that runs `rootcause start` (as the
 # rootcause plugin's hook matches it) and the line the command prints, which names the analysis.
+# How Claude Code writes a slash command and what it printed in the transcript.
+COMMAND_ROW = re.compile(r'(?:<command-message>[^<]*</command-message>\s*)?<command-name>(/?[^<\s]+)</command-name>')
+ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]')
+# The most kept of what a command printed (hooks/slash.ts's OUTPUT_MAX).
+OUTPUT_MAX = 20_000
+COMMAND_ARGS = re.compile(r'<command-args>(.*?)</command-args>', re.DOTALL)
+LOCAL_OUTPUT = re.compile(r'<local-command-(?:stdout|stderr)>(.*)</local-command-(?:stdout|stderr)>', re.DOTALL)
 ROOTCAUSE_START = re.compile(r'^\s*rootcause\s+start\b')
 ROOTCAUSE_STARTED = re.compile(r'Started (rc-\d{8}-[0-9a-f]{6})\.')
 
 # The parts of a session an event stream tells apart, and how often their signature is taken at most.
 SIGNED = ('book', 'row', 'drafts', 'outbox', 'transcript', 'runs')
-# The slash command a session runs when the page asks it to reload: the only command the page can run.
+# The slash command a session runs when the page asks it to reload. Besides it, the page can run only a
+# restart's /exit and the /model and /effort it chooses.
 RELOAD_COMMAND = 'reload-plugins'
 # The entry that asks a session's hooks to stop its running turn.
 INTERRUPT_COMMAND = 'interrupt'
@@ -429,6 +473,8 @@ class TranscriptRows:
         # The whole text each compaction left in Claude's context, by its row's n, and the compaction row
         # whose text has not come yet.
         self.texts, self.waiting = {}, None
+        # The rows of slash commands read, by uuid and time, and what the last ten printed: (command, time, text).
+        self.commands, self.printed = set(), []
 
     def compactions(self):
         """The compaction rows, oldest first."""
@@ -468,6 +514,9 @@ class TranscriptRows:
         kind, at = r.get('type'), r.get('timestamp')
         message = r.get('message') if isinstance(r.get('message'), dict) else {}
         content = message.get('content')
+        # A slash command's row, and what it printed, is the person's or the system's.
+        is_command = kind == 'user' or (kind == 'system' and r.get('subtype') == 'local_command')
+        command_text = text_of(r.get('content') if kind == 'system' else content).strip() if is_command else ''
         origin = r['origin'].get('kind') if isinstance(r.get('origin'), dict) else None
         if kind == 'system' and r.get('subtype') == 'compact_boundary':
             meta = r.get('compactMetadata') if isinstance(r.get('compactMetadata'), dict) else {}
@@ -507,6 +556,21 @@ class TranscriptRows:
             self.texts[row['n']] = whole
         elif kind == 'user' and origin == 'task-notification':
             add({'kind': 'notice', 'text': clip(' '.join(text_of(content).split()), NOTICE_MAX)}, at)
+        elif kind == 'system' and r.get('subtype') == 'local_command' and (r.get('uuid'), at) in self.commands:
+            pass  # A compaction writes the rows it keeps again.
+        elif is_command and (ran := LOCAL_OUTPUT.fullmatch(command_text)):
+            # What a slash command printed.
+            self.commands.add((r.get('uuid'), at))
+            text = ANSI.sub('', ran[1]).strip('\n')
+            if text.strip():
+                of = r.get('commandRun')
+                if isinstance(of, dict) and isinstance(of.get('command'), str):
+                    self.printed = [*self.printed[-9:], (of['command'], at, clip(text, OUTPUT_MAX))]
+                add({'kind': 'notice', 'text': clip(' '.join(text.split()), NOTICE_MAX)}, at)
+        elif is_command and (typed := COMMAND_ROW.match(command_text)):
+            self.commands.add((r.get('uuid'), at))
+            args = COMMAND_ARGS.search(command_text)
+            add({'kind': 'prompt', 'text': clip(f'/{typed[1].lstrip("/")} {args[1] if args else ""}'.strip(), TEXT_MAX), **({'origin': origin} if origin else {})}, at)
         elif kind == 'user' and r.get('isMeta') is not True and text_of(content).strip():
             add({'kind': 'prompt', 'text': clip(text_of(content), TEXT_MAX), **({'origin': origin} if origin else {})}, at)
         elif kind == 'attachment' and isinstance(r.get('attachment'), dict) and r['attachment'].get('type') == 'task_status':
@@ -623,6 +687,176 @@ def live_entries(claude):
     return found
 
 
+def is_headless(entry):
+    """Whether a registry entry is of a `claude -p` or an SDK's process, which nobody types into."""
+    return str(entry.get('entrypoint')).startswith('sdk')
+
+
+def claude_versions(entry, installed):
+    """The Claude Code version a running session's process runs, as its registry entry names it, and whether
+    the one installed now is newer."""
+    running = entry.get('version') if isinstance(entry, dict) and version_of(entry.get('version')) else None
+    return {'claude': running, 'claudeBehind': bool(running and installed and version_of(installed) > version_of(running)),
+            'claudeInstalled': installed}
+
+
+def installed_claude(path=None):
+    """The version of the Claude Code that `claude` on PATH starts now, from the versioned file it links to,
+    as Claude Code's own installer lays it out (<versions>/<version>); None for any other install."""
+    found = shutil.which('claude', path=path)
+    name = os.path.basename(os.path.realpath(found)) if found else ''
+    return name if version_of(name) else None
+
+
+# Restarting a session from the page. Its hooks run `relaunch`, then /exit: relaunch notes the session's
+# Claude Code process and, detached, waits for it to end, then starts `claude --resume <session>` in a
+# detached tmux session, with the process's working folder, environment and flags, so that the session
+# runs again on the Claude Code installed now. Its record, <root>/restarts/<session>.json, tells the page
+# how the last restart went.
+RESTART_COMMAND = 'restart'
+# The commands that choose a session's model and effort, and what they take: an alias or a full model id, and
+# an effort level (hooks/outbox.ts's MODEL_NAME and EFFORT_LEVELS).
+CHOICE_COMMANDS = ('model', 'effort')
+MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}')
+EFFORT_LEVELS = ('auto', 'low', 'medium', 'high', 'xhigh', 'max')
+# A slash command as the person types it on the page: its name (hooks/slash.ts's SLASH_NAME), then its arguments.
+SLASH = re.compile(r'/([A-Za-z0-9_][A-Za-z0-9_:.-]{0,99})(?:\s+(.*))?', re.DOTALL)
+# How long relaunch waits for the old process to end before it gives up, and how long the page shows a
+# restart's record.
+RELAUNCH_WAIT_SECONDS, RESTART_SHOWN_SECONDS = 600, 24 * 3600
+# The variables that the terminal sets for the program it runs, which tmux sets anew for its own.
+TERMINAL_VARS = re.compile(r'TERM|TERM_PROGRAM(_VERSION)?|TERMINFO(_DIRS)?|COLORTERM|TMUX|TMUX_PANE|WINDOWID|VTE_VERSION|STY|WINDOW'
+                           r'|LC_TERMINAL(_VERSION)?|(GHOSTTY|KITTY|WEZTERM|ALACRITTY|ITERM|KONSOLE)_\w*')
+# Claude Code's flags that choose the conversation, which `--resume <session>` replaces: those that take an
+# optional value, those that take a value, and those that take none.
+PICKS_OPTIONAL, PICKS_VALUE, PICKS_NONE = ('-r', '--resume'), ('--session-id', '--from-pr'), ('--fork-session',)
+CONTINUES = ('-c', '--continue')
+
+
+def resume_argv(argv, session):
+    """The command line that resumes the session as the old one ran it: the same program and flags, less those
+    that choose a conversation and a prompt given on it, which already went in."""
+    exe = argv[0] if argv else 'claude'
+    # A versioned file that the launcher links to would start the old version again.
+    if version_of(os.path.basename(exe)):
+        exe = 'claude'
+    out, rest, i = [exe], argv[1:], 0
+    while i < len(rest):
+        a = rest[i]
+        nxt = rest[i + 1] if i + 1 < len(rest) else None
+        takes = nxt is not None and not nxt.startswith('-')
+        if a in CONTINUES or a in PICKS_NONE:
+            i += 2 if a in CONTINUES and takes else 1  # `-c "prompt"`
+        elif a in PICKS_OPTIONAL or a in PICKS_VALUE:
+            i += 2 if takes or (a in PICKS_VALUE and nxt is not None) else 1
+        elif a.split('=', 1)[0] in PICKS_OPTIONAL + PICKS_VALUE:
+            i += 1
+        elif not a.startswith('-') and (i == 0 or not rest[i - 1].startswith('--') or '=' in rest[i - 1]):
+            i += 1  # a prompt
+        else:
+            out.append(a)
+            i += 1
+    return out + ['--resume', session]
+
+
+def tmux_name(name, session, taken):
+    """A tmux session name for it: its own name in letters, digits, _ and -, else its id's first 8 characters,
+    with a number after it when that name is taken."""
+    base = re.sub(r'[^A-Za-z0-9_-]+', '-', name if isinstance(name, str) else '').strip('-')[:40] or session[:8]
+    n = 1
+    while (base if n == 1 else f'{base}-{n}') in taken:
+        n += 1
+    return base if n == 1 else f'{base}-{n}'
+
+
+def restart_path(session, folder):
+    return folder / 'restarts' / f'{session}.json'
+
+
+def note_restart(session, folder, **record):
+    path = restart_path(session, folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(f'.{os.getpid()}.part')
+    part.write_text(json.dumps({'at': time.time(), **record}), encoding='utf-8')
+    os.replace(part, path)
+
+
+def last_restart(session, folder):
+    """The record of the session's last restart, while the page shows it."""
+    found = read_json(restart_path(session, folder))
+    if not isinstance(found, dict) or not isinstance(found.get('at'), (int, float)) or time.time() - found['at'] > RESTART_SHOWN_SECONDS:
+        return None
+    return {k: found[k] for k in ('at', 'state', 'tmux', 'error') if isinstance(found.get(k), (str, int, float))}
+
+
+def relaunch(args, stdout, claude=None, wait=RELAUNCH_WAIT_SECONDS, detach=True):
+    """Notes the session's Claude Code process, then waits for it to end and starts the session again in a
+    detached tmux session: in the background, unless detach is False, as in the tests."""
+    claude = claude if claude is not None else claude_dir()
+    session, folder = args.session, root(claude)
+
+    def fail(why):
+        note_restart(session, folder, state='failed', error=why)
+        print(f'threads-server: {why}', file=sys.stderr)
+        return 1
+
+    entry = next((e for e in live_entries(claude) if e['sessionId'] == session and is_alive(e['pid'], str(e.get('procStart')))), None)
+    if entry is None:
+        return fail('the session is not running')
+    pid, start = entry['pid'], str(entry.get('procStart'))
+    try:
+        argv = pathlib.Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')[:-1]
+        environ = pathlib.Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+        cwd = os.readlink(f'/proc/{pid}/cwd')
+    except OSError as e:
+        return fail(f"cannot read the session's process in /proc: {e.strerror}")
+    env = {}
+    for item in environ:
+        k, sep, v = item.decode(errors='surrogateescape').partition('=')
+        if sep and k and not TERMINAL_VARS.fullmatch(k):
+            env[k] = v
+    tmux = shutil.which('tmux', path=env.get('PATH'))
+    if tmux is None:
+        return fail('tmux is not installed')
+    command = resume_argv([a.decode(errors='surrogateescape') for a in argv], session)
+    note_restart(session, folder, state='waiting')
+    if detach:
+        # The grandchild leaves the caller's session and pipes, so it outlives the process it waits for.
+        child = os.fork()
+        if child:
+            os.waitpid(child, 0)
+            return 0
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+    code = 1
+    try:
+        deadline = time.monotonic() + wait
+        while is_alive(pid, start):
+            if time.monotonic() >= deadline:
+                return fail(f'Claude Code did not exit within {round(wait / 60)} minutes')
+            time.sleep(0.2)
+        listed = subprocess.run([tmux, 'list-sessions', '-F', '#{session_name}'], env=env, capture_output=True, text=True)
+        name = tmux_name(entry.get('name'), session, set(listed.stdout.split('\n')) if listed.returncode == 0 else set())
+        # The variables go in with -e as well, since a tmux server that already runs gives its own.
+        flags = [f for k, v in env.items() for f in ('-e', f'{k}={v}')]
+        made = subprocess.run([tmux, 'new-session', '-d', '-s', name, '-c', cwd, *flags, '--', *command],
+                              env=env, capture_output=True, text=True)
+        if made.returncode != 0:
+            return fail(f'tmux could not start the session: {made.stderr.strip() or made.returncode}')
+        note_restart(session, folder, state='started', tmux=name)
+        code = 0
+        return 0
+    except Exception as e:  # noqa: BLE001 -- the record says why: nobody reads this process's stderr
+        return fail(f'the restart failed: {e}')
+    finally:
+        if detach:
+            os._exit(code)
+
+
 class Names:
     """A session's name and working directory, from its transcript and Claude Code's live registry."""
     TAIL = 1 << 20
@@ -670,6 +904,131 @@ class Names:
         return named or titled, cwd
 
 
+class Contexts:
+    """The size of a session's context at its first request and now, from its transcript: each the prompt tokens of
+    a main-conversation response (input, cache read, cache write) and its output tokens, which the next request
+    sends again, as Claude Code counts the context a change of model sends uncached. The first is looked for in
+    the transcript's first HEAD bytes, the last in its last TAIL bytes; None where none is found."""
+    HEAD = TAIL = 1 << 20
+
+    def __init__(self, claude):
+        self.claude, self.cache = claude, {}
+
+    def sizes(self, session):
+        path = transcript_of(session, self.claude)
+        if path is None:
+            return None
+        try:
+            key = (path, path.stat().st_mtime_ns)
+            if self.cache.get(session, (None,))[0] != key:
+                self.cache[session] = (key, self.read(path))
+        except OSError:
+            return None
+        return self.cache[session][1]
+
+    @staticmethod
+    def size(line):
+        if '"usage"' not in line or '"assistant"' not in line:
+            return None
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None
+        usage = (row.get('message') or {}).get('usage') if isinstance(row, dict) and isinstance(row.get('message'), dict) else None
+        if row.get('type') != 'assistant' or row.get('isSidechain') is True or not isinstance(usage, dict):
+            return None
+        total = sum(usage.get(k) or 0 for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
+                    if isinstance(usage.get(k) or 0, int))
+        # A row Claude Code writes in place of a reply that failed counts nothing.
+        return total or None
+
+    def read(self, path):
+        size = path.stat().st_size
+        with open(path, 'rb') as f:
+            head = f.read(self.HEAD)
+            f.seek(max(0, size - self.TAIL))
+            tail = f.read()
+        start = next((n for n in map(self.size, head.decode('utf-8', 'replace').splitlines()) if n), None)
+        now = next((n for n in map(self.size, reversed(tail.decode('utf-8', 'replace').splitlines())) if n), None)
+        return None if start is None or now is None else {'start': start, 'now': now}
+
+
+class Models:
+    """The exact models the page's model box offers: those of Claude Code's cached model catalog, as its /model
+    picker lists them, with their names and effort levels, and those that answered in a transcript modified
+    within MODELS_DAYS. The catalog is <claude>/cache/model-catalog/<id>-cc.json, one per account, of which the
+    newest that lists any model counts (format as Claude Code 2.1.354 writes it). A transcript is read in its
+    first and last TAIL bytes, once per change."""
+    TAIL = 1 << 20
+    MODELS_DAYS = 30
+    ID = re.compile(r'claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[1m\])?')
+    # Families in the order the box lists them; another family goes last.
+    FAMILIES = ('fable', 'opus', 'sonnet', 'haiku')
+    SEEN = re.compile(r'"model"\s*:\s*"(claude-[A-Za-z0-9._\[\]-]{1,80})"')
+
+    def __init__(self, claude):
+        self.claude, self.seen = claude, {}
+
+    def catalog(self):
+        newest = None
+        for path in glob.glob(str(self.claude / 'cache' / 'model-catalog' / '*-cc.json')):
+            found = read_json(path)
+            config = ((found or {}).get('catalog') or {}).get('config') if isinstance(found, dict) else None
+            models = config.get('models') if isinstance(config, dict) else None
+            at = found.get('fetchedAt') if isinstance(found, dict) else None
+            if isinstance(models, list) and models and isinstance(at, (int, float)) and (newest is None or at > newest[0]):
+                newest = (at, models)
+        out = {}
+        for m in newest[1] if newest else []:
+            if not isinstance(m, dict) or not isinstance(m.get('id'), str) or not self.ID.fullmatch(m['id']):
+                continue
+            efforts = ((m.get('runtime') or {}).get('effort_levels')) if isinstance(m.get('runtime'), dict) else None
+            out[m['id']] = {'id': m['id'], **({'name': m['name']} if isinstance(m.get('name'), str) else {}),
+                            **({'efforts': [e for e in efforts if e in EFFORT_LEVELS]} if isinstance(efforts, list) else {})}
+        return out
+
+    def transcribed(self):
+        cutoff = time.time() - self.MODELS_DAYS * 86400
+        found, keep = set(), {}
+        for path in glob.glob(str(self.claude / 'projects' / '*' / '*.jsonl')):
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if st.st_mtime < cutoff:
+                continue
+            key = (st.st_mtime_ns, st.st_size)
+            cached = self.seen.get(path)
+            if cached is None or cached[0] != key:
+                cached = (key, self.read(path, st.st_size))
+            keep[path] = cached
+            found |= cached[1]
+        self.seen = keep
+        return found
+
+    def read(self, path, size):
+        try:
+            with open(path, 'rb') as f:
+                head = f.read(self.TAIL)
+                f.seek(max(len(head), size - self.TAIL))
+                tail = f.read()
+        except OSError:
+            return set()
+        return {m for m in self.SEEN.findall((head + tail).decode('utf-8', 'replace')) if self.ID.fullmatch(m)}
+
+    def order(self, id):
+        m = self.ID.fullmatch(id)
+        family = m.group(1)
+        rank = self.FAMILIES.index(family) if family in self.FAMILIES else len(self.FAMILIES)
+        return (rank, family, -int(m.group(2)), -int(m.group(3) or 0), bool(m.group(4)))
+
+    def known(self):
+        found = self.catalog()
+        for id in self.transcribed() - set(found):
+            found[id] = {'id': id}
+        return [found[id] for id in sorted(found, key=self.order)]
+
+
 def waiting_count(book):
     """The open questions that wait on the user: one whose answer was sent from the prompt waits on Claude,
     and one Claude put on hold waits on nobody."""
@@ -685,11 +1044,14 @@ def unread_threads(book):
     hooks/model.ts), read from the stored shape: a thread's events, the book's messages that name it, and, in a
     book whose threads keep their own entries, those."""
     threads = [t for t in book.get('threads') or () if isinstance(t, dict) and isinstance(t.get('id'), str)]
-    messages = [m for m in book.get('messages') or () if isinstance(m, dict)]
+    held = {}
+    for m in book.get('messages') or ():
+        if isinstance(m, dict):
+            for id in set(m.get('threads') or ()):
+                held.setdefault(id, []).append(m)
     count = 0
     for t in threads:
-        entries = [*(t.get('events') or ()), *(t.get('entries') or ()),
-                   *(m for m in messages if t['id'] in (m.get('threads') or ()))]
+        entries = [*(t.get('events') or ()), *(t.get('entries') or ()), *held.get(t['id'], ())]
         entries = [x for x in entries if isinstance(x, dict)]
         latest = max((x.get('at', 0) for x in entries if x.get('kind') == 'reply' and x.get('read') is True), default=None)
 
@@ -704,6 +1066,11 @@ def unread_threads(book):
     return count
 
 
+# The book of a session that has none yet, as the hooks' emptyBook (hooks/model.ts) for what is read of it here
+# and in the page.
+NEW_BOOK = {'threads': [], 'messages': [], 'questions': [], 'closedRead': True}
+
+
 class Books:
     """The books of the sessions, in <threads dir>/books/<session id>.json (written by `book`), and the rest of
     each session's record, in the threads plugin's store files, <claude>/plugins/store/threads_*.json.
@@ -714,7 +1081,9 @@ class Books:
     question, `working:<session id>` is true while a turn of the session runs, and `background:<session id>`
     lists the background work in flight when its last turn ended, as {type, description}, `version:<session id>`
     names the plugin version the session's hooks loaded, and `held:<session id>` is {reason, at} while Claude
-    Code refuses the session's messages from the page, which stay queued. Claude Code writes the files and the format is not documented,
+    Code refuses the session's messages from the page, which stay queued. `slash:<session id>` lists the slash
+    commands a running session offers, `ran:<session id>` is the last command the page asked it to run, and
+    `next:<session id>` the session its process went on under, as after /clear. Claude Code writes the files and the format is not documented,
     so each file is only read, parsed again when its change time moves, and read defensively. When two installs
     hold a session, the one that saved it last wins, and of a book file and a store's book, the one written last.
     """
@@ -727,7 +1096,10 @@ class Books:
         self.working, self.drafts, self.background, self.versions, self.reloads, self.held = set(), {}, {}, {}, set(), {}
         self.plugins = {}
         self.interrupts = set()
+        self.restarts = set()
+        self.models, self.model = set(), {}
         self.commands = set()
+        self.slash, self.ran, self.next = {}, {}, {}
 
     def files(self):
         found = {}
@@ -748,7 +1120,8 @@ class Books:
                     continue  # unreadable, or caught mid-write: keep what was read before
                 index = data.get('sessions') if isinstance(data.get('sessions'), dict) else {}
                 found, working, drafts, background, versions, reloads, held, commands = {}, set(), {}, {}, {}, set(), {}, set()
-                interrupts, plugins = set(), {}
+                interrupts, plugins, restarts, models, model = set(), {}, set(), set(), {}
+                slash, ran, after = {}, {}, {}
                 for key, book in data.items():
                     if key.startswith('version:') and version_of(book):
                         versions[key[8:]] = book
@@ -760,6 +1133,18 @@ class Books:
                         commands.add(key[9:])
                     if key.startswith('interrupts:') and book is True:
                         interrupts.add(key[11:])
+                    if key.startswith('restarts:') and book is True:
+                        restarts.add(key[9:])
+                    if key.startswith('models:') and book is True:
+                        models.add(key[7:])
+                    if key.startswith('model:') and isinstance(book, dict) and isinstance(book.get('model'), str):
+                        model[key[6:]] = {k: book[k][:100] for k in ('model', 'effort') if isinstance(book.get(k), str)}
+                    if key.startswith('slash:') and isinstance(book, list):
+                        slash[key[6:]] = [c for c in book if isinstance(c, dict) and isinstance(c.get('name'), str)]
+                    if key.startswith('ran:') and isinstance(book, dict) and isinstance(book.get('command'), str):
+                        ran[key[4:]] = book
+                    if key.startswith('next:') and isinstance(book, str) and SESSION.fullmatch(book):
+                        after[key[5:]] = book
                     if key.startswith('working:') and book is True:
                         working.add(key[8:])
                     if key.startswith('held:') and isinstance(book, dict) and isinstance(book.get('reason'), str):
@@ -775,7 +1160,7 @@ class Books:
                         at = index.get(s)
                         found[s] = (at if isinstance(at, (int, float)) else 0, book, hashlib.sha1(json.dumps(book, sort_keys=True).encode()).hexdigest())
                 saved = {s: at for s, at in index.items() if isinstance(at, (int, float))}
-                self.cache[path] = (mtime, found, working, drafts, background, versions, reloads, saved, held, commands, interrupts, plugins)
+                self.cache[path] = (mtime, found, working, drafts, background, versions, reloads, saved, held, commands, interrupts, plugins, restarts, models, model, slash, ran, after)
         for gone in set(self.cache) - set(files):
             del self.cache[gone]
         merged, self.drafts, self.background, self.versions, self.plugins = {}, {}, {}, {}, {}
@@ -783,10 +1168,14 @@ class Books:
         self.reloads = set().union(*(c[6] for c in self.cache.values()))
         self.commands = set().union(*(c[9] for c in self.cache.values()))
         self.interrupts = set().union(*(c[10] for c in self.cache.values()))
+        self.restarts = set().union(*(c[12] for c in self.cache.values()))
+        self.models = set().union(*(c[13] for c in self.cache.values()))
+        self.model = {s: m for c in self.cache.values() for s, m in c[14].items()}
         self.held = {s: h for c in self.cache.values() for s, h in c[8].items()}
+        self.slash, self.ran, self.next = ({s: x for c in self.cache.values() for s, x in c[i].items()} for i in (15, 16, 17))
         # Each session's record comes from the store that saved it last.
         last = {}
-        for _, found, _, drafts, background, versions, _, saved, _, _, _, plugins in self.cache.values():
+        for _, found, _, drafts, background, versions, _, saved, _, _, _, plugins, *_ in self.cache.values():
             for s in set(saved) | set(found) | set(drafts) | set(background) | set(versions) | set(plugins):
                 at = saved.get(s, 0)
                 if s not in last or at > last[s]:
@@ -1161,6 +1550,295 @@ ROOTCAUSE_PREFIX = '/rootcause'
 ROOTCAUSE_TIMEOUT = 60
 
 
+# What a browser can be notified of: a question that starts waiting on the person, and Claude finishing.
+NOTICES = ('question', 'finished')
+# How often the server looks for either while a browser asked, and how long it waits to push again to a service it
+# could not reach.
+NOTIFY_SECONDS, PUSH_RETRY_SECONDS = 1.0, 30
+PUSH_TIMEOUT = 10
+# A push service keeps a push for a browser that is off for at most this long, four weeks, the longest they take.
+PUSH_TTL = 28 * 24 * 3600
+# A signature that proves the pushes come from this server holds for half a day; services take a day at most.
+PUSH_SIGNED_SECONDS = 12 * 3600
+# The contact a push service asks for: an address that is no one's, the same for every install.
+PUSH_CONTACT = 'mailto:threads@example.com'
+# The words of Claude's last message a notice shows: as many characters as phones do, about.
+NOTICE_TEXT = 240
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def raw_signature(der):
+    """An ECDSA P-256 signature as a JWT holds it, r and s in 32 bytes each, from openssl's DER."""
+    if len(der) < 8 or der[0] != 0x30 or der[2] != 2:
+        raise ValueError('not an ECDSA signature')
+    end = 4 + der[3]
+    r, s = der[4:end], der[end + 2:end + 2 + der[end + 1]]
+    return b''.join(int.from_bytes(x, 'big').to_bytes(32, 'big') for x in (r, s))
+
+
+def plain_text(text):
+    """A message's words on one line, without its thread tags, code blocks and Markdown marks."""
+    text = re.sub(r'```.*?(```|$)', ' ', text, flags=re.DOTALL)
+    text = re.sub(r'^[ \t]*(\[\[[a-z0-9-]+\]\][ \t]*)+$', ' ', text, flags=re.MULTILINE)
+    text = re.sub(r'!?\[([^\]\[]*)\]\([^)\s]*\)', r'\1', text)
+    text = re.sub(r'\[\[([a-z0-9-]+)\]\]', r'\1', text)
+    return ' '.join(re.sub(r'[`*]|^[ \t]*(#+|>|-)[ \t]', '', text, flags=re.MULTILINE).split())
+
+
+def waiting_questions(book):
+    return {q['id']: q for q in book.get('questions') or ()
+            if isinstance(q, dict) and isinstance(q.get('id'), str) and waiting_count({'questions': [q]})}
+
+
+class Pushes:
+    """The browsers that asked to be notified, and what each is still to show: <threads dir>/push/state.json.
+
+    A notice reaches a browser by Web Push: the server posts an empty push to the browser's own push service
+    (its endpoint), signed with this server's key (VAPID, <threads dir>/push/key.pem); the service wakes the page's
+    service worker, and that asks this server what to show (take). So no words go through the service, and a notice
+    that no longer holds by then, such as a question answered meanwhile, is not shown.
+
+    state.json is {"browsers": {endpoint: {kinds, pending: [notice, ...], owed, error?}}, "seen": {session:
+    {waiting: [question ids], turn?: "runs" or "ended", asked?: [question ids]}}}. seen is what the last look saw, kept so
+    that a server that takes over misses nothing between. A notice is {kind, session, question?}; its words are
+    read from the book when it is taken. owed is true until the push service has taken the push.
+    """
+
+    def __init__(self, folder):
+        self.dir = folder / 'push'
+        self.path, self.key = self.dir / 'state.json', self.dir / 'key.pem'
+        self.lock, self.key_lock = threading.RLock(), threading.Lock()
+        self.public, self.tokens, self.tried = None, {}, {}
+        found = read_json(self.path)
+        found = found if isinstance(found, dict) else {}
+        self.browsers = found.get('browsers') if isinstance(found.get('browsers'), dict) else {}
+        self.seen = found.get('seen') if isinstance(found.get('seen'), dict) else {}
+
+    def save(self):
+        self.write(self.path, json.dumps({'browsers': self.browsers, 'seen': self.seen}).encode())
+
+    def write(self, path, data):
+        """Writes a file in one step, for the person alone to read: an endpoint, like the key, lets its holder push."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix('.tmp')
+        part.unlink(missing_ok=True)
+        with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+            f.write(data)
+        os.replace(part, path)
+
+    @staticmethod
+    def is_endpoint(url):
+        """Whether a value can be a push service's endpoint: https on a public name, never this computer or an address."""
+        if not isinstance(url, str) or len(url) > 2000 or not url.isascii() or any(c <= ' ' for c in url):
+            return False
+        try:
+            at = urllib.parse.urlsplit(url)
+            host, _ = at.hostname, at.port
+        except ValueError:
+            return False
+        if at.scheme != 'https' or not host or '.' not in host.rstrip('.') or at.username is not None:
+            return False
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_address(host)
+            return False
+        return not re.fullmatch(r'[0-9.]+', host)
+
+    # ---- the key
+
+    def openssl(self, *args, given=None):
+        return subprocess.run(['openssl', *args], input=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PUSH_TIMEOUT, check=True).stdout
+
+    def public_key(self):
+        """The public key as a browser takes it, the key made on the first ask; None when openssl makes none."""
+        with self.key_lock:
+            if self.public is None:
+                try:
+                    if not self.key.exists():
+                        self.write(self.key, self.openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout'))
+                    # The DER of a P-256 public key ends with its point: 4, x, y.
+                    point = self.openssl('ec', '-in', str(self.key), '-pubout', '-outform', 'DER')[-65:]
+                    if len(point) == 65 and point[0] == 4:
+                        self.public = b64url(point)
+                except (OSError, subprocess.SubprocessError):
+                    return None
+            return self.public
+
+    def authorization(self, endpoint):
+        """The header that proves to an endpoint's service that a push is this server's (RFC 8292)."""
+        at = urllib.parse.urlsplit(endpoint)
+        audience, public = f'{at.scheme}://{at.netloc}', self.public_key()
+        if public is None:
+            raise OSError('openssl made no key')
+        token, until = self.tokens.get(audience, (None, 0))
+        if time.time() > until - 3600:
+            until = int(time.time()) + PUSH_SIGNED_SECONDS
+            head, claims = {'typ': 'JWT', 'alg': 'ES256'}, {'aud': audience, 'exp': until, 'sub': PUSH_CONTACT}
+            signed = '.'.join(b64url(json.dumps(x, separators=(',', ':')).encode()) for x in (head, claims))
+            signature = raw_signature(self.openssl('dgst', '-sha256', '-sign', str(self.key), given=signed.encode()))
+            token = f'{signed}.{b64url(signature)}'
+            self.tokens[audience] = (token, until)
+        return f'vapid t={token}, k={public}'
+
+    def post(self, endpoint):
+        """Sends an empty push: the status the service answered, or, when none came, why. A later push of this
+        server's takes the place of one the service still holds (Topic), as one wake shows everything pending."""
+        try:
+            request = urllib.request.Request(endpoint, data=b'', method='POST', headers={
+                'Authorization': self.authorization(endpoint), 'TTL': str(PUSH_TTL), 'Urgency': 'high', 'Topic': 'threads',
+                'Content-Type': 'application/octet-stream'})
+            with urllib.request.urlopen(request, timeout=PUSH_TIMEOUT) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as e:
+            return str(getattr(e, 'reason', None) or e) or type(e).__name__
+
+    def push(self, endpoint):
+        """Pushes to a browser and notes how it went: one its service no longer knows is dropped, and a service that
+        was not reached, or is busy, is tried again later."""
+        self.tried[endpoint] = time.monotonic()
+        got = self.post(endpoint)
+        with self.lock:
+            browser = self.browsers.get(endpoint)
+            if browser is None:
+                return
+            if got in (404, 410):
+                del self.browsers[endpoint]
+            elif isinstance(got, int) and 200 <= got < 300:
+                browser.pop('error', None)
+                browser['owed'] = False
+            else:
+                browser['error'] = f'The push service answered {got}' if isinstance(got, int) else f'The push service was not reached: {got}'
+                browser['owed'] = not isinstance(got, int) or got == 429 or got >= 500
+            self.save()
+
+    # ---- what a browser asks
+
+    def subscribe(self, endpoint, kinds, was, rows):
+        with self.lock:
+            if not self.browsers:
+                # What waits already is no news to the first browser that asks, nor asked by the turn that runs.
+                self.seen = {s: {k: v for k, v in x.items() if k != 'asked'} for s, x in self.changes({}, rows())[0].items()}
+            before = self.browsers.pop(was, None) if was != endpoint else None
+            before = self.browsers.get(endpoint) or before or {}
+            self.browsers[endpoint] = {'pending': [], 'owed': False, **before, 'kinds': before.get('kinds', []) if kinds is None else kinds}
+            self.save()
+            return self.state(endpoint)
+
+    def unsubscribe(self, endpoint):
+        with self.lock:
+            found = self.browsers.pop(endpoint, None)
+            if found is not None:
+                self.save()
+            return found is not None
+
+    def state(self, endpoint):
+        with self.lock:
+            found = self.browsers.get(endpoint)
+            return None if found is None else {'kinds': found['kinds'], 'error': found.get('error')}
+
+    def test(self, endpoint):
+        with self.lock:
+            if endpoint not in self.browsers:
+                return None
+            self.owe(self.browsers[endpoint], {'kind': 'test'})
+            self.save()
+        self.push(endpoint)
+        return self.state(endpoint)
+
+    def take(self, endpoint, rows):
+        """The notices a browser is to show now, each given once; those that no longer hold are dropped."""
+        with self.lock:
+            browser = self.browsers.get(endpoint)
+            pending = browser['pending'] if browser is not None else []
+            if pending:
+                browser['pending'], browser['owed'] = [], False
+                self.save()
+        found = rows() if pending else {}
+        return [n for n in (self.words(p, found) for p in pending) if n is not None]
+
+    # ---- what there is to tell
+
+    @staticmethod
+    def owe(browser, notice):
+        """Adds a notice, in place of one of the same question or session."""
+        browser['pending'] = [n for n in browser['pending'] if n != notice] + [notice]
+        browser['owed'] = True
+
+    @staticmethod
+    def words(notice, rows):
+        """A notice as a browser shows it, or None when it no longer holds: the question no longer waits, or Claude
+        works again."""
+        if notice['kind'] == 'test':
+            return {'kind': 'test', 'title': 'threads', 'body': 'Notifications work in this browser.', 'tag': 'test', 'url': '/'}
+        session = notice['session']
+        row, book, _ = rows.get(session) or ({}, {}, None)
+        if not row.get('running'):
+            return None
+        page = f'/s/{urllib.parse.quote(session)}'
+        if notice['kind'] == 'question':
+            q = waiting_questions(book).get(notice['question'])
+            if q is None:
+                return None
+            return {'kind': 'question', 'session': session, 'question': q['id'], 'title': row['name'], 'tag': f"{session}:{q['id']}",
+                    'body': clip(plain_text(str(q.get('text') or '')), NOTICE_TEXT),
+                    'url': f"{page}#/t/{urllib.parse.quote(str(q.get('thread')))}/{q['id']}"}
+        if row['working']:
+            return None
+        last = max((m for m in book.get('messages') or () if isinstance(m, dict) and m.get('kind') == 'reply'),
+                   key=lambda m: m.get('id', 0), default={})
+        return {'kind': 'finished', 'session': session, 'title': f"{row['name']}: Claude finished", 'tag': session,
+                'body': clip(plain_text(str(last.get('text') or '')), NOTICE_TEXT), 'url': page}
+
+    @staticmethod
+    def changes(seen, rows):
+        """What this look sees, and the notices for what changed since the one before. Claude finished when its turn
+        ended, the next look sees no other turn, as when a message was queued, and no background work is left, which
+        starts a turn when it ends. A finish says asked when a question that the turn asked still waits."""
+        now, notices = {}, []
+        for session, (row, book, _) in rows.items():
+            before, waiting = seen.get(session) or {}, waiting_questions(book)
+            new = [q for q in waiting if q not in (before.get('waiting') or ())] if row['running'] else []
+            notices += [{'kind': 'question', 'session': session, 'question': q} for q in new]
+            asked = [q for q in waiting if q in new or (before.get('turn') and q in (before.get('asked') or ()))]
+            turn = None
+            if row['working']:
+                turn = 'runs'
+            elif row['running'] and not row['background']:
+                if before.get('turn') == 'runs':
+                    turn = 'ended'
+                elif before.get('turn') == 'ended':
+                    notices.append({'kind': 'finished', 'session': session, **({'asked': True} if asked else {})})
+            entry = {**({'waiting': list(waiting)} if waiting else {}), **({'turn': turn} if turn else {}), **({'asked': asked} if turn and asked else {})}
+            if entry:
+                now[session] = entry
+        return now, notices
+
+    def look(self, rows):
+        """One look at the sessions: owes each browser what is new of the kinds it asked for, and pushes to those owed."""
+        with self.lock:
+            if not self.browsers:
+                return
+            now, notices = self.changes(self.seen, rows())
+            for browser in self.browsers.values():
+                for n in notices:
+                    # A question's notice says already that Claude waits on the person.
+                    if n['kind'] in browser['kinds'] and not (n.get('asked') and 'question' in browser['kinds']):
+                        self.owe(browser, {k: v for k, v in n.items() if k != 'asked'})
+            if now != self.seen or notices:
+                self.seen = now
+                self.save()
+            fresh = bool(notices)
+            due = [e for e, b in self.browsers.items() if b['owed'] and
+                   (fresh or time.monotonic() - self.tried.get(e, -PUSH_RETRY_SECONDS) >= PUSH_RETRY_SECONDS)]
+        for endpoint in due:
+            self.push(endpoint)
+
+
 def rootcause_port():
     """The rootcause server's port: ROOTCAUSE_PORT, as the rootcause plugin reads it, else its default."""
     value = os.environ.get('ROOTCAUSE_PORT', '')
@@ -1176,6 +1854,8 @@ class Web(http.server.ThreadingHTTPServer):
         self.folder = folder if folder is not None else root(self.claude)
         self.outbox, self.runs = Outbox(self.folder), Runs(self.folder)
         self.books, self.names = Books(self.claude, self.folder), Names(self.claude)
+        self.contexts = Contexts(self.claude)
+        self.models = Models(self.claude)
         self.clients, self.lock = 0, threading.Lock()
         self.check_seconds, self.grace_seconds, self.recheck_seconds = CHECK_SECONDS, GRACE_SECONDS, 1.0
         # Each transcript's rows as last read, by path (TRANSCRIPTS_KEPT at most), and each session's
@@ -1197,6 +1877,8 @@ class Web(http.server.ThreadingHTTPServer):
         except OSError:
             self.vendor, self.vendor_tag = {}, 'none'
         self.vendor_gz, self.vendor_lock = {}, threading.Lock()
+        self.extras = read_extras(PAGE.parent)
+        self.pushes, self.notify_seconds = Pushes(self.folder), NOTIFY_SECONDS
         try:
             self.page = PAGE.read_bytes().replace(VENDOR_MARK, self.vendor_tag.encode())
         except OSError:
@@ -1237,13 +1919,23 @@ class Web(http.server.ThreadingHTTPServer):
 
     def rows(self):
         """Every session with threads, and every running one: {session id: (row, book, digest)}. An ended
-        session whose transcript is gone is left out: its page has no conversation to show."""
+        session whose transcript is gone is left out: its page has no conversation to show. A session that has
+        just started has no book until something happens in it: it is listed, with an empty one, once its hooks
+        have noted their version, and leaves the list when it ends."""
         live = live_entries(self.claude)
-        running = {e['sessionId'] for e in live if is_alive(e['pid'], str(e.get('procStart')))}
+        alive = {e['sessionId']: e for e in live if is_alive(e['pid'], str(e.get('procStart')))}
+        running = set(alive)
         transcribed = self.transcribed()
         rows = {}
         on_disk = marketplace_versions()
-        for s, (written, book, digest) in self.books.load().items():
+        installed = installed_claude()
+        books = self.books.load()
+        for s, e in alive.items():
+            if s not in books and self.books.versions.get(s) and not is_headless(e):
+                # A process goes on under a new session after /clear, from sessionSince.
+                since = e.get('sessionSince') or e.get('startedAt')
+                books[s] = (since if isinstance(since, (int, float)) else 0, NEW_BOOK, 'new')
+        for s, (written, book, digest) in books.items():
             if s not in running and (not self.has_threads(book) or s not in transcribed):
                 continue
             info = self.names.info(s, live)
@@ -1262,7 +1954,19 @@ class Web(http.server.ThreadingHTTPServer):
                         # Whether its hooks let the page run commands in it (the plugin's commands setting).
                         'commands': s in running and s in self.books.commands,
                         # Whether its hooks stop its running turn when the page asks.
-                        'interrupts': s in running and s in self.books.interrupts},
+                        'interrupts': s in running and s in self.books.interrupts,
+                        # Whether its hooks restart it when the page asks.
+                        'restarts': s in running and s in self.books.restarts,
+                        # The Claude Code it runs, and whether the one installed now is newer, which a restart
+                        # brings it to.
+                        **claude_versions(alive.get(s), installed),
+                        # How its last restart from the page went.
+                        'restart': last_restart(s, self.folder),
+                        # Whether its hooks run the page's /model and /effort, and the model and effort they
+                        # noted it runs.
+                        'models': s in running and s in self.books.models,
+                        'model': (self.books.model.get(s) or {}).get('model') if s in running else None,
+                        'effort': (self.books.model.get(s) or {}).get('effort') if s in running else None},
                        book, digest)
         return rows
 
@@ -1279,6 +1983,11 @@ class Web(http.server.ThreadingHTTPServer):
         queued = [m for m in pending if 'kind' not in m]
         # A reload the page asked for and the session has not yet taken.
         reloading = any(m.get('kind') == 'command' and m.get('command') == RELOAD_COMMAND for m in pending)
+        # The models and efforts the page chose that the session has not yet run, oldest first.
+        choosing = [{'command': m['command'], 'args': m.get('args')} for m in pending
+                    if m.get('kind') == 'command' and m.get('command') in CHOICE_COMMANDS]
+        # A restart the page asked for and the session has not yet taken.
+        restarting = any(m.get('kind') == 'command' and m.get('command') == RESTART_COMMAND for m in pending)
         # An interrupt the page asked for and the session has not yet taken.
         interrupting = any(m.get('kind') == 'command' and m.get('command') == INTERRUPT_COMMAND for m in pending)
         # Why Claude Code refuses the queued messages, while it does.
@@ -1289,7 +1998,16 @@ class Web(http.server.ThreadingHTTPServer):
                 'compactions': self.compactions(session),
                 # The root cause analyses each running subagent started, by its task id.
                 'analyses': self.running_analyses(session, book),
-                'reloading': reloading, 'interrupting': interrupting, 'held': held}
+                'reloading': reloading, 'restarting': restarting, 'interrupting': interrupting, 'held': held,
+                'choosing': choosing,
+                # The slash commands it offers, those the page asked for that it has not yet taken, and the last
+                # one it took, with whether it still runs and what it printed.
+                'slash': self.books.slash.get(session, []) if row['running'] else [],
+                'slashing': [{'id': m['id'], 'command': m['command'], 'args': m['args']} for m in pending if m.get('kind') == 'slash'],
+                'ran': self.ran(session) if row['running'] else None,
+                # The context's size in tokens at the session's first request and now, which a change of model
+                # sends again uncached.
+                'context': self.contexts.sizes(session)}
 
     def transcript_path(self, session):
         """The session's transcript, found once and looked for again only when it is gone."""
@@ -1394,6 +2112,19 @@ class Web(http.server.ThreadingHTTPServer):
         except OSError as e:
             return {'task': task, 'output': {'kind': 'none', 'reason': e.strerror or str(e)}}
 
+    def ran(self, session):
+        """The last command the page asked the session to run, as its hooks noted it, with what it printed: Claude
+        Code gives a plugin no text for some, such as /context, whose output only the transcript holds."""
+        ran = self.books.ran.get(session)
+        if ran and isinstance(ran.get('text'), str):
+            ran = {**ran, 'text': ANSI.sub('', ran['text'])}
+        if not ran or ran.get('state') != 'done' or ran.get('text') or not isinstance(ran.get('at'), (int, float)):
+            return ran
+        since = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(ran['at'] / 1000))
+        printed = self.read_transcript(session, lambda kept: list(kept.printed)) or []
+        text = next((text for command, at, text in reversed(printed) if command == ran['command'] and isinstance(at, str) and at >= since), None)
+        return {**ran, 'text': text} if text else ran
+
     def compactions(self, session):
         """The session's compactions, oldest first, each as its transcript row: n, at, trigger, summary."""
         return self.read_transcript(session, lambda kept: kept.compactions()) or []
@@ -1445,8 +2176,18 @@ class Web(http.server.ThreadingHTTPServer):
                 self.shutdown()
                 return
 
+    def notify(self):
+        """Looks for what browsers asked to be notified of, and pushes it, for as long as the server runs."""
+        while True:
+            time.sleep(self.notify_seconds)
+            try:
+                self.pushes.look(self.rows)
+            except Exception as e:
+                self.requests.add('PUSH', '', None, 0, None, None, failure(e))
+
     def run(self):
         threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.notify, daemon=True).start()
         try:
             self.serve_forever(poll_interval=0.5)
         finally:
@@ -1460,7 +2201,9 @@ class Web(http.server.ThreadingHTTPServer):
             if time.monotonic() - at >= SIGN_SECONDS:
                 rows = self.rows()
                 signed = {s: {'book': digest, 'row': [row['running'], row['working'], row['background'], row['name'], row['version'], row['behindPlugins'],
-                                              self.books.held.get(s), row['commands']],
+                                              self.books.held.get(s), row['commands'], row['reloads'], row['interrupts'], row['restarts'],
+                                              row['models'], row['model'], row['effort'], len(self.books.slash.get(s, ())),
+                                              [(self.books.ran.get(s) or {}).get(k) for k in ('id', 'state')]],
                               'runs': self.runs.signature(s),
                               'drafts': self.books.drafts.get(s), 'outbox': self.outbox.pending(s),
                               'transcript': self.transcript_size(s)}
@@ -1538,7 +2281,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.send(403, 'text/plain', b'Forbidden')
         parts = urllib.parse.urlsplit(self.path).path.strip('/').split('/')
         is_quit = parts == ['api', 'quit']
-        if not is_quit and (parts[:1] != ['s'] or len(parts) < 3 or not SESSION.fullmatch(parts[1])):
+        is_push = len(parts) == 3 and parts[:2] == ['api', 'push']
+        if not is_quit and not is_push and (parts[:1] != ['s'] or len(parts) < 3 or not SESSION.fullmatch(parts[1])):
             return self.send(404, 'text/plain', b'Not found')
         if parts[2:] == ['uploads']:
             return self.upload(parts[1])
@@ -1557,6 +2301,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             if quits:
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             return None
+        if is_push:
+            return self.push(parts[2], body if isinstance(body, dict) else {})
         outbox, session = self.server.outbox, parts[1]
         if parts[2:] == ['messages']:
             text = body.get('text') if isinstance(body, dict) else None
@@ -1591,6 +2337,34 @@ class Page(http.server.BaseHTTPRequestHandler):
             if not found[0]['reloads']:
                 return self.send(409, 'text/plain', b'The session runs hooks that cannot reload from the page: run /reload-plugins in it')
             return self.json(outbox.add_once(session, kind='command', command=RELOAD_COMMAND))
+        if parts[2:] in (['model'], ['effort']):
+            # A model or an effort for the session, as if typed: /model <name> or /effort <level>, which Claude
+            # Code runs once the session is idle, and which also become the person's default for new sessions.
+            command = parts[2]
+            value = body.get(command) if isinstance(body, dict) else None
+            valid = MODEL_NAME.fullmatch(value) if command == 'model' and isinstance(value, str) else value in EFFORT_LEVELS
+            if not valid:
+                return self.send(400, 'text/plain', (f'Give a JSON object with a model, an alias or a full id' if command == 'model'
+                                                     else f'Give a JSON object with an effort: {", ".join(EFFORT_LEVELS)}').encode())
+            found = self.server.rows().get(session)
+            if found is None or not found[0]['running']:
+                return self.send(409, 'text/plain', b'The session is not running')
+            if not found[0]['models']:
+                return self.send(409, 'text/plain', b'The session runs hooks that cannot change its model from the page: reload its plugins')
+            return self.json(outbox.add_once(session, kind='command', command=command, args=value))
+        if parts[2:] == ['slash']:
+            return self.slash(outbox, session, body)
+        if parts[2:] == ['restart']:
+            # Only in a session that runs, is idle and has no background work, as Claude Code's own /restart
+            # asks: ending the process would end its turn and its background work.
+            found = self.server.rows().get(session)
+            if found is None or not found[0]['running']:
+                return self.send(409, 'text/plain', b'The session is not running')
+            if not found[0]['restarts']:
+                return self.send(409, 'text/plain', b'The session runs hooks that cannot restart from the page: reload its plugins')
+            if found[0]['working'] or found[0]['background']:
+                return self.send(409, 'text/plain', b'Claude is working or has background work in the session: restart it once that ends')
+            return self.json(outbox.add_once(session, kind='command', command=RESTART_COMMAND))
         if parts[2:] == ['interrupt']:
             # Only in a session that runs and works, and whose hooks take it: one that ended or is idle has no
             # turn to stop. An interrupt already queued is not queued twice.
@@ -1625,6 +2399,48 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.json(outbox.discard(session, int(parts[3])))
         self.send(404, 'text/plain', b'Not found')
 
+    def push(self, what, body):
+        """What a browser asks about its own notifications, which it names by its push endpoint."""
+        pushes, endpoint, was, kinds = self.server.pushes, body.get('endpoint'), body.get('was'), body.get('kinds')
+        if what not in ('subscribe', 'unsubscribe', 'state', 'take', 'test'):
+            return self.send(404, 'text/plain', b'Not found')
+        if not pushes.is_endpoint(endpoint):
+            return self.send(400, 'text/plain', b'Give a JSON object with an endpoint, the https URL of a push service')
+        if what == 'subscribe':
+            if kinds is not None and not (isinstance(kinds, list) and all(k in NOTICES for k in kinds)):
+                return self.send(400, 'text/plain', f'Give kinds as a list of {", ".join(NOTICES)}'.encode())
+            return self.json(pushes.subscribe(endpoint, kinds, was if isinstance(was, str) else None, self.server.rows))
+        if what == 'unsubscribe':
+            return self.json({'unsubscribed': pushes.unsubscribe(endpoint)})
+        if what == 'state':
+            return self.json(pushes.state(endpoint))
+        if what == 'take':
+            return self.json({'notices': pushes.take(endpoint, self.server.rows)})
+        return self.json(pushes.test(endpoint))
+
+    def slash(self, outbox, session, body):
+        """Queues a slash command that the person typed on the page, which the session's hooks run as if typed there
+        once it is idle: only one that the session offers and that does not wait for a person at the terminal."""
+        text = body.get('command') if isinstance(body, dict) else None
+        typed = SLASH.fullmatch(text.strip()) if isinstance(text, str) and len(text) <= MAX_MESSAGE else None
+        if typed is None:
+            return self.send(400, 'text/plain', b'Give a JSON object with a command, such as "/compact"')
+        name, args = typed[1], (typed[2] or '').strip()
+        found = self.server.rows().get(session)
+        if found is None or not found[0]['running']:
+            return self.send(409, 'text/plain', b'The session is not running')
+        offered = {c['name']: c for c in self.server.books.slash.get(session, ())}
+        if not offered:
+            return self.send(409, 'text/plain', b'The session runs hooks that cannot run commands from the page: reload its plugins')
+        if name not in offered:
+            return self.send(404, 'text/plain', f'The session has no command /{name}'.encode())
+        needs = offered[name].get('terminal')
+        if needs == 'always' or (needs == 'bare' and not args):
+            return self.send(422, 'text/plain', f'/{name} opens in the terminal, where nobody at the page can answer it'.encode())
+        if name == 'exit' and (found[0]['working'] or found[0]['background']):
+            return self.send(409, 'text/plain', b'Claude is working or has background work in the session: exit once that ends')
+        return self.json(outbox.add(session, kind='slash', command=name, args=args))
+
     def do_GET(self):
         if not self.is_local():
             return self.send(403, 'text/plain', b'Forbidden')
@@ -1634,13 +2450,24 @@ class Page(http.server.BaseHTTPRequestHandler):
             if self.server.page is None:
                 return self.send(500, 'text/plain', b'The page could not be read when the server started')
             return self.send(200, 'text/html; charset=utf-8', self.server.page)
+        if path in self.server.extras:
+            return self.send(200, EXTRAS[path], self.server.extras[path])
+        if path == '/api/push/key':
+            key = self.server.pushes.public_key()
+            return self.json({'key': key}) if key else self.send(503, 'text/plain', b'Notifications need the openssl command, which made no key')
         if path == '/api/version':
             return self.json({'version': self.server.version})
         if path == '/api/sessions':
             return self.json(self.server.listing())
+        if path == '/api/models':
+            return self.json(self.server.models.known())
         if len(parts) == 3 and parts[:2] == ['api', 's'] and SESSION.fullmatch(parts[2]):
             found = self.server.session(parts[2])
             return self.json(found) if found is not None else self.send(404, 'application/json', b'null')
+        if len(parts) == 4 and parts[:2] == ['api', 's'] and parts[3] == 'next' and SESSION.fullmatch(parts[2]):
+            rows = self.server.rows()
+            after = self.server.books.next.get(parts[2])
+            return self.json({'next': after if after in rows else None})
         if len(parts) == 4 and parts[:2] == ['api', 's'] and parts[3] == 'runs' and SESSION.fullmatch(parts[2]):
             return self.json(self.server.runs.listing(parts[2]))
         if len(parts) == 4 and parts[:2] == ['api', 's'] and parts[3] == 'transcript' and SESSION.fullmatch(parts[2]):
@@ -1670,6 +2497,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             return self.send_file(copy, urllib.parse.unquote(parts[5]), False, 'public, max-age=31536000, immutable')
         if len(parts) >= 4 and parts[:2] == ['api', 's'] and parts[3] in ('shared', 'raw') and SESSION.fullmatch(parts[2]):
             return self.shared(parts[2], parts[3], parts[4:])
+        if len(parts) >= 4 and parts[:2] == ['api', 's'] and parts[3] in ('local', 'local-raw') and SESSION.fullmatch(parts[2]):
+            return self.local(parts[2], parts[3], parts[4:])
         if len(parts) >= 4 and parts[0] == 'vendor':
             body = self.server.vendor.get('/'.join(parts[2:]))
             if body is None:
@@ -1796,6 +2625,33 @@ class Page(http.server.BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         return self.send_file(found, found.name, 'download' in query, 'no-store')
 
+    # A file or folder outside the shared folder that the page may reach (local_root): as `shared` and `raw` give
+    # them, with `root`, the highest folder above it that the page may reach too.
+    def local(self, session, how, parts):
+        real = local_path(parts)
+        if real is None:
+            return self.json({'error': 'outside'}, 403)
+        cwd = self.server.names.info(session).get('cwd')
+        cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd.startswith('/') else None
+        grants = read_grants(self.server.folder, session)
+        top = local_root(real, cwd, grants)
+        if top is None:
+            return self.json({'error': 'outside'}, 403)
+        found = pathlib.Path(real)
+        if not found.exists():
+            return self.json({'error': 'missing'}, 404)
+        if how == 'local':
+            full = 'full' in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                about = local_listing(found, cwd, grants) if found.is_dir() else shared_file(found, full)
+            except OSError as e:
+                return self.json({'error': e.strerror or str(e)}, 500)
+            return self.json({**about, 'path': real, 'root': top})
+        if not found.is_file():
+            return self.json({'error': 'not a file'}, 404)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        return self.send_file(found, found.name, 'download' in query, 'no-store')
+
     # A file sent as itself, typed by name's extension: an image, a video or audio (with byte ranges), else a
     # download; never run in the page.
     def send_file(self, path, name, download, cache):
@@ -1864,7 +2720,7 @@ class Page(http.server.BaseHTTPRequestHandler):
 
     # Server-sent events, polled twice a second: a `change` event maps each session that changed to the kinds
     # of its parts that did (Web.signature): "book", "row" (whether it runs or works, its background work, its
-    # name), "drafts", "outbox", "transcript". An unnamed event lists the same sessions' ids, for a page of
+    # name, its model, what its hooks take from the page), "drafts", "outbox", "transcript". An unnamed event lists the same sessions' ids, for a page of
     # an earlier shape still open. A comment every 15 seconds, whose failed write ends a client that left.
     def events(self):
         self.send_response(200)
@@ -2130,6 +2986,8 @@ def snap_one(given, claude, session):
     """The snapshot of one path snap was given: shared:<path> as a file of the session's shared folder, else a
     diff-files path relative to the working directory."""
     folder = root(claude) / 'files' / session
+    if given.startswith('local:'):
+        return mention(given[len('local:'):], claude, session)
     if not given.startswith('shared:'):
         return snapshot(given, folder)
     found = shared_path(root(claude), session, [p for p in given[len('shared:'):].split('/') if p != ''])
@@ -2140,12 +2998,18 @@ def snap(args, stdout, claude=None):
     claude = claude if claude is not None else claude_dir()
     files = root(claude) / 'files'
     found = {p: snap_one(p, claude, args.session) for p in dict.fromkeys(args.paths)}
+    # A path that names nothing, or a refused name, is left out: the page draws it as it was written.
+    found = {p: v for p, v in found.items() if v is not None}
     print(json.dumps(found, ensure_ascii=False), file=stdout, flush=True)
     cutoff = time.time() - KEEP_DAYS * 86400
     with contextlib.suppress(OSError):
         for old in files.iterdir():
             if old.is_dir() and old.stat().st_mtime < cutoff:
                 shutil.rmtree(old, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        for old in (root(claude) / 'grants').iterdir():
+            if old.is_file() and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
     return 0
 
 
@@ -2249,6 +3113,109 @@ def shared_file(found, full=False):
     return {**about, 'type': 'binary'} if '\0' in text else {**about, 'type': 'text', 'text': text}
 
 
+# Names never served from outside the shared folder, wherever they sit in a path: keys, credentials, secrets
+# kept in the environment, and a repository's own store. Matched case-insensitively against each segment.
+REFUSED = ('.ssh', '.gnupg', '.git', '.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_dsa*', 'id_ecdsa*',
+           'id_ed25519*', '.netrc', 'credentials*', '.credentials*')
+
+
+def refused(path):
+    """Whether a segment of the absolute path is a name that is never served (REFUSED)."""
+    return any(fnmatch.fnmatchcase(part.lower(), pattern) for part in pathlib.PurePosixPath(path).parts[1:]
+               for pattern in REFUSED)
+
+
+def grants_path(folder, session):
+    return folder / 'grants' / f'{session}.json'
+
+
+def read_grants(folder, session):
+    """The paths outside the session's folder that Claude named in its messages: {"files": [...], "dirs": [...]},
+    each a real path."""
+    data = read_json(grants_path(folder, session))
+    data = data if isinstance(data, dict) else {}
+    return {k: [x for x in data.get(k, []) if isinstance(x, str)] if isinstance(data.get(k), list) else []
+            for k in ('files', 'dirs')}
+
+
+def mention(given, claude, session):
+    """What a path Claude wrote (local:<path>, absolute, ~/ or relative, with an optional :line or :line:column)
+    names, granting it to the page: {"local": real path, "dir": bool, "line"?}, or None when nothing is there or
+    its name is refused. A relative path is read from the working directory, which follows Claude's cd, and when
+    nothing is there, from the folder the session started in, which Claude often writes paths from anyway."""
+    folder = root(claude)
+    path, line = given, None
+    m = re.fullmatch(r'(.+?):(\d+)(?::\d+)?', path)
+    if m and not os.path.exists(os.path.expanduser(path)):
+        path, line = m.group(1), int(m.group(2))
+    path = os.path.expanduser(path)
+    real = os.path.realpath(path)
+    if not os.path.exists(real) and not os.path.isabs(path):
+        start = Names(claude).info(session).get('cwd')
+        if isinstance(start, str) and start.startswith('/'):
+            real = os.path.realpath(os.path.join(start, path))
+    if not os.path.exists(real) or refused(real):
+        return None
+    kind = 'dirs' if os.path.isdir(real) else 'files'
+    target = grants_path(folder, session)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        try:
+            data = json.loads(f.read() or '{}')
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        kept = data.get(kind) if isinstance(data.get(kind), list) else []
+        if real not in kept:
+            data[kind] = [*kept, real]
+            f.seek(0)
+            f.truncate()
+            f.write(json.dumps(data, ensure_ascii=False))
+    return {'local': real, 'dir': kind == 'dirs', **({'line': line} if line is not None else {})}
+
+
+def local_root(real, cwd, grants):
+    """The highest folder (or the file itself) through which the page may reach the real path, or None when it
+    may not: anything in the session's folder cwd; outside it, a file Claude named, or a folder Claude named
+    with the files directly in it. A refused name is never reached."""
+    if refused(real):
+        return None
+    if cwd and (real == cwd or real.startswith(cwd.rstrip(os.sep) + os.sep)):
+        return cwd
+    if real in grants['files'] or real in grants['dirs']:
+        return real
+    parent = os.path.dirname(real)
+    return parent if parent in grants['dirs'] and os.path.isfile(real) else None
+
+
+def local_path(parts):
+    """The real path that parts (the URL's path segments of an absolute path) name, or None for a `.` or `..`, a
+    separator or NUL within a segment, or an empty segment."""
+    names = [urllib.parse.unquote(p) for p in parts]
+    if any(n in ('', '.', '..') or '/' in n or '\\' in n or '\0' in n for n in names):
+        return None
+    return os.path.realpath('/' + '/'.join(names))
+
+
+def local_listing(found, cwd, grants):
+    """A folder the page may reach outside the shared folder: its entries as shared_listing gives them, each
+    marked `open` when the page may reach it too."""
+    entries = []
+    with os.scandir(found) as it:
+        for e in it:
+            real = os.path.realpath(e.path)
+            try:
+                st = os.stat(real)
+            except OSError:
+                continue
+            entries.append({'name': e.name, 'kind': 'dir' if os.path.isdir(real) else 'file', 'size': st.st_size,
+                            'mtime': int(st.st_mtime * 1000), 'open': local_root(real, cwd, grants) is not None})
+    entries.sort(key=lambda x: (x['kind'] != 'dir', x['name'].lower(), x['name']))
+    return {'kind': 'dir', 'entries': entries[:LIST_MAX], **({'more': len(entries) - LIST_MAX} if len(entries) > LIST_MAX else {})}
+
+
 # The most bytes of JSON a session's book may take.
 BOOK_MAX = 64 * 1024 * 1024
 
@@ -2333,6 +3300,8 @@ def parser():
     copy.add_argument('paths', nargs='+')
     share = commands.add_parser('shared', help="make the session's shared folder, and print its path")
     share.add_argument('session')
+    again = commands.add_parser('relaunch', help="start the session again in a detached tmux session once its Claude Code exits")
+    again.add_argument('session')
     go = commands.add_parser('run', help='run a command the page asked for (the server starts it)')
     go.add_argument('session')
     go.add_argument('id', type=int)
@@ -2348,7 +3317,7 @@ def main(argv, stdout):
     if args.command != 'serve' and not SESSION.fullmatch(args.session):
         print(f'threads-server: not a session id: {args.session}', file=sys.stderr)
         return 2
-    return {'serve': serve, 'follow': follow, 'ack': ack, 'claim': claim, 'unclaim': claim, 'snap': snap, 'shared': shared, 'book': book, 'run': run}[args.command](args, stdout)
+    return {'serve': serve, 'follow': follow, 'ack': ack, 'claim': claim, 'unclaim': claim, 'snap': snap, 'shared': shared, 'book': book, 'run': run, 'relaunch': relaunch}[args.command](args, stdout)
 
 
 if __name__ == '__main__':

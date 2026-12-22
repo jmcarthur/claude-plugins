@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="70 82 372 372">
+  <mask id="threads">
+    <rect width="512" height="512" fill="#fff" />
+    <g fill="none" stroke="#000" stroke-width="36" stroke-linecap="round">
+      <path d="M160 192c28-34 68-34 96 0s68 34 96 0" />
+      <path d="M160 274c28-34 68-34 96 0s68 34 96 0" />
+    </g>
+  </mask>
+  <path d="M154 112h204a56 56 0 0 1 56 56v130a56 56 0 0 1-56 56H262l-80 70v-70h-28a56 56 0 0 1-56-56V168a56 56 0 0 1 56-56z" fill="#fff" mask="url(#threads)" />
+</svg>

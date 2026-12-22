@@ -195,9 +195,24 @@ def build(live=False):
     event('mirror', 'status', 69, 'Running "Watch the registry mirror until it has v2.4"', read=True)['blocked'] = True
     relayed['home'] = []
     relayed['filedAt'] = {'announce': ago(72)}
+    # ---- docs-links: blocked on the running monitor, and active: Claude works on it meanwhile, so it
+    # sits under Claude working with its status and what it waits on
+    links = thread('docs-links', 'Fix the mirror docs links', 65, 'Fix the links the mirror will serve. Done when the link check passes on the mirror.',
+                   state='Checking the links.')
+    links['blockedBy'] = ['b5m1']
+    event('docs-links', 'opened', 65, read=True)
+    event('docs-links', 'status', 64, 'Running "Watch the registry mirror until it has v2.4"', read=True)['blocked'] = True
+    event('docs-links', 'status', 63, 'Checking the links.', read=True)
     # ---- parser: Claude is working; an unread reply; a retracted question
     event('parser', 'opened', 120)
     message('reply', 110, 'Reproduced: a quoted field with a line break becomes two rows.', ['parser'], uuid='u-pa-1', read=True)
+    # A subagent's report filed here: background work's output, folded in the thread to its first line
+    report = message('relayed', 108, '## Two edge cases in the CSV parser\n\n'
+                     + '\n\n'.join(f'{n}. Case {n}: the tokenizer reads field {n} of a quoted row as two fields when a line break falls inside the quotes, '
+                                     'and the reader then shifts every later column of that row by one.' for n in range(1, 25))
+                     + '\n\nLast line of the report: run the importer tests after the fix.', ['parser'], read=True)
+    report['source'] = 'the subagent "Review the CSV parser for edge cases"'
+    report['filedAt'] = {'parser': ago(107)}
     event('parser', 'asked', 100, 'Should the parser keep a lone carriage return as a line break?', 'q7', read=True)
     question('q7', 'parser', 'Should the parser keep a lone carriage return as a line break?', 100, status='retracted', resolution='Not needed: the fix covers it either way.')
     event('parser', 'retracted', 85, 'Not needed: the fix covers it either way.', 'q7')
@@ -253,7 +268,7 @@ def build(live=False):
     message('reply', 20, f'Fix written: the tokenizer now carries quote state across line breaks.\n\n```diff\n{fix}```\n\nAnd the new tests:\n\n```diff\n{long}\n```\n\nAnd the quoting notes, a paragraph to a line:\n\n```diff\n{prose}\n```\n\nAnd the errors notes, rewrapped:\n\n```diff\n{rewrapped}\n```\n\nAnd the limits notes, wrapped again with no word changed:\n\n```diff\n{limits}\n```\n\nA sketch of the follow-up, with no headers:\n\n```diff\n- rows = parse(text)\n+ rows = parse(text, strict=True)\n```', ['parser'], uuid='u-pa-2')
     m = message('reply', 14, 'Here is the follow-up against the upstream checkout, with the whole file behind it:\n\n```diff-files\nold: ../upstream/src/csv/steps.py\nnew: src/csv/steps.py\n```\n\nAnd a file only this checkout has:\n\n```diff-files\nold: ../upstream/src/csv/new.py\nnew: src/csv/steps.py\n```', ['parser'], uuid='u-pa-4')
     m['files'] = {'../upstream/src/csv/steps.py': snap(OLD_FILE), 'src/csv/steps.py': snap(NEW_FILE), '../upstream/src/csv/new.py': {'missing': True}}
-    message('reply', 13, 'I put a report of the benchmark runs in [the shared folder](shared:bench/): [the summary](shared:bench/summary.md) has the table, and the raw timings are in [timings.csv](shared:bench/data/timings.csv).', ['parser'], uuid='u-pa-5')
+    message('reply', 13, 'I put a report of the benchmark runs in [the shared folder](shared:bench/): [the summary](shared:bench/summary.md) has the table, and the raw timings are in [timings.csv](shared:bench/data/timings.csv). The runner\'s own log is `bench-logs/run.log:3`, beside the earlier ones in `bench-logs/`; `bench-logs/missing.txt` was never written.', ['parser'], uuid='u-pa-5')
     m = message('reply', 12, 'The chart from those runs:\n\n![Run times before and after the fix](shared:bench/chart.svg)\n\nHow the tokenizer now treats a line break:\n\n```mermaid\nflowchart LR\n  A[read a character] --> B{inside quotes?}\n  B -- yes --> C[add it to the field]\n  B -- no --> D{line break?}\n  D -- yes --> E[end the row]\n  D -- no --> C\n```\n\nEach number is the median of $n = 3$ runs, so the slowdown on quoted files is\n\n$$\\frac{61 - 58}{58} \\approx 5.2\\%$$\n\nA test machine costs $5 and a day of CI $10, so this changes nothing there.', ['parser'], uuid='u-pa-6')
     m['files'] = {'shared:bench/chart.svg': snap(OLD_CHART)}
     message('reply', 11, 'Run time by file size, before and after the fix:\n\n```chart\nkind: line\ntitle: Parse time by file size\ny: ms\nMB, before, after\n1, 12, 11\n2, 25, 21\n4, 61, 40\n8, 150, 79\n16, 410, 161\n```\n\nThe failures per suite this week:\n\n```chart\nsuite, failures\nunit, 3\nintegration, 11\nend to end, 7\n```\n\nAnd quoted against plain files:\n\n```chart\nfile, plain, quoted\nsmall.csv, 12, 14\nwide.csv, 58, 61\nlong.csv, 140, 152\n```', ['parser'], uuid='u-pa-9')
@@ -589,6 +604,21 @@ def task_files(base, claude, book):
     (sub / 'agent-a9c4d2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
 
 
+def disk_files(base, own, book):
+    """Files outside the shared folder that a reply of the parser thread names: a folder of logs, granted to the
+    page as the hooks grant a folder Claude names, with a subfolder it does not open and a name it never shows."""
+    logs = pathlib.Path(os.path.realpath(base)) / 'disk' / 'bench-logs'
+    (logs / 'old').mkdir(parents=True, exist_ok=True)
+    (logs / 'run.log').write_text(''.join(f'run {i}: {1000 + 37 * i} rows/s\n' for i in range(1, 9)))
+    (logs / 'old' / 'first.log').write_text('run 1: 900 rows/s\n')
+    (logs / '.env').write_text('BENCH_TOKEN=invented\n')
+    (own / 'grants').mkdir(parents=True, exist_ok=True)
+    (own / 'grants' / f'{A}.json').write_text(json.dumps({'files': [], 'dirs': [str(logs)]}))
+    m = next(m for m in book['messages'] if m.get('uuid') == 'u-pa-5')
+    m['files'] = {'local:bench-logs/run.log:3': {'local': str(logs / 'run.log'), 'dir': False, 'line': 3},
+                  'local:bench-logs/': {'local': str(logs), 'dir': True}}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--port', type=int, default=7499)
@@ -645,6 +675,7 @@ def main():
         cwd = str(base / 'acme-api')
         os.makedirs(cwd, exist_ok=True)
     task_files(base, claude, book)
+    disk_files(base, own, book)
     write(claude, 'acme-api', A, cwd, True, True, book, drafts, (padding(PAD_ROWS) if args.large else []) + transcript(book), 5, os.getpid(), VERSION)
     stop = threading.Event()
     if args.large:

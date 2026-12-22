@@ -333,6 +333,38 @@ class Web(Folder):
         self.process(B)
         self.assertEqual({r['session'] for r in self.get(f'{base}/api/sessions')[1]}, {A, B, C})
 
+    def test_a_session_that_just_started_is_listed_before_it_has_a_book_and_leaves_when_it_ends(self):
+        self.fill()
+        E = '7c1e4b2a-9d3f-4000-8000-000000000005'
+        entry = {'cwd': '/scratch/photos', 'startedAt': 5000, 'entrypoint': 'cli'}
+        web, base = self.serve()
+        listed = lambda: {r['session']: r for r in self.get(f'{base}/api/sessions')[1]}
+        # A session whose hooks have not noted their version may not have the plugin.
+        self.process(E, **entry)
+        self.assertNotIn(E, listed())
+        with urllib.request.urlopen(f'{base}/events', timeout=5) as r:
+            r.readline(), r.readline()
+            self.store('threads_three-333.json', {}, **{f'version:{E}': '0.9.0', f'models:{E}': True})
+            self.assertEqual(set(self.change(r)), {E})
+            row = listed()[E]
+            self.assertEqual((row['name'], row['cwd'], row['running'], row['threads'], row['waiting'], row['unread'], row['updated'], row['models']),
+                             ('7c1e4b2a', '/scratch/photos', True, 0, 0, 0, 5000, True))
+            # Its page opens, and what the person writes there waits for it.
+            self.assertEqual(self.get(f'{base}/api/s/{E}')[1]['book']['threads'], [])
+            self.assertEqual(self.post(f'{base}/s/{E}/messages', {'text': 'Sort the photos'})[0], 200)
+            self.assertEqual(set(self.change(r)), {E})
+            # After /clear the process goes on under another session, from sessionSince.
+            self.process(E, **entry, sessionSince=9000)
+            self.assertEqual(listed()[E]['updated'], 9000)
+            # Nobody types into a headless process.
+            self.process(E, **{**entry, 'entrypoint': 'sdk-cli'})
+            self.assertNotIn(E, listed())
+            self.process(E, **entry)
+            self.assertIn(E, listed())
+            (self.claude / 'sessions' / f'{os.getpid()}.json').unlink()
+            self.assertNotIn(E, listed())
+        self.assertEqual(self.get(f'{base}/api/s/{E}')[0], 404)
+
     def test_an_ended_session_whose_transcript_is_gone_is_not_listed(self):
         self.fill()
         (self.claude / 'projects' / '-scratch-app' / f'{C}.jsonl').unlink()
@@ -1006,6 +1038,196 @@ class Web(Folder):
         self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['reloading'])
         self.assertGreater(self.post(f'{base}/s/{A}/reload', {})[1]['id'], first['id'])
 
+    def test_a_model_or_effort_is_queued_for_a_running_session_whose_hooks_run_it(self):
+        self.fill()
+        web, base = self.serve()
+        books = {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()}
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['models'])
+        self.assertEqual(self.post(f'{base}/s/{A}/model', {'model': 'sonnet'})[0], 409)
+        self.store('threads_one-111.json', books, **{f'models:{A}': True, f'model:{A}': {'model': 'claude-opus-9-1', 'effort': 'high'},
+                                                     f'working:{A}': True})
+        _, s = self.get(f'{base}/api/s/{A}')
+        self.assertEqual((s['models'], s['model'], s['effort'], s['choosing']), (True, 'claude-opus-9-1', 'high', []))
+        # Queued while Claude works too: Claude Code runs it once the session is idle.
+        status, first = self.post(f'{base}/s/{A}/model', {'model': 'sonnet'})
+        self.assertEqual((status, first['command'], first['args']), (200, 'model', 'sonnet'))
+        self.assertEqual(self.post(f'{base}/s/{A}/model', {'model': 'sonnet'})[1]['id'], first['id'])
+        self.assertEqual(self.post(f'{base}/s/{A}/effort', {'effort': 'max'})[1]['args'], 'max')
+        self.assertEqual(self.post(f'{base}/s/{A}/model', {'model': 'claude-haiku-9-1[1m]'})[0], 200)
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['choosing'],
+                         [{'command': 'model', 'args': 'sonnet'}, {'command': 'effort', 'args': 'max'},
+                          {'command': 'model', 'args': 'claude-haiku-9-1[1m]'}])
+        # Only a name /model takes and a level /effort takes, and only from this site.
+        for route, body in (('model', {'model': 'sonnet; rm -rf /'}), ('model', {'model': ''}), ('model', {}),
+                            ('effort', {'effort': 'extreme'}), ('effort', {'model': 'high'})):
+            with self.subTest(route=route, body=body):
+                self.assertEqual(self.post(f'{base}/s/{A}/{route}', body)[0], 400)
+        self.assertEqual(self.post(f'{base}/s/{A}/model', {'model': 'opus'}, {'Origin': 'http://evil.example'})[0], 403)
+        self.assertEqual(self.post(f'{base}/s/{C}/model', {'model': 'opus'})[0], 409)
+        # A session that ended names no model.
+        self.store('threads_two-222.json', {C: book(thread('docs'))}, **{f'model:{C}': {'model': 'claude-opus-9-1'}})
+        self.assertIsNone(self.get(f'{base}/api/s/{C}')[1]['model'])
+
+    def test_a_slash_command_is_queued_when_the_session_offers_it_and_it_needs_no_one_at_the_terminal(self):
+        self.fill()
+        web, base = self.serve()
+        books = {A: book(thread('parser')), B: book()}
+        run = lambda command, session=A, **more: self.post(f'{base}/s/{session}/slash', {'command': command}, **more)
+        self.assertEqual(run('/compact')[0], 409, 'its hooks list no command')
+        listed = [{'name': 'compact', 'description': 'Summarize'}, {'name': 'garden:compost', 'description': 'Plan'},
+                  {'name': 'config', 'description': 'Settings', 'terminal': 'always'},
+                  {'name': 'rename', 'description': 'Rename', 'terminal': 'bare'}, {'name': 'exit', 'description': 'Exit'}]
+        ran = {'id': 1, 'command': 'context', 'args': '', 'at': 5, 'state': 'done', 'text': 'Plenty left'}
+        self.store('threads_one-111.json', books, **{f'slash:{A}': listed, f'ran:{A}': ran, f'working:{A}': True})
+        status, first = run('/compact keep the plan\nand the tests')
+        self.assertEqual((status, first['kind'], first['command'], first['args']), (200, 'slash', 'compact', 'keep the plan\nand the tests'))
+        self.assertEqual(run(' /garden:compost ')[1]['args'], '')
+        self.assertEqual(run('/rename Garden plans')[1]['args'], 'Garden plans')
+        s = self.get(f'{base}/api/s/{A}')[1]
+        self.assertEqual((s['slash'], s['ran']), (listed, ran))
+        self.assertEqual([m['command'] for m in s['slashing']], ['compact', 'garden:compost', 'rename'])
+        self.assertEqual(s['outbox'], [], 'a command is no message')
+        for command, status in (('/config', 422), ('/config theme', 422), ('/rename', 422), ('/plant', 404), ('compact', 400), ('/', 400),
+                                (None, 400), ('/exit', 409)):
+            with self.subTest(command=command):
+                self.assertEqual(run(command)[0], status)
+        self.assertEqual(run('/compact', C)[0], 409)
+        self.assertEqual(run('/compact', headers={'Origin': 'http://evil.example'})[0], 403)
+        self.store('threads_one-111.json', books, **{f'slash:{A}': listed})
+        self.assertEqual(run('/exit')[0], 200, 'nothing runs in it')
+
+    def test_a_session_whose_process_went_on_under_another_names_it(self):
+        self.fill()
+        web, base = self.serve()
+        gone = '7c1e4b2a-9d3f-4000-8000-000000000006'
+        self.assertEqual(self.get(f'{base}/api/s/{gone}/next'), (200, {'next': None}))
+        self.store('threads_three-333.json', {}, **{f'next:{gone}': A, f'next:{C}': '7c1e4b2a-9d3f-4000-8000-000000000007'})
+        self.assertEqual(self.get(f'{base}/api/s/{gone}/next')[1], {'next': A})
+        self.assertEqual(self.get(f'{base}/api/s/{C}/next')[1], {'next': None}, 'no such session is listed')
+
+    def test_a_slash_command_and_what_it_printed_read_as_such_in_the_conversation(self):
+        self.fill()
+        self.transcript(A,
+                        {'type': 'user', 'message': {'content': '<command-name>/rename</command-name>\n  <command-message>rename</command-message>\n  <command-args>Garden plans</command-args>'}},
+                        {'type': 'user', 'message': {'content': '<local-command-stdout>Session renamed to:\nGarden plans</local-command-stdout>'}},
+                        {'type': 'user', 'message': {'content': '<local-command-stdout></local-command-stdout>'}},
+                        {'type': 'user', 'message': {'content': '<command-message>garden:compost</command-message>\n<command-name>/garden:compost</command-name>'}},
+                        {'type': 'user', 'message': {'content': 'What does <command-name> mean?'}})
+        web, base = self.serve()
+        rows = self.get(f'{base}/api/s/{A}/transcript')[1]['rows']
+        self.assertEqual([(r['kind'], r['text']) for r in rows],
+                         [('prompt', '/rename Garden plans'), ('notice', 'Session renamed to: Garden plans'), ('prompt', '/garden:compost'),
+                          ('prompt', 'What does <command-name> mean?')])
+
+    def test_what_a_command_printed_only_in_the_transcript_comes_with_the_command(self):
+        self.fill()
+        row = lambda text, at, uuid, **more: {'type': 'system', 'subtype': 'local_command', 'content': text, 'timestamp': at, 'uuid': uuid, **more}
+        output = lambda text, at, uuid: row(f'<local-command-stdout>{text}</local-command-stdout>', at, uuid, commandRun={'command': 'context', 'args': ''})
+        kept = [row('<command-name>/context</command-name>', '2026-03-01T10:00:05.100Z', 'u1'),
+                output('\x1b[1mContext usage\x1b[22m\n\x1b[38;5;244m9k of 200k', '2026-03-01T10:00:05.100Z', 'u2')]
+        # A compaction writes the rows it keeps again.
+        self.transcript(A, output('An older one', '2026-03-01T09:00:00.000Z', 'u0'), *kept, *kept)
+        at = 1772359205050  # 2026-03-01T10:00:05.050Z
+        ran = {'id': 1, 'command': 'context', 'args': '', 'at': at, 'state': 'done'}
+        books = {A: book(thread('parser')), B: book()}
+        self.store('threads_one-111.json', books, **{f'ran:{A}': ran})
+        web, base = self.serve()
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['ran'], {**ran, 'text': 'Context usage\n9k of 200k'})
+        rows = self.get(f'{base}/api/s/{A}/transcript')[1]['rows']
+        self.assertEqual([r['text'] for r in rows], ['An older one', '/context', 'Context usage 9k of 200k'])
+        # Not one from before the page asked.
+        self.store('threads_one-111.json', books, **{f'ran:{A}': {**ran, 'at': at + 60_000}})
+        self.assertNotIn('text', self.get(f'{base}/api/s/{A}')[1]['ran'])
+
+    def test_the_exact_models_come_from_the_newest_cached_catalog_and_recent_transcripts(self):
+        self.fill()
+        web, base = self.serve()
+        folder = self.claude / 'cache' / 'model-catalog'
+        folder.mkdir(parents=True)
+        catalog = lambda at, models: {'version': 2, 'fetchedAt': at, 'catalog': {'surface': 'cc', 'config': {'id': 'cc', 'models': models}}}
+        (folder / 'one-cc.json').write_text(json.dumps(catalog(1000, [
+            {'id': 'claude-opus-9-1', 'name': 'Opus 9.1', 'runtime': {'effort_levels': ['low', 'high', 'turbo']}},
+            {'id': 'claude-haiku-9', 'name': 'Haiku 9'}])))
+        # A newer one that lists no model, and the badges beside it, count for nothing; an older one is passed over.
+        (folder / 'two-cc.json').write_text(json.dumps(catalog(3000, [])))
+        (folder / 'two-cc.badges.json').write_text(json.dumps({'fetchedAt': 4000}))
+        (folder / 'old-cc.json').write_text(json.dumps(catalog(10, [{'id': 'claude-opus-8', 'name': 'Opus 8'}])))
+        answered = lambda model: {'type': 'assistant', 'message': {'model': model, 'content': []}}
+        self.transcript(A, {'type': 'user', 'cwd': '/scratch/app'}, answered('claude-opus-9-2'), answered('claude-opus-9-1'),
+                        answered('<synthetic>'))
+        self.transcript(B, answered('claude-sonnet-9-1[1m]'))
+        stale = self.claude / 'projects' / '-scratch-app' / f'{C}.jsonl'
+        stale.write_text(json.dumps(answered('claude-fable-8')) + '\n')
+        os.utime(stale, (time.time() - 40 * 86400,) * 2)
+        status, models = self.get(f'{base}/api/models')
+        self.assertEqual(status, 200)
+        self.assertEqual(models, [{'id': 'claude-opus-9-2'},
+                                  {'id': 'claude-opus-9-1', 'name': 'Opus 9.1', 'efforts': ['low', 'high']},
+                                  {'id': 'claude-sonnet-9-1[1m]'},
+                                  {'id': 'claude-haiku-9', 'name': 'Haiku 9'}])
+
+    def test_the_context_size_at_the_first_request_and_now_comes_from_the_transcript(self):
+        self.fill()
+        web, base = self.serve()
+        self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['context'], 'no response yet')
+        usage = lambda i, r, w, o: {'input_tokens': i, 'cache_read_input_tokens': r, 'cache_creation_input_tokens': w, 'output_tokens': o}
+        reply = lambda u, **more: {'type': 'assistant', 'message': {'role': 'assistant', 'usage': u, 'content': []}, **more}
+        self.transcript(A, {'type': 'user', 'cwd': '/scratch/app'},
+                        reply(usage(10, 0, 30000, 500)),
+                        reply(usage(5, 30500, 2000, 800)),
+                        # A subagent's request and a failed request's stand-in count for nothing.
+                        reply(usage(1, 90000, 0, 10), isSidechain=True),
+                        reply(usage(0, 0, 0, 0)),
+                        reply(usage(3, 64000, 1000, 200)))
+        self.assertEqual(self.get(f'{base}/api/s/{A}')[1]['context'], {'start': 30510, 'now': 65203})
+
+    def test_a_restart_is_queued_once_and_only_for_an_idle_session_with_no_background_work(self):
+        self.fill()
+        web, base = self.serve()
+        books = {A: book(thread('parser'), questions=[question('q1', 'parser')]), B: book()}
+        # Hooks that never said they restart get no button, and the route refuses.
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['restarts'])
+        self.assertEqual(self.post(f'{base}/s/{A}/restart', {})[0], 409)
+        # Working, or with background work, ending the process would end them.
+        self.store('threads_one-111.json', books, **{f'restarts:{A}': True, f'working:{A}': True})
+        self.assertEqual(self.post(f'{base}/s/{A}/restart', {})[0], 409)
+        work = [{'type': 'local_bash', 'description': 'Watch the build'}]
+        self.store('threads_one-111.json', books, **{f'restarts:{A}': True, f'background:{A}': work})
+        self.assertEqual(self.post(f'{base}/s/{A}/restart', {})[0], 409)
+        self.store('threads_one-111.json', books, **{f'restarts:{A}': True})
+        self.assertTrue(self.get(f'{base}/api/s/{A}')[1]['restarts'])
+        status, first = self.post(f'{base}/s/{A}/restart', {})
+        self.assertEqual((status, first['kind'], first['command']), (200, 'command', 'restart'))
+        self.assertEqual(self.post(f'{base}/s/{A}/restart', {})[1]['id'], first['id'])
+        _, s = self.get(f'{base}/api/s/{A}')
+        self.assertEqual((s['restarting'], s['reloading'], s['outbox']), (True, False, []), 'a queued restart is no reload and no message')
+        # A session that is not running is not asked, nor one from another site.
+        self.assertEqual(self.post(f'{base}/s/{C}/restart', {})[0], 409)
+        self.assertEqual(self.post(f'{base}/s/{A}/restart', {}, {'Origin': 'http://evil.example'})[0], 403)
+        web.outbox.ack(A, first['id'])
+        self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['restarting'])
+        # The page shows how the last restart went, for a day.
+        self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['restart'])
+        ts.note_restart(A, web.folder, state='started', tmux='parser-work')
+        self.assertEqual({k: v for k, v in self.get(f'{base}/api/s/{A}')[1]['restart'].items() if k != 'at'},
+                         {'state': 'started', 'tmux': 'parser-work'})
+        ts.restart_path(A, web.folder).write_text(json.dumps({'at': time.time() - ts.RESTART_SHOWN_SECONDS - 1, 'state': 'started'}))
+        self.assertIsNone(self.get(f'{base}/api/s/{A}')[1]['restart'])
+
+    def test_a_running_session_names_its_claude_code_and_whether_a_newer_one_is_installed(self):
+        self.fill()
+        self.process(A, nameSource='user', name='parser work', version='2.1.40')
+        web, base = self.serve()
+        with unittest.mock.patch.object(ts, 'installed_claude', return_value='2.1.41'):
+            _, s = self.get(f'{base}/api/s/{A}')
+            self.assertEqual((s['claude'], s['claudeInstalled'], s['claudeBehind']), ('2.1.40', '2.1.41', True))
+            _, rows = self.get(f'{base}/api/sessions')
+            self.assertEqual({r['session']: r['claudeBehind'] for r in rows}[C], False, 'no process runs C')
+        with unittest.mock.patch.object(ts, 'installed_claude', return_value='2.1.40'):
+            self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['claudeBehind'])
+        with unittest.mock.patch.object(ts, 'installed_claude', return_value=None):
+            self.assertFalse(self.get(f'{base}/api/s/{A}')[1]['claudeBehind'], 'an install that names no version')
+
     def test_an_interrupt_is_queued_once_and_only_while_claude_works_in_a_session_whose_hooks_take_it(self):
         self.fill()
         web, base = self.serve()
@@ -1185,6 +1407,266 @@ class Web(Folder):
             manifest.write_text(json.dumps({'version': '1.3.0'}))
             stopped.join(3)
             self.assertFalse(stopped.is_alive(), 'an updated folder stops the server')
+
+    def ask_push(self, base, what, body):
+        request = urllib.request.Request(f'{base}/api/push/{what}', data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code, None
+
+    def test_a_browser_subscribes_changes_its_kinds_and_leaves(self):
+        self.fill()
+        web, base = self.serve()
+        web.pushes.post = lambda endpoint: 201
+        at = {'endpoint': 'https://push.example.com/a'}
+        self.assertEqual(len(self.get(f'{base}/api/push/key')[1]['key']), 87)
+        self.assertEqual(self.ask_push(base, 'state', at), (200, None))
+        self.assertEqual(self.ask_push(base, 'test', at), (200, None))
+        self.assertEqual(self.ask_push(base, 'subscribe', {**at, 'kinds': ['question']}), (200, {'kinds': ['question'], 'error': None}))
+        self.assertEqual(self.ask_push(base, 'subscribe', {**at, 'kinds': ['weather']})[0], 400)
+        self.assertEqual(self.ask_push(base, 'subscribe', {'endpoint': 'http://127.0.0.1/', 'kinds': []})[0], 400)
+        self.assertEqual(self.ask_push(base, 'test', at)[0], 200)
+        self.assertEqual([n['kind'] for n in self.ask_push(base, 'take', at)[1]['notices']], ['test'])
+        self.assertEqual(self.ask_push(base, 'unsubscribe', at), (200, {'unsubscribed': True}))
+        self.assertEqual(self.ask_push(base, 'state', at), (200, None))
+        self.assertEqual(self.ask_push(base, 'other', at)[0], 404)
+
+    def test_it_serves_the_service_worker_and_the_manifest(self):
+        _, base = self.serve()
+        for path, kind in ts.EXTRAS.items():
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                self.assertEqual((r.status, r.headers['Content-Type']), (200, kind), path)
+
+    def test_the_manifest_leaves_the_bar_under_an_installed_page_dark_in_dark_mode(self):
+        # Chrome on Android paints that bar with the manifest's theme_color, in light and dark mode alike, and
+        # with none leaves it to the phone's theme or shows background_color. No page can change it.
+        manifest = json.loads((ts.PAGE.parent / 'manifest.webmanifest').read_text())
+        self.assertNotIn('theme_color', manifest)
+        self.assertIn(f"--page: light-dark(#f7f3ea, {manifest['background_color']});", ts.PAGE.read_text())
+
+
+class Notified(Folder):
+    """Pushes to browsers, against a push service of the test's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.pushed, self.answers = [], []
+        test = self
+
+        class Service(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                test.pushed.append((self.path, dict(self.headers), self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(test.answers.pop(0) if test.answers else 201)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+        service = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Service)
+        threading.Thread(target=service.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+        self.addCleanup(service.server_close)
+        self.addCleanup(service.shutdown)
+        self.service = f'http://127.0.0.1:{service.server_address[1]}'
+        self.phone = f'{self.service}/phone'
+        self.pushes = ts.Pushes(self.claude / 'threads-dir')
+
+    def rows(self, waiting=(), working=False, background=(), running=True, messages=()):
+        """One session, A, as Web.rows gives it."""
+        return lambda: {A: ({'name': 'garden', 'running': running, 'working': working, 'background': list(background)},
+                            book(thread('beds'), questions=[question(q, 'beds') for q in waiting], messages=list(messages)), 'x')}
+
+    def looks(self, *states):
+        for state in states:
+            self.pushes.look(self.rows(**state))
+
+    def taken(self, **state):
+        return [(n['kind'], n.get('question')) for n in self.pushes.take(self.phone, self.rows(**state))]
+
+    def test_a_question_that_starts_waiting_is_pushed_once_with_no_words_and_a_signature_that_holds(self):
+        self.pushes.subscribe(self.phone, ['question', 'finished'], None, self.rows(['q1']))
+        self.looks({'waiting': ['q1']})
+        self.assertEqual(self.pushed, [], 'what waited before is no news')
+        self.looks({'waiting': ['q1', 'q2']}, {'waiting': ['q1', 'q2']})
+        self.assertEqual(len(self.pushed), 1)
+        path, headers, body = self.pushed[0]
+        self.assertEqual((path, body, headers['Topic'], headers['Urgency']), ('/phone', b'', 'threads', 'high'))
+        token, key = re.fullmatch(r'vapid t=(\S+), k=(\S+)', headers['Authorization']).groups()
+        self.assertEqual(key, self.pushes.public_key())
+        head, claims, signature = token.split('.')
+        unpack = lambda x: base64.urlsafe_b64decode(x + '=' * (-len(x) % 4))
+        self.assertEqual(json.loads(unpack(head)), {'typ': 'JWT', 'alg': 'ES256'})
+        self.assertEqual(json.loads(unpack(claims))['aud'], self.service)
+        self.assertTrue(time.time() < json.loads(unpack(claims))['exp'] <= time.time() + 24 * 3600)
+        raw = unpack(signature)
+        self.assertEqual(len(raw), 64)
+        ints = [x.lstrip(b'\0') for x in (raw[:32], raw[32:])]
+        ints = [b'\0' + x if x[0] & 0x80 else x for x in ints]
+        der = b''.join(bytes([2, len(x)]) + x for x in ints)
+        sig, pub = self.claude / 'sig', self.claude / 'pub.pem'
+        sig.write_bytes(bytes([0x30, len(der)]) + der)
+        subprocess.run(['openssl', 'ec', '-in', self.pushes.key, '-pubout', '-out', pub], check=True, capture_output=True)
+        subprocess.run(['openssl', 'dgst', '-sha256', '-verify', pub, '-signature', sig], input=f'{head}.{claims}'.encode(), check=True, capture_output=True)
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (self.pushes.key, self.pushes.path)], [0o600, 0o600])
+        [n] = self.pushes.take(self.phone, self.rows(['q1', 'q2']))
+        self.assertEqual((n['question'], n['title'], n['body'], n['url']), ('q2', 'garden', question('q2', 'beds')['text'], f'/s/{A}#/t/beds/q2'))
+        self.assertEqual(self.taken(waiting=['q1', 'q2']), [], 'each is given once')
+
+    def test_the_end_of_a_turn_is_pushed_unless_another_turn_follows_or_background_work_is_left(self):
+        self.pushes.subscribe(self.phone, ['question', 'finished'], None, self.rows())
+        self.looks({'working': True}, {}, {'working': True})
+        self.assertEqual(self.pushed, [], 'a queued message started the next turn')
+        self.looks({'background': [{'type': 'local_bash'}]}, {'background': [{'type': 'local_bash'}]}, {}, {})
+        self.assertEqual(self.pushed, [], 'work left in the background starts a turn when it ends')
+        self.looks({'working': True}, {}, {}, {})
+        self.assertEqual(len(self.pushed), 1)
+        messages = [{'id': 1, 'kind': 'reply', 'text': 'Old.'}, {'id': 2, 'kind': 'reply', 'text': '[[beds]]\n**Planted** the `peas`.'}, {'id': 3, 'kind': 'prompt', 'text': 'Thanks'}]
+        [n] = self.pushes.take(self.phone, self.rows(messages=messages))
+        self.assertEqual((n['title'], n['body'], n['url']), ('garden: Claude finished', 'Planted the peas.', f'/s/{A}'))
+        self.looks({'working': True}, {'running': False}, {'running': False})
+        self.assertEqual(len(self.pushed), 1, 'a session that ended did not finish a turn')
+
+    def test_a_finish_is_left_out_while_a_question_of_its_turn_waits(self):
+        self.pushes.subscribe(self.phone, ['question', 'finished'], None, self.rows())
+        laptop = f'{self.service}/laptop'
+        self.pushes.subscribe(laptop, ['finished'], None, self.rows())
+        self.looks({'working': True}, {'working': True, 'waiting': ['q1']}, {'waiting': ['q1']}, {'waiting': ['q1']})
+        self.assertEqual([p for p, _, _ in self.pushed], ['/phone', '/laptop'], 'one that asked for no questions hears of the finish')
+        # Answered while the turn goes on, it no longer stands for the finish.
+        self.looks({'working': True}, {'working': True, 'waiting': ['q2']}, {'working': True}, {}, {})
+        self.assertEqual(self.taken(), [('finished', None)], 'and the question answered meanwhile is dropped')
+
+    def test_what_no_longer_holds_is_not_shown(self):
+        self.pushes.subscribe(self.phone, ['question', 'finished'], None, self.rows())
+        self.looks({'waiting': ['q1']}, {'working': True}, {}, {})
+        self.assertEqual(self.taken(working=True), [])
+
+    def test_a_server_that_takes_over_tells_what_happened_between(self):
+        self.pushes.subscribe(self.phone, ['question'], None, self.rows(['q1']))
+        self.pushes = ts.Pushes(self.claude / 'threads-dir')
+        self.looks({'waiting': ['q1', 'q2']})
+        self.assertEqual((len(self.pushed), self.taken(waiting=['q1', 'q2'])), (1, [('question', 'q2')]))
+
+    def test_a_push_not_taken_is_tried_again_and_a_browser_that_is_gone_is_dropped(self):
+        self.pushes.subscribe(self.phone, ['question'], None, self.rows())
+        self.answers = [503]
+        self.looks({'waiting': ['q1']}, {'waiting': ['q1']})
+        self.assertEqual((len(self.pushed), self.pushes.state(self.phone)['error']), (1, 'The push service answered 503'))
+        with unittest.mock.patch.object(ts, 'PUSH_RETRY_SECONDS', 0):
+            self.looks({'waiting': ['q1']})
+        self.assertEqual((len(self.pushed), self.pushes.state(self.phone)['error']), (2, None))
+        self.answers = [410]
+        self.looks({'waiting': ['q1', 'q2']})
+        self.assertIsNone(self.pushes.state(self.phone))
+
+    def test_a_browser_that_changes_its_endpoint_keeps_what_it_asked_for(self):
+        self.pushes.subscribe(self.phone, ['finished'], None, self.rows())
+        self.assertEqual(self.pushes.subscribe(f'{self.service}/new', None, self.phone, self.rows()), {'kinds': ['finished'], 'error': None})
+        self.assertIsNone(self.pushes.state(self.phone))
+
+    def test_only_the_https_url_of_a_public_name_is_an_endpoint(self):
+        ok = ts.Pushes.is_endpoint
+        self.assertTrue(ok('https://push.example.com/wpush/v2/abc'))
+        for bad in (None, 7, '', 'http://push.example.com/a', 'https://localhost/a', 'https://127.0.0.1/a', 'https://[::1]/a',
+                    'https://2130706433/a', 'https://0x7f.1/a\n', 'https://me@push.example.com/', 'https://push.example.com:x/'):
+            self.assertFalse(ok(bad), bad)
+
+
+class Relaunch(unittest.TestCase):
+    def test_the_command_line_resumes_the_session_with_the_same_flags(self):
+        cases = [
+            (['claude', '-c'], ['claude']),
+            (['claude', '--continue', 'fix the parser', '--model', 'opus'], ['claude', '--model', 'opus']),
+            (['claude', '--name', 'parser work', '-r'], ['claude', '--name', 'parser work']),
+            (['claude', '--resume', B, '--fork-session'], ['claude']),
+            (['claude', '--resume=' + B, '--session-id', B], ['claude']),
+            (['claude', 'fix the parser', '--permission-mode', 'auto'], ['claude', '--permission-mode', 'auto']),
+            (['/opt/tools/claude', '--plugin-dir', '/scratch/plugin'], ['/opt/tools/claude', '--plugin-dir', '/scratch/plugin']),
+            # The versioned file the launcher links to would start the old version.
+            (['/scratch/versions/2.1.40', '-c'], ['claude']),
+        ]
+        for argv, kept in cases:
+            with self.subTest(argv=argv):
+                self.assertEqual(ts.resume_argv(argv, A), kept + ['--resume', A])
+
+    def test_a_tmux_name_comes_from_the_session_name(self):
+        self.assertEqual(ts.tmux_name('parser work: v2.0', A, set()), 'parser-work-v2-0')
+        self.assertEqual(ts.tmux_name('parser work', A, {'parser-work', 'parser-work-2'}), 'parser-work-3')
+        self.assertEqual(ts.tmux_name(None, A, set()), A[:8])
+        self.assertEqual(ts.tmux_name('…', A, set()), A[:8])
+
+    def test_the_installed_version_is_the_versioned_file_claude_links_to(self):
+        top = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (top / 'versions').mkdir()
+        (top / 'bin').mkdir()
+        (top / 'versions' / '2.1.41').write_text('')
+        (top / 'versions' / '2.1.41').chmod(0o755)
+        (top / 'bin' / 'claude').symlink_to(top / 'versions' / '2.1.41')
+        self.assertEqual(ts.installed_claude(str(top / 'bin')), '2.1.41')
+        (top / 'bin' / 'claude').unlink()
+        (top / 'bin' / 'claude').write_text('#!/bin/sh\n')
+        (top / 'bin' / 'claude').chmod(0o755)
+        self.assertIsNone(ts.installed_claude(str(top / 'bin')), 'a launcher that names no version')
+
+    @unittest.skipUnless(pathlib.Path('/proc/self/cmdline').exists(), 'reads the process from /proc')
+    def test_it_waits_for_the_process_to_end_then_starts_the_session_in_tmux(self):
+        claude = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (claude / 'sessions').mkdir()
+        work = claude / 'work'
+        work.mkdir()
+        fake = claude / 'bin'
+        fake.mkdir()
+        log = claude / 'tmux.log'
+        (fake / 'tmux').write_text(f"""#!/bin/sh
+if [ "$1" = list-sessions ]; then echo parser-work; exit 0; fi
+printf '%s\\n' "$@" > {log}
+""")
+        (fake / 'tmux').chmod(0o755)
+        env = {'PATH': f'{fake}:/usr/bin:/bin', 'TERM': 'xterm-scratch', 'GHOSTTY_RESOURCES_DIR': '/scratch', 'FOO': 'bar baz'}
+        old = subprocess.Popen(['claude', '-c', 'import time; time.sleep(30)', '--name', 'parser work'],
+                               executable=sys.executable, cwd=work, env=env)
+        self.addCleanup(old.kill)
+        start = ts.process_of(old.pid)[2]
+        (claude / 'sessions' / f'{old.pid}.json').write_text(json.dumps({'pid': old.pid, 'procStart': start, 'sessionId': A, 'name': 'parser work'}))
+        folder = claude / 'threads-dir'
+        self.enterContext(unittest.mock.patch.dict(os.environ, {'THREADS_DIR': str(folder)}))
+        args = argparse.Namespace(session=A)
+        done = {}
+        waiter = threading.Thread(target=lambda: done.update(code=ts.relaunch(args, io.StringIO(), claude, wait=10, detach=False)))
+        with contextlib.redirect_stderr(io.StringIO()):
+            waiter.start()
+            until = time.monotonic() + 5
+            while not ts.restart_path(A, folder).exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.02)
+            self.assertEqual(ts.last_restart(A, folder)['state'], 'waiting')
+            time.sleep(0.3)
+            self.assertFalse(log.exists(), 'nothing starts while the old process runs')
+            old.kill()
+            old.wait()
+            waiter.join(10)
+        self.assertEqual(done, {'code': 0})
+        self.assertEqual({k: v for k, v in ts.last_restart(A, folder).items() if k != 'at'}, {'state': 'started', 'tmux': 'parser-work-2'})
+        argv = log.read_text().splitlines()
+        tail = argv[argv.index('--'):]
+        self.assertEqual(tail, ['--', 'claude', '--name', 'parser work', '--resume', A])
+        self.assertEqual(argv[:6], ['new-session', '-d', '-s', 'parser-work-2', '-c', str(work)])
+        flags = {argv[i + 1] for i, a in enumerate(argv[:argv.index('--')]) if a == '-e'}
+        self.assertIn('FOO=bar baz', flags)
+        self.assertFalse({f for f in flags if f.startswith(('TERM=', 'GHOSTTY_'))}, 'tmux sets the terminal variables anew')
+
+    def test_a_session_that_is_not_running_is_not_restarted(self):
+        claude = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (claude / 'sessions').mkdir()
+        folder = claude / 'threads-dir'
+        self.enterContext(unittest.mock.patch.dict(os.environ, {'THREADS_DIR': str(folder)}))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ts.relaunch(argparse.Namespace(session=A), io.StringIO(), claude, detach=False), 1)
+        self.assertIn('not running', err.getvalue())
+        self.assertEqual(ts.last_restart(A, folder)['state'], 'failed')
 
 
 class Program(unittest.TestCase):
@@ -1539,6 +2021,90 @@ class Program(unittest.TestCase):
             caught.exception.close()
             self.assertEqual(caught.exception.code, 403)
 
+
+    def test_it_serves_the_session_folder_and_what_claude_named_outside_it_one_level_deep(self):
+        with tempfile.TemporaryDirectory() as claude, tempfile.TemporaryDirectory() as disk:
+            claude, disk = pathlib.Path(claude), pathlib.Path(os.path.realpath(disk))
+            project, out = disk / 'project', disk / 'out'
+            (project / 'src' / 'deep').mkdir(parents=True)
+            (project / 'src' / 'deep' / 'a.py').write_text('x = 1\n')
+            (project / '.env').write_text('TOKEN=private')
+            (project / '.git').mkdir()
+            (project / '.git' / 'config').write_text('private')
+            (out / 'logs' / 'old').mkdir(parents=True)
+            (out / 'logs' / 'run.log').write_text('ok\n')
+            (out / 'logs' / 'old' / 'first.log').write_text('private')
+            (out / 'logs' / 'id_ed25519').write_text('private')
+            (out / 'note.txt').write_text('a note\n')
+            (out / 'other.txt').write_text('private')
+            (out / 'ln').symlink_to(project / 'src')
+            (project / 'escape').symlink_to(out / 'other.txt')
+            rows = claude / 'projects' / '-project'
+            rows.mkdir(parents=True)
+            (rows / f'{A}.jsonl').write_text(json.dumps({'type': 'user', 'cwd': str(project)}) + '\n')
+
+            def snap(*paths):
+                found = io.StringIO()
+                self.assertEqual(ts.snap(ts.parser().parse_args(['snap', A, '--', *paths]), found, claude), 0)
+                return json.loads(found.getvalue())
+
+            # Claude named a folder and a file outside the project, one with a line, a file that is not there and
+            # a refused name; only what is there and not refused is granted.
+            named = snap(f'local:{out}/logs/', f'local:{out}/note.txt:3', f'local:{out}/none.txt', f'local:{project}/.env')
+            self.assertEqual(named, {f'local:{out}/logs/': {'local': str(out / 'logs'), 'dir': True},
+                                     f'local:{out}/note.txt:3': {'local': str(out / 'note.txt'), 'dir': False, 'line': 3}})
+            self.assertEqual(ts.read_grants(ts.root(claude), A), {'files': [str(out / 'note.txt')], 'dirs': [str(out / 'logs')]})
+            # A relative path is read from the working directory, and when nothing is there, from the folder the
+            # session started in.
+            with contextlib.chdir(project / 'src'):
+                self.assertEqual(snap('local:deep/a.py:1', 'local:src/deep/a.py', 'local:nowhere/a.py'),
+                                 {'local:deep/a.py:1': {'local': str(project / 'src' / 'deep' / 'a.py'), 'dir': False, 'line': 1},
+                                  'local:src/deep/a.py': {'local': str(project / 'src' / 'deep' / 'a.py'), 'dir': False}})
+            # Naming them again grants nothing more.
+            snap(f'local:{out}/logs', f'local:{out}/note.txt', f'local:{project}/src/deep/a.py')
+            self.assertEqual(ts.read_grants(ts.root(claude), A),
+                             {'files': [str(out / 'note.txt'), str(project / 'src' / 'deep' / 'a.py')], 'dirs': [str(out / 'logs')]})
+
+            web = ts.Web(0, claude)
+            threading.Thread(target=web.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+            self.addCleanup(web.server_close)
+            self.addCleanup(web.shutdown)
+            base = f'http://127.0.0.1:{web.server_address[1]}/api/s/{A}'
+
+            def get(path):
+                try:
+                    with urllib.request.urlopen(base + urllib.parse.quote(path), timeout=5) as r:
+                        return r.status, dict(r.headers), r.read()
+                except urllib.error.HTTPError as e:
+                    with e:
+                        return e.code, dict(e.headers), e.read()
+
+            # The project, whole, but for refused names.
+            listing = json.loads(get(f'/local{project}')[2])
+            self.assertEqual((listing['root'], [(e['name'], e['open']) for e in listing['entries']]),
+                             (str(project), [('.git', False), ('src', True), ('.env', False), ('escape', False)]))
+            found = json.loads(get(f'/local{project}/src/deep/a.py')[2])
+            self.assertEqual((found['text'], found['path'], found['root']), ('x = 1\n', str(project / 'src' / 'deep' / 'a.py'), str(project)))
+            self.assertEqual(get(f'/local-raw{project}/src/deep/a.py')[2], b'x = 1\n')
+            # The named folder and the files directly in it; its subfolder is listed but not opened.
+            listing = json.loads(get(f'/local{out}/logs')[2])
+            self.assertEqual((listing['root'], [(e['name'], e['kind'], e['open']) for e in listing['entries']]),
+                             (str(out / 'logs'), [('old', 'dir', False), ('id_ed25519', 'file', False), ('run.log', 'file', True)]))
+            self.assertEqual(json.loads(get(f'/local{out}/logs/run.log')[2])['root'], str(out / 'logs'))
+            self.assertEqual(json.loads(get(f'/local{out}/note.txt')[2])['text'], 'a note\n')
+            # A symlink is followed to where it leads, and judged there.
+            self.assertEqual(json.loads(get(f'/local{out}/ln/deep/a.py')[2])['root'], str(project))
+            self.assertEqual(get(f'/local{out}/none.txt')[0], 403)
+            for bad in (f'{out}', f'{out}/other.txt', f'{out}/logs/old', f'{out}/logs/old/first.log', f'{out}/logs/id_ed25519',
+                        f'{project}/.env', f'{project}/.git/config', f'{project}/escape', f'{project}/../out/other.txt', '/etc/passwd'):
+                for how in ('/local', '/local-raw'):
+                    status, _, body = get(how + bad)
+                    self.assertEqual(status, 403, how + bad)
+                    self.assertNotIn(b'private', body)
+            # A file's own bytes run nothing here either.
+            _, headers, _ = get(f'/local-raw{out}/note.txt')
+            self.assertTrue(headers['Content-Disposition'].startswith('attachment; '))
+            self.assertTrue(headers['Content-Security-Policy'].startswith('sandbox;'))
 
 class TestsShareNothing(unittest.TestCase):
     """Suites run at once in several clones, so a test may use no fixed port and

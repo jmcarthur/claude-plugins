@@ -180,6 +180,19 @@ npx prettier --check .
   `register.test.tsx` fakes a dispatch that reads an older moment.
   `threads/tests/live/background_block.py` checks the launch and end shapes
   against the installed Claude Code.
+- The book learns of background work from the tool call that starts it
+  (`startedTask`), in the main conversation and, for a subagent, background
+  command or monitor that a subagent starts, in that subagent's loop, under its
+  id as `parent`; the turn-end list (`background_tasks`) and `$.agent.list` only
+  reconcile. The turn-end list includes running subagents that other subagents
+  started, but only those that run while a turn of the main conversation ends,
+  so it cannot be the only source. A change that rests on what Claude Code sends
+  a hook (a list's members, a result's shape, which loop a call comes from)
+  needs one live run of the case before release, in a scratch session, beside
+  the tests that fake that data. Where the plugin relies on an order of events
+  inside Claude Code, the tests' fake engine models each order of the race (as
+  the interrupt test does for a message taken in before and after the stop), and
+  the code comment names the Claude Code version the order was seen on.
 - Claude Code puts the plugin's name before each line of `$.ui.log` in the
   transcript (`threads: …`, checked on Claude Code 2.1.332), so a logged text
   does not start with it.

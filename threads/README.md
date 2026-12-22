@@ -40,9 +40,20 @@ Then run `/reload-plugins` in each open session. The
 4. Open a thread to read just that thread. When Claude asks you something, it
    lists the options on the question's card; pick one, add a note if you like,
    and send it. Anything you type in the box at the bottom goes to Claude as a
-   message in that thread.
+   message in that thread, and a slash command such as `/compact` runs in the
+   session.
 5. To use it from your phone, put the page behind a proxy such as Tailscale.
-   [The local server](docs/reference.md#the-local-server) explains how.
+   [The local server](docs/reference.md#the-local-server) explains how. Press
+   the bell there to be notified when a question starts waiting on you or Claude
+   finishes, even with the page closed.
+6. A session's header shows its model and effort. Press it to pick another; the
+   page asks first when switching models would re-send a context that has grown
+   past twice its starting size without the prompt cache.
+7. When a session runs older plugins than you have installed, its row offers
+   **Reload plugins**. When it runs an older Claude Code, as after an update
+   that brings new models, it offers **Restart**: the session exits and comes
+   back in a detached tmux session (`tmux attach -t <name>`, on Linux with tmux
+   installed).
 
 In the terminal, the band above the prompt lists the same threads. Press a
 thread's row to filter the conversation down to it, then pick answers on its
@@ -107,9 +118,11 @@ it fixes what you asked, and the switch between light and dark.
 **Sharing files.** Claude can save files in a folder for you and put pictures
 right in its replies. Press the chart and the page opens a file browser. It
 renders Markdown and shows web pages as source code, so it never runs anything
-in the folder. You can attach files the same way: press the paper clip by a
-message box, or drop or paste files onto it, and images, videos and sounds show
-in your message.
+in the folder. A path Claude writes in its reply, such as `src/parse.ts:42` or
+`/tmp/build/`, opens in the same browser: anything in the session's working
+folder, and elsewhere just the file or folder Claude named. You can attach files
+the same way: press the paper clip by a message box, or drop or paste files onto
+it, and images, videos and sounds show in your message.
 
 <table><tr>
 <td><img src="../media/threads-tour/6-sharing-desktop.gif" width="560" alt="A chart in Claude's reply opens the shared folder, where a Markdown summary and a page's source are browsed; then the person attaches a screenshot to a message, which shows in it."></td>

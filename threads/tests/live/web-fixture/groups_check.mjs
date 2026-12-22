@@ -6,7 +6,9 @@
 // The fixture's mirror thread waits only on a running background task, so it sits under Background
 // work, right after Claude working; announce waits on a thread and a question too, so it sits under
 // Blocked; rollout waits on another Claude session and a scheduled job, so it sits under Waits on
-// other sessions. No group is drawn with no threads. GROUPS_CHECK_BROWSERS lists the Playwright
+// other sessions; docs-links waits on the running monitor but Claude gave it a status, so it is active
+// and sits under Claude working, its status followed by a link to what it waits on. No group is drawn
+// with no threads. GROUPS_CHECK_BROWSERS lists the Playwright
 // browsers to run, `chromium,firefox` by default. It prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
 
@@ -72,6 +74,23 @@ for (const name of browsers) {
       problems.push(
         `${name}: mirror is under ${under("mirror")}, not Background work`,
       );
+    if (under("docs-links") !== "Claude working")
+      problems.push(
+        `${name}: docs-links is under ${under("docs-links")}, not Claude working`,
+      );
+    const links = await page
+      .locator('.row[data-k="row-docs-links"] .rstatus')
+      .innerText();
+    if (!links.startsWith('Checking the links; waits on "Watch the registry'))
+      problems.push(`${name}: docs-links shows "${links}"`);
+    if (
+      (await page
+        .locator(
+          '.row[data-k="row-docs-links"] .rstatus a.taskname[href*="tasks/b5m1"]',
+        )
+        .count()) === 0
+    )
+      problems.push(`${name}: docs-links does not link the task it waits on`);
     if (under("announce") !== "Blocked")
       problems.push(
         `${name}: announce is under ${under("announce")}, not Blocked`,

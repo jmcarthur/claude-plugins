@@ -3,7 +3,7 @@
 #
 #   NODE_PATH=<folder holding playwright> sh threads/tests/live/web-fixture/check.sh
 #
-# It serves the fixture on a free port, runs type_check, align_check, markup_check, focus_check, upload_check, discard_check, answers_check, compaction_check, reopen_check, order_check, morph_check, blocked_check, tasks_check, groups_check and dag_check against it, then notes_check, which sends an answer, and newthread_check, which sends a message,
+# It serves the fixture on a free port, runs type_check, align_check, markup_check, focus_check, upload_check, discard_check, answers_check, compaction_check, reopen_check, order_check, morph_check, blocked_check, tasks_check, groups_check, dag_check, reports_check, files_check, nested_check, restart_check, model_check, slash_check and push_check against it, then notes_check, which sends an answer, and newthread_check, which sends a message,
 # then serves a second fixture in its live mode (--live) for live_check, and stops each fixture when its checks end. Each check's browsers come from its own variable, as when it
 # runs alone. Exits 1 when any check fails.
 set -u
@@ -26,7 +26,7 @@ serve() {
 }
 status=0
 serve
-for check in type align markup focus upload discard answers compaction reopen order morph blocked tasks groups dag notes newthread; do
+for check in type align markup focus upload discard answers compaction reopen order morph blocked tasks groups dag reports files nested restart model slash push notes newthread; do
   echo "== ${check}_check"
   node "$here/${check}_check.mjs" "$base" || status=1
 done

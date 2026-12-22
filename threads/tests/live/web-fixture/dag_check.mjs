@@ -5,7 +5,7 @@
 //
 // At desktop and phone widths, in light and dark themes, it opens the graph from the button at the inbox's foot.
 // It shows the open threads only: arrows from announce to publish, q4 and the running task, from
-// mirror to that task, from rollout to the session infra-oncall and the scheduled job, from
+// mirror and docs-links (active, but still waiting) to that task, from rollout to the session infra-oncall and the scheduled job, from
 // changelog-page to announce (a chain of three with publish), and from docs-banner to publish and q4,
 // so that publish and q4 each have two arrows in; none goes to the task that ended. The open threads
 // with no arrow sit apart, below. The graph is as wide as the window, or as Mermaid drew it if that is
@@ -196,9 +196,9 @@ for (const name of browsers) {
       for (const not of ["Build the docs", "staging-db", "closed"])
         if (graph.includes(not))
           problems.push(`${where}: the graph shows ${not}: ${graph}`);
-      if (d.graph?.arrows !== 9 || d.graph?.dashed !== 0)
+      if (d.graph?.arrows !== 10 || d.graph?.dashed !== 0)
         problems.push(
-          `${where}: the graph has ${d.graph?.arrows} arrows, ${d.graph?.dashed} dashed, not 9 and none`,
+          `${where}: the graph has ${d.graph?.arrows} arrows, ${d.graph?.dashed} dashed, not 10 and none`,
         );
       // Arrows that share their ends: publish and q4 each have two in, and a chain of three.
       const from = (to) =>
@@ -211,6 +211,7 @@ for (const name of browsers) {
         ["publish", "announce,docs-banner"],
         ["Question q4", "announce,docs-banner"],
         ["announce", "changelog-page"],
+        ["Watch the registry", "announce,docs-links,mirror"],
       ])
         if (from(to) !== want)
           problems.push(

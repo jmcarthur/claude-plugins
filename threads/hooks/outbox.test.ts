@@ -27,14 +27,59 @@ test("a message keeps the time it was sent, when it has one", () => {
   ]);
 });
 
-test("the page's commands are a reload and an interrupt; any other is no entry", () => {
+test("a model and an effort the page chose are entries with what they name, and a malformed one is none", () => {
   expect(
     queuedIn(
-      '{"id": 1, "kind": "command", "command": "reload-plugins"}\n{"id": 2, "kind": "command", "command": "interrupt"}\n{"id": 3, "kind": "command", "command": "clear"}\n',
+      [
+        { id: 1, kind: "command", command: "model", args: "sonnet" },
+        {
+          id: 2,
+          kind: "command",
+          command: "model",
+          args: "claude-opus-9-1[1m]",
+        },
+        { id: 3, kind: "command", command: "model", args: "sonnet; rm -rf /" },
+        { id: 4, kind: "command", command: "model" },
+        { id: 5, kind: "command", command: "effort", args: "xhigh" },
+        { id: 6, kind: "command", command: "effort", args: "extreme" },
+      ]
+        .map((m) => `${JSON.stringify(m)}\n`)
+        .join(""),
+    ).messages,
+  ).toEqual([
+    { id: 1, kind: "command", command: "model", args: "sonnet" },
+    { id: 2, kind: "command", command: "model", args: "claude-opus-9-1[1m]" },
+    { id: 5, kind: "command", command: "effort", args: "xhigh" },
+  ]);
+});
+
+test("a slash command typed on the page is an entry with its name and arguments; one without either is none", () => {
+  expect(
+    queuedIn(
+      [
+        { id: 1, kind: "slash", command: "garden:compost", args: "" },
+        { id: 2, kind: "slash", command: "compact", args: "keep the\nplan" },
+        { id: 3, kind: "slash", command: "compact now", args: "" },
+        { id: 4, kind: "slash", command: "compact" },
+      ]
+        .map((m) => `${JSON.stringify(m)}\n`)
+        .join(""),
+    ).messages,
+  ).toEqual([
+    { id: 1, kind: "slash", command: "garden:compost", args: "" },
+    { id: 2, kind: "slash", command: "compact", args: "keep the\nplan" },
+  ]);
+});
+
+test("the page's commands are a reload, an interrupt and a restart; any other is no entry", () => {
+  expect(
+    queuedIn(
+      '{"id": 1, "kind": "command", "command": "reload-plugins"}\n{"id": 2, "kind": "command", "command": "interrupt"}\n{"id": 3, "kind": "command", "command": "clear"}\n{"id": 4, "kind": "command", "command": "restart"}\n',
     ).messages,
   ).toEqual([
     { id: 1, kind: "command", command: "reload-plugins" },
     { id: 2, kind: "command", command: "interrupt" },
+    { id: 4, kind: "command", command: "restart" },
   ]);
 });
 

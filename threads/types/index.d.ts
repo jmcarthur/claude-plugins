@@ -180,7 +180,10 @@ export type FileSnap =
   | { missing: true }
   | { large: number }
   | { binary: true }
-  | { error: string };
+  | { error: string }
+  // A path on disk the message names (local:<path>, as written): not copied, but granted to the page, which
+  // opens the live file or folder at its real path, at the line when one was written.
+  | { local: string; dir: boolean; line?: number };
 
 // A version of a question that a revision replaced: what it asked, when it was asked, and what it changed
 // from the version before it.
@@ -263,6 +266,8 @@ export type BackgroundTask = {
   output?: string;
   // A subagent's: the root cause analyses of the rootcause plugin it started, by id, oldest first.
   analyses?: string[];
+  // A subagent's that another subagent started: that subagent's id, as the engine's list of agents gives it.
+  parent?: string;
   // A scheduled job's: a cron job by the id CronCreate gives, or the session's pending wakeup
   // (ScheduleWakeup), by the id `wakeup`. Its prompt is the text it submits when it fires; a recurring
   // one goes on after each firing.

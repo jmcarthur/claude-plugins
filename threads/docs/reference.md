@@ -83,12 +83,23 @@ The rest of this page uses these names.
     derived from them ("Blocked on [[parser]], q12, "Run the test suite"", a
     task by its description; "Running "Run the test suite"" when it waits on
     background work alone, and "Awaiting …" when that includes a scheduled job),
-    which drops the status Claude had set, and Claude cannot set it while they
-    are open. A blocked thread is never named idle, its questions are never
-    flagged stale, and the list shows it in a group of its own: Waits on other
-    sessions (right after Waits on you) when it waits on another session,
-    Background work (after Claude working) when it waits only on background work
-    and scheduled jobs, and Blocked otherwise. A group with no threads is not
+    which drops the status Claude had set. A blocked thread is inactive: it
+    waits. When Claude takes up work on one while it still waits (building a fix
+    while a test batch runs, say), Claude gives it a status, in the same call as
+    `blocked_by` or later, and the thread is active: its status is Claude's,
+    then what it waits on ("Building the fix; waits on "Run the test suite""),
+    and the list shows it under Claude working. It keeps its blockers: Claude is
+    still told when they are done, and a background task among them still counts
+    as watched at the turn's end. Claude's status lasts until the turn ends,
+    until Claude blocks the thread again with `blocked_by` alone, or until the
+    last blocker is done, so a status Claude forgets to take back never outlives
+    the turn; the thread's history then records the derived status again. While
+    questions of the thread wait on the user, Claude cannot set its status. A
+    blocked thread is never named idle, its questions are never flagged stale,
+    and the list shows it in a group of its own: Waits on other sessions (right
+    after Waits on you) when it waits on another session, Background work (after
+    Claude working) when it waits only on background work and scheduled jobs,
+    and Blocked otherwise, unless it is active. A group with no threads is not
     shown. When the last of them closes or is settled, the result of that call
     tells Claude to take the thread up then; when the last is a background task
     that ends, the prompt of its notification says so. Each prompt says so until
@@ -151,13 +162,18 @@ The rest of this page uses these names.
   - A message from another Claude session, a subagent's report, or a channel's
     or relayed message is kept for Claude to file: its context tells Claude
     where it came from and to file it, with `mcp__threads__file` and a quote,
-    under the threads it is about when it carries a decision of yours passed on,
-    a request or findings. That holds whether it starts a turn or arrives while
-    Claude works. Filed, it shows in those threads at the time it came, headed
-    with where it came from ("From another Claude session", or for a subagent's
-    report, the description the subagent was started with), never as yours. It
-    is kept without the frame Claude Code puts around it. The book keeps the
-    latest 300 such messages that no thread holds.
+    under the threads it is about when it passes on a decision or request of
+    yours. One that carries only findings, such as most subagents' reports, is
+    not filed: Claude writes what a thread needs from it in its own reply there,
+    and the whole report stays on its task's page in the Background view. That
+    holds whether it starts a turn or arrives while Claude works. Filed, it
+    shows in those threads at the time it came, headed with where it came from
+    ("From another Claude session", or for a subagent's report, the description
+    the subagent was started with), never as yours. A subagent's report shows
+    folded to its first line and size, with a **Show the report** button that
+    shows it all for the visit and a link to its task. It is kept without the
+    frame Claude Code puts around it. The book keeps the latest 300 such
+    messages that no thread holds.
   - A compaction drops nearly every message from Claude's context. When your
     message names a thread whose messages it dropped, and whose latest message
     it did not keep, the message's context says so and tells Claude to catch up
@@ -273,7 +289,11 @@ The rest of this page uses these names.
       Claude's message. A narration carries no tag line, even when Claude wrote
       one, so it counts as untagged text, and the hint tells Claude that the
       message before the call held no reply text and to file the narration
-      rather than write it again.
+      rather than write it again. The narration's recorded words can differ from
+      the words Claude wrote, so the hint quotes them and tells Claude to quote
+      from them; with one block of untagged text in the turn, it tells Claude to
+      file with no quote. A quote that matches nothing is refused with the
+      opening words of the turn's untagged text, each narration marked as one.
     - A tag that opened a thread without a title.
     - A reply of yours to a question, neither settled nor revised. A question
       with a reply stops showing as waiting on you, so a reply that asked about
@@ -290,7 +310,10 @@ The rest of this page uses these names.
       or a subagent) that no open thread is blocked on. Claude blocks the thread
       whose work it does on it, opens a thread for work that has none, or stops
       work that nothing needs. Cron jobs and the wakeup are left out: they often
-      only pace a loop.
+      only pace a loop. Work that a subagent started (another subagent, a
+      background command or a monitor) is watched through it: a thread blocked
+      on that subagent, or on one above it, is enough, while that one still
+      runs.
 
     The refusal is made again at each end of the turn, until nothing is left or
     three ends of the turn come in a row with no tool call that ran between
@@ -487,7 +510,8 @@ work belongs to the thread of the reply that started it.
 A session's threads, with their questions and messages, are kept in the
 session's plugin state and in a file of the session's own,
 `~/.claude/threads/books/<session id>.json`, so `--resume` brings them back.
-`/clear` starts a new session with no threads.
+`/clear` starts a new session with no threads, and `/resume` brings back the
+threads of the session it resumes.
 
 - The file is written at the end of each turn, at the session's end, and a few
   seconds after a change in between. It takes up to 64 MiB, and no session's
@@ -501,6 +525,9 @@ session's plugin state and in a file of the session's own,
 - They stay bounded:
   - Each message is kept once, however many threads hold it.
   - A thread keeps its latest 1000 entries, and a closed one its latest 200.
+  - A message's text is kept whole up to 200,000 characters, so that a quote
+    from anywhere in it files it and recall reads all of it; past that, its
+    first 200,000 are kept. An event's detail is kept to 20,000.
   - A settled question goes once its history stops showing it.
   - A message typed while a turn ran, and never delivered to that turn, is
     dropped a turn later.
@@ -531,6 +558,11 @@ server already runs).
   transcript is gone, which has no conversation to show: in its book file, or in
   the plugin store, across the store files of every install of the plugin. Where
   two hold a session, the one written last wins.
+  - A session is listed as soon as it starts, before anything happens in it, so
+    you can write its first message from the page. So is the one a terminal goes
+    on under after `/clear`, or a `/resume` typed in it. A session with no
+    thread leaves the list when it ends.
+  - A `claude -p` or SDK session is listed only once something happens in it.
 - A session's name is the one you or Claude Code gave it, else its title, else
   its first eight characters of id; its working directory comes from its
   transcript and Claude Code's registry of live processes. It runs while a
@@ -573,6 +605,71 @@ server already runs).
   reloaded hooks take them in. A `/reload-plugins` typed in the terminal holds
   nothing back: Claude Code queues it until the session is idle without telling
   any hook, so the page's messages go in under the hooks that run until then.
+- A running session shows the model and effort it runs, as its hooks note them
+  (`model:<session id>` in the store): the model as the session starts, and both
+  from each request of the main conversation. In the session's header it is a
+  button, when its hooks say they run the page's choice (`models:<session id>`),
+  that opens a box to pick a model (Opus, Fable, Sonnet, Haiku, an exact
+  version, or another by its full id) and an effort (`auto`, `low`, `medium`,
+  `high`, `xhigh`, `max`). Apply runs `/model <name>` and `/effort <level>` in
+  the session as if typed there, so each also becomes your default for new
+  sessions: at once while the session is idle, and once the turn ends while
+  Claude works. Until then the header shows the choice after an arrow, and the
+  messages you send meanwhile wait for it. The box shows the context's size now
+  and at the session's first request, from its transcript: each the prompt
+  tokens of a main-conversation response and its output tokens, which the next
+  request sends again. Switching models loses the prompt cache, so once the
+  context is at least twice its size at the first request, Apply asks before it
+  changes the model. In a session with a conversation on another model, Claude
+  Code asks in the terminal whether to switch (as of 2.1.354); the session's
+  hooks answer yes for the model the page asked for while its `/model` runs (a
+  `PreModelSwitch` hook), so the switch needs nobody at the terminal. A `/model`
+  typed in the terminal still asks.
+- A running session that runs an older Claude Code than the one installed now
+  shows `Claude Code <version>` in the warning colour, with a **Restart**
+  button, in its row of the entry page and in its header. The version it runs
+  comes from Claude Code's registry of its processes; the one installed is the
+  versioned file that `claude` on the server's `PATH` links to, as Claude Code's
+  own installer lays it out, so another install shows no button. The button
+  shows only when the session's hooks say they restart it
+  (`restarts:<session id>` in the store), and it works only while the session is
+  idle and has no background work, since ending the process would end them.
+  After you confirm, the hooks run `threads-server relaunch`, then `/exit`:
+  `relaunch` reads the session's Claude Code process (its command line,
+  environment and working folder, from `/proc`, so it works on Linux), waits for
+  it to exit, then starts `claude --resume <session id>` with the same flags in
+  a detached tmux session named after the session. Reach its terminal with
+  `tmux attach -t <name>`. The terminal the session ran in is left at its shell.
+  Until the session comes back the page shows _Restarting…_, then
+  `in tmux <name>`, or `Restart failed:` and why, for a day. Messages you send
+  meanwhile wait in the queue for the restarted session.
+- The bell at the top of the page turns on notifications in that browser, even
+  while the page is closed: when a question starts waiting on you, when Claude
+  finishes, or both. A press on one opens its question or its session.
+  - Claude has finished when its turn ended, no queued message started another,
+    and no background work is left. When a question the turn asked still waits,
+    its own notification stands for both.
+  - A session you are looking at shows none, except in Apple's browsers, which
+    require one for each push. One whose question you answered elsewhere is not
+    shown, and opening a session's page takes away those that are old news.
+  - They come by Web Push. The server sends an empty push to the browser's own
+    push service (Google's, Mozilla's or Apple's, for instance), which wakes the
+    page's service worker, and that asks your server what to show. So no text
+    goes through the service. A device that cannot reach your server then says
+    only that something changed.
+  - The browser needs the page over HTTPS with a certificate it trusts, or at
+    `localhost`. The computer needs internet access and the `openssl` command,
+    which makes and uses the key that signs the pushes. On an iPhone or iPad,
+    add the page to the Home Screen first and open it from there.
+  - The key and the browsers' subscriptions are in `push/` in the server's
+    folder. A push that did not reach its service is tried again every 30
+    seconds, and a browser its service no longer knows is dropped.
+- Added to a phone's Home Screen, the page colors the status bar like its
+  header, in either theme. On Android, the bar at the bottom takes its color
+  from the app's manifest, which holds one for both themes: it is dark in dark
+  mode, and may be dark in light mode too, depending on the version of Chrome.
+- The tab's title starts with the number of questions that wait on you: the
+  session's on its page, and every running session's on the entry page.
 
 Routes:
 
@@ -633,6 +730,25 @@ Routes:
   never goes in; a discarded message stays where it was sent, dim, marked
   **Discarded** with the time. A send that fails gives the text and the drafts
   back and says so.
+
+  A message that opens with the name of a slash command the session offers, such
+  as `/compact`, runs in the session as if typed there, once Claude is idle. As
+  you type a name, the box lists the commands it may become: arrows pick one
+  out, Tab or Enter takes it, and Escape closes the list. Other text that starts
+  with `/`, such as a path, goes as a message. What the command printed shows
+  above the box until you close it, and in the conversation.
+  - Built-in commands that open a panel in the terminal, such as `/config`,
+    don't run from the page, since nobody there could answer them: the box says
+    so. Some do with something after them, such as `/rename Garden plans`.
+    Plugins' commands and skills all run. The page only runs the built-in
+    commands that were checked to need nobody at the terminal (Claude Code
+    2.1.355).
+  - Messages you send after a command wait until it has run. One that still runs
+    after 8 seconds is shown on every page of the session, since it may be
+    waiting on a question in the terminal.
+  - `/model` and `/effort` open the model box, or change the model as it does.
+  - After `/clear` or `/branch`, the page goes on to the new session. `/exit`
+    asks first, and does not run while Claude works or background work runs.
 
   With the `commands` setting on, the page also runs shell commands in the
   session's folder, as you, through no permission check of Claude Code's. A
@@ -743,13 +859,20 @@ Routes:
   Waits on you red, Waits on other sessions purple, Claude working blue,
   Background work teal, Blocked amber, Closed green); a question, a background
   task, a scheduled job or the pending wakeup, and another Claude session are
-  smaller rounded boxes that say which of these they are and name it. The
-  threads with no arrow in or out are drawn apart, in rows below the rest. The
-  window shows open threads only until **Closed threads** is pressed; then a
-  slider picks how recently a closed thread must have changed to show (1 hour, 6
-  hours, 1 day, 3 days, 7 days, 14 days or 30 days), and each closed thread
-  shown has dashed arrows to what it last waited on, as named by the last status
-  that blocking wrote in its history (`Blocked on …`, `Running …` or
+  smaller rounded boxes that say which of these they are and name it. The work a
+  subagent started (another subagent, a background command or a monitor) hangs
+  below it: from each background task the graph shows, an arrow points to each
+  piece of work it started that still runs, and on down. The hooks record that
+  work when the subagent's call that starts it returns, with the subagent's id
+  as the task's `parent`, and fill in a missing `parent` from Claude Code's list
+  of agents at each turn end. An arrow from a thread straight to such work is
+  left out when the thread has an arrow to the subagent that started it, or one
+  above. The threads with no arrow in or out are drawn apart, in rows below the
+  rest. The window shows open threads only until **Closed threads** is pressed;
+  then a slider picks how recently a closed thread must have changed to show (1
+  hour, 6 hours, 1 day, 3 days, 7 days, 14 days or 30 days), and each closed
+  thread shown has dashed arrows to what it last waited on, as named by the last
+  status that blocking wrote in its history (`Blocked on …`, `Running …` or
   `Awaiting …`). Such an arrow can lead to a closed thread that the slider
   leaves out, which then shows as well, and to a background task that the
   session no longer tracks, named by its description alone. Each opening starts
@@ -855,6 +978,39 @@ Routes:
   download, under a policy that sandboxes it, so nothing a shared file holds
   runs on the page. A session's shared folder is deleted when no process runs it
   and none started it for 30 days.
+
+  The browser opens files and folders on disk outside the shared folder too,
+  when Claude names them. A path that Claude writes as inline code, such as
+  `` `src/parse.ts:42` ``, or as a link's address, `[the log](/tmp/build.log)`,
+  outside fenced code, counts when it reads as a path: absolute, from the home
+  folder (`~/`), relative with a slash, or a file name with an extension, with
+  no spaces, quotes or wildcards, and with an optional `:line` or
+  `:line:column`. When the hooks record the message or question, they pass each
+  such path to `threads-server snap`, which resolves a relative one against the
+  working directory, which follows Claude's `cd`, and when nothing is there,
+  against the folder the session started in. It follows symlinks, and, when
+  something is there, grants its real path to the page in
+  `<threads dir>/grants/<session id>.json` and gives the message a `files`
+  entry, `local:<path as written>`, holding the real path, whether it is a
+  folder, and the line. The page draws such a path as a link that opens the
+  browser at that real path, and at a line, with the line marked in the middle
+  of the window. A path that names nothing stays plain code. The server lets the
+  page reach, by real path:
+
+  - anything in the session's working folder (where the session started),
+  - a file Claude named,
+  - a folder Claude named, with its listing and the files directly in it. Its
+    subfolders are listed but open only once Claude names them too.
+
+  Never any path with a segment named `.ssh`, `.gnupg`, `.git`, `.env` or
+  `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`,
+  `.netrc`, `credentials*` or `.credentials*`, whatever named it: a folder's
+  listing shows those entries, and the ones the page may not reach, as names
+  without links. The path above the browser is a link from the highest folder
+  the page may reach down, and words above that. A file on disk is sent as a
+  shared file is, under the same policy. A session's grants are deleted with its
+  snapshots, once it took none for 30 days. Sharing files tells Claude all this,
+  and to name a file it mentions by its own path rather than copy it.
 
   You can attach files to a message from the page too: each message box has an
   attach button (a paper clip), and a file dropped on the page or pasted into a
@@ -977,6 +1133,17 @@ Routes:
   `X-Content-Type-Options: nosniff` and
   `Cross-Origin-Resource-Policy: same-origin`.
 
+- `/api/s/<session id>/local/<absolute path>`: a file or folder on disk that the
+  page may reach (the session's working folder, or what Claude named), as
+  `shared` gives one, with `path` (its real path) and `root` (the highest folder
+  above it, or the file itself, that the page may reach); a folder's entries
+  each have `open`, whether the page may reach it. 403 for a path the page may
+  not reach, or one with a `.` or `..` segment, an encoded separator or NUL, or
+  an empty segment; 404 for nothing there.
+
+- `/api/s/<session id>/local-raw/<absolute path>`: such a file itself, as `raw`
+  sends one.
+
 - `/api/s/<session id>/runs`: the commands the page ran in the session, newest
   first, each `{"id", "command", "thread", "cwd", "at"}` with `pid` once it
   started, `stopped` (when Stop was pressed), and once it ended `ended`, `code`
@@ -1034,12 +1201,55 @@ session and is never reused, and an `at`. Delivery is at least once:
   question, or clears it with `null`.
 - `POST /s/<session id>/reload` (any JSON body) queues a reload of the plugins,
   `{"id", "kind": "command", "command": "reload-plugins", "at"}`, unless one is
-  queued already, which it answers with instead. It is the only slash command
-  the page can run, and only in a session that is running (409 otherwise). The
-  session acks it before it runs `/reload-plugins`, since the reload replaces
-  the hooks that run it, and a session's answer from `GET /api/s/<session id>`
-  says `"reloading": true` while one is queued. The session claims none of the
-  messages queued after it until the reload has run.
+  queued already, which it answers with instead, and only in a session that is
+  running (409 otherwise). The session acks it before it runs `/reload-plugins`,
+  since the reload replaces the hooks that run it, and a session's answer from
+  `GET /api/s/<session id>` says `"reloading": true` while one is queued. The
+  session claims none of the messages queued after it until the reload has run.
+- `POST /s/<session id>/slash` with `{"command": "/compact keep the plan"}`
+  queues `{"id", "kind": "slash", "command": "compact", "args", "at"}`: only in
+  a running session (409 otherwise), a command its hooks list (404) that needs
+  nobody at the terminal (422). The session acks it, runs it, and claims none of
+  the messages queued after it until it has run. A session's answer from
+  `GET /api/s/<session id>` says `"slash"`, the commands it offers
+  (`slash:<session id>` in the store, each
+  `{"name", "description", "terminal"?: "always" | "bare"}`), `"slashing"`,
+  those queued, and `"ran"`, the last one the page asked for:
+  `{"id", "command", "args", "at", "state": "running" | "done" | "failed", "text"?}`.
+- `GET /api/s/<session id>/next` gives `{"next"}`, the session its process went
+  on under after `/clear`, `/branch` or `/resume`, or null.
+- `GET /api/models` lists the exact versions the model box offers, each
+  `{"id", "name"?, "efforts"?}`: those of the newest catalog that Claude Code
+  caches for its `/model` picker and that lists any
+  (`<claude>/cache/model-catalog/<id>-cc.json`, as Claude Code 2.1.354 writes
+  it), with their names and effort levels, and those that answered in a
+  transcript modified in the last 30 days, read in its first and last MiB. The
+  box leaves out the efforts a model's catalog entry does not name.
+- `POST /s/<session id>/model` with `{"model": "sonnet"}` and
+  `POST /s/<session id>/effort` with `{"effort": "high"}` queue
+  `{"id", "kind": "command", "command": "model" | "effort", "args", "at"}`,
+  unless the same is queued already, which they answer with instead: a model by
+  an alias or a full id (letters, digits and `._:[]-`), and an effort among
+  `auto`, `low`, `medium`, `high`, `xhigh` and `max` (400 otherwise); only in a
+  running session whose hooks say they run them (`"models": true` in its row),
+  409 otherwise. The session acks each, runs `/model <name>` or
+  `/effort <level>`, and claims none of the messages queued after it until it
+  has run. A session's row says `"model"` and `"effort"` as its hooks noted
+  them, and its answer from `GET /api/s/<session id>` says `"choosing"`, the
+  choices queued and not yet run, and `"context"`,
+  `{"start": tokens, "now": tokens}` from its transcript, or null.
+- `POST /s/<session id>/restart` (any JSON body) queues a restart,
+  `{"id", "kind": "command", "command": "restart", "at"}`, unless one is queued
+  already, which it answers with instead: only in a running session whose hooks
+  say they restart it (`"restarts": true` in its row), while Claude is idle and
+  no background work runs; 409 otherwise. The session acks it before it starts
+  the relauncher and runs `/exit`, and claims none of the messages queued after
+  it. A session's answer from `GET /api/s/<session id>` says
+  `"restarting": true` while one is queued. Its row says `"claude"`, the Claude
+  Code version its process runs, `"claudeInstalled"` and `"claudeBehind"`, and
+  `"restart"`, how its last restart went:
+  `{"at", "state": "waiting" | "started" | "failed", "tmux", "error"}`, from
+  `<threads dir>/restarts/<session id>.json`, for a day.
 - `POST /s/<session id>/interrupt` (any JSON body) queues an interrupt,
   `{"id", "kind": "command", "command": "interrupt", "at"}`, unless one is
   queued already, which it answers with instead: only while Claude works in the
@@ -1048,6 +1258,17 @@ session and is never reused, and an `at`. Delivery is at least once:
   row); 409 otherwise. The session acks it and stops its running turn. A
   session's answer from `GET /api/s/<session id>` says `"interrupting": true`
   while one is queued.
+- `GET /api/push/key` gives `{"key"}`, the public key a browser subscribes to
+  its push service with. Each `POST /api/push/...` names the browser by its
+  subscription's `endpoint`, an `https` URL: `subscribe` with
+  `{"endpoint", "kinds"}`, a list of `question` and `finished` (with `was`, the
+  endpoint it replaces, whose kinds it keeps when it gives none), and `state`
+  both answer `{"kinds", "error"}`, `error` being why the last push failed;
+  `take` answers `{"notices"}`, what the browser is to show, each given once;
+  `test` pushes a test; `unsubscribe` forgets the browser.
+- `/sw.js`, `/manifest.webmanifest` and `/icons/<size>.png` are the service
+  worker that shows the notifications, and what a phone needs to put the page on
+  its Home Screen.
 - `GET /s/<session id>/outbox` is a server-sent event stream for the one
   consumer in that session. It sends every queued entry that was not acked, each
   once per connection, as `id: <n>` and the entry as JSON in `data:`, and then
@@ -1162,8 +1383,17 @@ Each session delivers its own messages:
 - A message whose submission failed stays queued, and the follower, started
   again, prints it again.
 - An interrupt is acked, and stops the main conversation's running turn
-  (`$.turn.abort` with the id its `turn.start` carried); the messages already
-  submitted then start the next turn. With no turn running it does nothing.
+  (`$.turn.abort` with the id its `turn.start` carried) while a message the
+  follower submitted has not entered yet; that message then starts the next
+  turn. When every one has already entered the running turn, the interrupt stops
+  nothing, since the message already goes in now; with no turn running it does
+  nothing either. Claude Code takes a waiting message into the running turn at a
+  step end, so one can enter just as the turn stops, and then sits in the
+  conversation with no turn to answer it (seen on Claude Code 2.1.346 and
+  2.1.353). So the hooks note which turn each of the page's messages joined, and
+  once a stopped turn has ended, a message it took in gets a turn of its own: a
+  note from the plugin that the message above went in as the turn stopped, and
+  to answer it.
 - The transcript draws a delivered message with a
   `Prompt from the threads plugin` label, which shows even where a filter hides
   the row.

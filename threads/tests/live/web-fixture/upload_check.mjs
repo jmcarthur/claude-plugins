@@ -49,7 +49,10 @@ for (const name of browsers) {
       .waitFor({ timeout: 5000 })
       .catch(() => problems.push(`${name}: the picked file never uploaded`));
     await page.click('[data-act="send"]');
-    await page.waitForTimeout(800);
+    // The server's answer puts the message in the queue, however long it takes on a busy computer.
+    await page
+      .waitForFunction(() => S.data.outbox.length > 0, null, { timeout: 10000 })
+      .catch(() => {});
     const sent = await page.evaluate(() => S.data.outbox.map((m) => m.text));
     const want =
       "[[parser]] The plot\n\n![Run plot (2).png](shared:uploads/Run-plot-2.png)";

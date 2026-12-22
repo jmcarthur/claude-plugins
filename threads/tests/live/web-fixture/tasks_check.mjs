@@ -88,9 +88,9 @@ for (const name of browsers) {
         threads: [...card.querySelectorAll(".rmeta .tc")].length,
       };
     });
-    if (!mon.open || mon.kind !== "Monitor" || mon.threads !== 2)
+    if (!mon.open || mon.kind !== "Monitor" || mon.threads !== 3)
       problems.push(
-        `${name}: the monitor's card is not drawn open with its kind and two threads: ${JSON.stringify({ ...mon, head: undefined, tail: undefined })}`,
+        `${name}: the monitor's card is not drawn open with its kind and three threads: ${JSON.stringify({ ...mon, head: undefined, tail: undefined })}`,
       );
     if (
       !mon.head.startsWith("mirror check 0000:") ||

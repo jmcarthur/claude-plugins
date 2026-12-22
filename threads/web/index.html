@@ -3,7 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/180.png" />
     <title>threads</title>
     <!--
   The web page of `threads-server`. / lists every session with threads, and
@@ -13,12 +15,34 @@
   session changed; it posts messages, unsent answers and read marks back. No
   dependencies and no other network access.
 -->
+    <!-- The color of a phone's status bar over the page: the header's, --page below, in either theme. -->
+    <meta
+      name="theme-color"
+      content="#f7f3ea"
+      data-light="#f7f3ea"
+      data-dark="#1c1a17"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#1c1a17"
+      data-light="#f7f3ea"
+      data-dark="#1c1a17"
+      media="(prefers-color-scheme: dark)"
+    />
     <script>
-      // The theme picked with the theme button, set before the first paint.
+      // The theme picked with the theme button, set before the first paint. The status bar follows it too:
+      // each of its colors stands for one theme of the system's, so a picked theme sets both.
+      function applyTheme(t) {
+        const picked = t === "light" || t === "dark" ? t : null;
+        if (picked) document.documentElement.dataset.theme = picked;
+        else document.documentElement.removeAttribute("data-theme");
+        for (const m of document.querySelectorAll('meta[name="theme-color"]'))
+          m.content =
+            m.dataset[picked || (m.media.includes("dark") ? "dark" : "light")];
+      }
       try {
-        const t = localStorage.getItem("threads-theme");
-        if (t === "light" || t === "dark")
-          document.documentElement.dataset.theme = t;
+        applyTheme(localStorage.getItem("threads-theme"));
       } catch (e) {}
     </script>
     <style>
@@ -230,6 +254,20 @@
       .themebtn:hover {
         color: var(--ink);
         border-color: var(--ink);
+      }
+      .themebtn.on {
+        color: var(--blue);
+      }
+      .askpop label.check {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 40px;
+      }
+      .askpop label.check input {
+        width: 18px;
+        height: 18px;
+        margin: 0;
       }
       .live {
         display: inline-flex;
@@ -898,6 +936,23 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
+      }
+      .report {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        font-size: 13px;
+      }
+      .report + .prose {
+        margin-top: 8px;
+      }
+      .report .rpreview {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .cmpbar {
         display: flex;
@@ -2053,6 +2108,66 @@
       .askbtns > .attach {
         margin-right: auto;
       }
+      /* The session's model and effort, and the box that changes them. */
+      .smodel {
+        margin-right: 8px;
+        padding: 1px 8px;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+        color: var(--ink);
+        font:
+          500 12px/1.5 Inter,
+          system-ui,
+          sans-serif;
+        white-space: nowrap;
+      }
+      span.smodel {
+        border-color: transparent;
+        background: transparent;
+        color: var(--t3);
+      }
+      .smodel .to {
+        color: var(--t3);
+      }
+      .pickrow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 0 0 12px;
+      }
+      .pickrow button {
+        min-height: 36px;
+        padding: 4px 12px;
+        border: 1px solid var(--input);
+        border-radius: var(--r);
+        background: var(--card);
+        color: var(--ink);
+        font: inherit;
+      }
+      .pickrow button[aria-disabled="true"] {
+        opacity: 0.45;
+      }
+      .pickrow button[aria-pressed="true"] {
+        border-color: var(--ink);
+        background: var(--ink);
+        color: var(--page);
+      }
+      .pickrow input {
+        min-height: 36px;
+        min-width: 14em;
+        padding: 4px 8px;
+        border: 1px solid var(--input);
+        border-radius: var(--r);
+        background: var(--card);
+        color: var(--ink);
+        font: inherit;
+      }
+      .askpop h3 {
+        margin: 0 0 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }
       .cmdlink {
         padding: 0;
         border: none;
@@ -2203,6 +2318,81 @@
         padding: 4px 12px 0;
         color: var(--t3);
         font-size: 12px;
+      }
+      /* What a slash command typed in a message box does, or the commands it may become, above the box. */
+      .slashpop {
+        position: absolute;
+        z-index: 6;
+        right: 12px;
+        bottom: 100%;
+        left: 12px;
+        max-height: 45vh;
+        padding: 4px;
+        overflow-y: auto;
+        border: var(--rule) solid var(--ink);
+        border-radius: var(--r);
+        background: var(--card);
+        box-shadow: 0 10px 28px var(--shadow);
+        color: var(--ink);
+        font-size: 13px;
+      }
+      .slashpop button {
+        display: flex;
+        width: 100%;
+        padding: 6px 8px;
+        gap: 10px;
+        border: 0;
+        border-radius: 4px;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .slashpop button[aria-selected="true"],
+      .slashpop button:hover {
+        background: var(--light);
+      }
+      .slashpop button > span {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--t3);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .slashpop .tip {
+        padding: 6px 8px;
+      }
+      .chatbar,
+      .compose {
+        position: relative;
+      }
+      .ranbar {
+        display: flex;
+        max-width: 900px;
+        margin: 0 auto 8px;
+        align-items: flex-start;
+        gap: 10px;
+        color: var(--t2);
+        font-size: 13px;
+      }
+      .ranbar > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .ranbar pre {
+        max-height: 30vh;
+        margin: 6px 0 0;
+        padding: 8px 10px;
+        overflow: auto;
+        border: 1px solid var(--line2);
+        border-radius: var(--r);
+        background: var(--card);
+        font-family: var(--mono);
+        font-size: 12px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .runs {
         display: flex;
@@ -2442,6 +2632,16 @@
         text-align: left;
         cursor: pointer;
       }
+      .shpop .shlist .shut,
+      .shpop .crumbs .up {
+        color: var(--t3);
+      }
+      .shpop .crumbs .up {
+        padding: 0 2px;
+      }
+      .shpop .shcode tr.hit td {
+        background: var(--am-bg);
+      }
       .shpop .shlist .ic {
         display: inline-block;
         width: 1.6em;
@@ -2474,6 +2674,9 @@
         padding: 0 10px 0 0;
         white-space: pre;
         vertical-align: top;
+      }
+      .shpop .shcode td.tx {
+        width: 100%;
       }
       .shpop .shcode td.ln {
         min-width: 4ch;
@@ -3749,6 +3952,8 @@
     ></button>
     <div id="toast" class="toast" role="status" hidden></div>
     <div id="cmdask"></div>
+    <div id="modelpick"></div>
+    <div id="bellbox"></div>
     <div id="newthread"></div>
     <input type="file" id="filepick" multiple hidden />
     <script>
@@ -3854,6 +4059,10 @@
             );
           if (!flat && RC_ID.test(code))
             return hold(rcLink(code, `<code>${esc(code)}</code>`));
+          // A path on disk that the hooks found there when Claude wrote it opens in the file browser.
+          const disk = flat ? undefined : MD_FILES?.[`local:${code.trim()}`];
+          if (disk?.local)
+            return hold(localLink(disk, `<code>${esc(code)}</code>`));
           // A background task's id, as Claude writes it in code, opens the task.
           if (!flat && BOOK && blockerKind(BOOK, code) === "task")
             return hold(
@@ -3899,6 +4108,20 @@
               flat
                 ? `<u>${emph(esc(t))}</u>`
                 : `<a class="shlink" href="#" data-act="shared" data-path="${esc(path)}" title="Open shared:${esc(path)}">${emph(esc(t))}</a>`,
+            );
+          },
+        );
+        // A link to a path on disk the hooks found there, or a local: address a Markdown file on disk links
+        // its neighbors by, opens in the file browser.
+        s = s.replace(
+          /\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g,
+          (m, t, u) => {
+            const disk = u.startsWith("local:/")
+              ? { local: `/${sharedPathOf(u.slice(6)) ?? ""}` }
+              : MD_FILES?.[`local:${u}`];
+            if (!disk?.local || disk.local === "/") return m;
+            return hold(
+              flat ? `<u>${emph(esc(t))}</u>` : localLink(disk, emph(esc(t))),
             );
           },
         );
@@ -4780,12 +5003,25 @@
           ? null
           : segs.join("/");
       }
-      const sharedUrl = (how, path) =>
-        `/api/s/${encodeURIComponent(S.sessionId)}/${how}${path ? "/" : ""}${path
+      // The browser opens paths on disk too, by their real absolute path: anything in the session's folder,
+      // and outside it what Claude named (a file, or a folder and the files directly in it). The server
+      // decides what the page may reach. A path that starts with / is one on disk; any other is in the
+      // shared folder.
+      const isLocal = (path) => path.startsWith("/");
+      const sharedUrl = (how, path) => {
+        const segs = path
           .split("/")
           .filter((x) => x !== "")
           .map(encodeURIComponent)
-          .join("/")}`;
+          .join("/");
+        return isLocal(path)
+          ? `/api/s/${encodeURIComponent(S.sessionId)}/${how === "raw" ? "local-raw" : "local"}/${segs}`
+          : `/api/s/${encodeURIComponent(S.sessionId)}/${how}${segs ? "/" : ""}${segs}`;
+      };
+      // A link that opens a path on disk (a message's files entry for it: its real path, and the line
+      // Claude wrote with it).
+      const localLink = (disk, html) =>
+        `<a class="shlink" href="#" data-act="shared" data-path="${esc(disk.local)}"${disk.line ? ` data-line="${disk.line}"` : ""} title="${esc(`Open ${disk.local}${disk.line ? `, line ${disk.line}` : ""}`)}">${html}</a>`;
       // A shared image bigger than this shows once the person says to show it anyway.
       const SHOW_IMAGE_MAX = 8 << 20;
       const sizeText = (n) =>
@@ -4798,16 +5034,19 @@
       // Opens the browser at path, or goes there in it, and reads it from the server: the folder as it
       // is now. Each place it goes is a history entry holding its path and how many places deep it
       // is, so the browser's Back steps back through them and closes it from the first.
-      function openShared(path) {
-        if (S.shared?.path !== path) {
+      function openShared(path, line) {
+        if (S.shared?.path !== path || S.shared?.line !== line) {
           const st = history.state || {};
           const depth = S.shared === null ? 1 : (st.sharedDepth ?? 0) + 1;
-          history.pushState({ ...st, shared: path, sharedDepth: depth }, "");
+          history.pushState(
+            { ...st, shared: path, sharedLine: line, sharedDepth: depth },
+            "",
+          );
         }
-        showShared(path);
+        showShared(path, line);
       }
-      function showShared(path) {
-        S.shared = { path, data: undefined, source: false, full: false };
+      function showShared(path, line) {
+        S.shared = { path, line, data: undefined, source: false, full: false };
         loadShared();
         render();
       }
@@ -4827,6 +5066,11 @@
             if (S.shared !== at) return;
             at.data = d;
             render();
+            // A file opened at a line shows that line, marked, in the middle of the window.
+            if (at.line)
+              $("#sharedpop .shcode tr.hit")?.scrollIntoView({
+                block: "center",
+              });
           });
       }
       // Closes the browser; unless Back closed it, goes back past every place it went.
@@ -4839,8 +5083,10 @@
       }
       addEventListener("popstate", () => {
         const path = history.state?.shared;
+        const line = history.state?.sharedLine;
         if (typeof path === "string") {
-          if (S.shared?.path !== path) showShared(path);
+          if (S.shared?.path !== path || S.shared?.line !== line)
+            showShared(path, line);
         } else if (S.shared !== null) closeShared(true);
       });
 
@@ -4849,7 +5095,7 @@
         return String(text).replace(
           /\]\((?![a-z][\w+.-]*:|#|\/)((?:[^()\s]|\([^()\s]*\))+)\)/gi,
           (m, rel) => {
-            const segs = dir ? dir.split("/") : [];
+            const segs = dir ? dir.split("/").filter((x) => x !== "") : [];
             for (const x of rel.split("/")) {
               if (x === "" || x === ".") continue;
               if (x === "..") {
@@ -4857,7 +5103,10 @@
                 segs.pop();
               } else segs.push(x);
             }
-            return `](shared:${segs.map(encodeURIComponent).join("/")}${rel.endsWith("/") ? "/" : ""})`;
+            const to = segs.map(encodeURIComponent).join("/");
+            return isLocal(dir)
+              ? `](local:/${to})`
+              : `](shared:${to}${rel.endsWith("/") ? "/" : ""})`;
           },
         );
       }
@@ -4866,20 +5115,29 @@
         const d = at.data;
         const path = at.path;
         if (d === undefined) return '<p class="shnote">Loading…</p>';
+        const local = isLocal(path);
         if (d.error === "missing")
-          return `<p class="shnote">${path ? `Nothing is at <code>shared:${esc(path)}</code> now.` : "Nothing is shared in this session yet."}</p>`;
+          return `<p class="shnote">${local ? `Nothing is at <code>${esc(path)}</code> now.` : path ? `Nothing is at <code>shared:${esc(path)}</code> now.` : "Nothing is shared in this session yet."}</p>`;
         if (d.error === "outside")
-          return '<p class="shnote">That address is outside the shared folder.</p>';
+          return local
+            ? "<p class=\"shnote\">The page can't open that path: it is outside the session's folder and Claude hasn't named it, or its name is one that is never shown (keys, credentials, <code>.env</code> files, a repository's <code>.git</code>).</p>"
+            : '<p class="shnote">That address is outside the shared folder.</p>';
         if (d.error)
-          return `<p class="shnote">The shared folder could not be read (${esc(d.error)}).</p>`;
+          return `<p class="shnote">${local ? "That path" : "The shared folder"} could not be read (${esc(d.error)}).</p>`;
         if (d.kind === "dir") {
           if (!d.entries.length)
             return '<p class="shnote">This folder is empty.</p>';
           const rows = d.entries
             .map((x) => {
-              const to = path ? `${path}/${x.name}` : x.name;
+              const to = path ? `${path.replace(/\/$/, "")}/${x.name}` : x.name;
               const dir = x.kind === "dir";
-              return `<tr><td class="n"><button type="button" data-act="shared" data-path="${esc(to)}"><span class="ic" aria-hidden="true">${dir ? "▸" : "·"}</span>${esc(x.name)}${dir ? "/" : ""}</button></td><td class="sz">${dir ? "" : sizeText(x.size)}</td><td class="tm" title="${esc(new Date(x.mtime).toLocaleString())}">${ago(x.mtime)}</td></tr>`;
+              const name = `<span class="ic" aria-hidden="true">${dir ? "▸" : "·"}</span>${esc(x.name)}${dir ? "/" : ""}`;
+              // An entry on disk the page may not reach is listed, not opened.
+              const entry =
+                x.open === false
+                  ? `<span class="shut" title="${dir ? "Claude named this folder's parent, which opens one level only" : "Not shown in the page"}">${name}</span>`
+                  : `<button type="button" data-act="shared" data-path="${esc(to)}">${name}</button>`;
+              return `<tr><td class="n">${entry}</td><td class="sz">${dir ? "" : sizeText(x.size)}</td><td class="tm" title="${esc(new Date(x.mtime).toLocaleString())}">${ago(x.mtime)}</td></tr>`;
             })
             .join("");
           const more = d.more
@@ -4908,7 +5166,7 @@
         return `${meta}<div class="shcode"><table><tbody>${lines
           .map(
             (l, i) =>
-              `<tr><td class="ln">${i + 1}</td><td class="tx">${esc(l)}</td></tr>`,
+              `<tr${i + 1 === at.line ? ' class="hit"' : ""}><td class="ln">${i + 1}</td><td class="tx">${esc(l)}</td></tr>`,
           )
           .join("")}</tbody></table></div>`;
       }
@@ -4920,16 +5178,30 @@
           if (host.firstChild) host.replaceChildren();
           return;
         }
-        const segs = at.path ? at.path.split("/") : [];
-        const crumbs = [
-          `<button type="button" data-act="shared" data-path=""${segs.length ? "" : ' class="here" aria-current="page"'}>shared</button>`,
-          ...segs.map((x, i) => {
-            const to = segs.slice(0, i + 1).join("/");
-            const here = i === segs.length - 1;
-            return `<span class="sep">/</span><button type="button" data-act="shared" data-path="${esc(to)}"${here ? ' class="here" aria-current="page"' : ""}>${esc(x)}</button>`;
-          }),
-        ].join("");
         const d = at.data;
+        const segs = at.path ? at.path.split("/").filter((x) => x !== "") : [];
+        // On disk, each folder from the highest one the page may reach down is a link; those above it
+        // are words.
+        const top =
+          isLocal(at.path) && typeof d?.root === "string" ? d.root : null;
+        const crumbs = isLocal(at.path)
+          ? segs
+              .map((x, i) => {
+                const to = `/${segs.slice(0, i + 1).join("/")}`;
+                const here = i === segs.length - 1;
+                const reach =
+                  top !== null && (to === top || to.startsWith(`${top}/`));
+                return `<span class="sep">/</span>${here ? `<button type="button" data-act="shared" data-path="${esc(to)}" class="here" aria-current="page">${esc(x)}</button>` : reach ? `<button type="button" data-act="shared" data-path="${esc(to)}">${esc(x)}</button>` : `<span class="up">${esc(x)}</span>`}`;
+              })
+              .join("")
+          : [
+              `<button type="button" data-act="shared" data-path=""${segs.length ? "" : ' class="here" aria-current="page"'}>shared</button>`,
+              ...segs.map((x, i) => {
+                const to = segs.slice(0, i + 1).join("/");
+                const here = i === segs.length - 1;
+                return `<span class="sep">/</span><button type="button" data-act="shared" data-path="${esc(to)}"${here ? ' class="here" aria-current="page"' : ""}>${esc(x)}</button>`;
+              }),
+            ].join("");
         const isMd =
           d?.kind === "file" &&
           d.type === "text" &&
@@ -4942,12 +5214,12 @@
           isText && (!isMd || at.source)
             ? `<button type="button" class="dbtn" data-act="diffwrap" aria-pressed="${S.diffWrap}" title="Wrap long lines">Wrap</button>`
             : "",
-          '<button type="button" class="dbtn" data-act="sharedreload" title="Read it again from the folder">Reload</button>',
+          '<button type="button" class="dbtn" data-act="sharedreload" title="Read it again">Reload</button>',
           '<button type="button" class="dbtn" data-act="sharedclose">Close</button>',
         ].join("");
         morph(
           host,
-          `<div class="dpback" data-act="sharedclose"></div><div class="dpop shpop${S.diffWrap ? " wrap" : ""}" role="dialog" aria-label="Shared files"><div class="dpbar"><nav class="crumbs" aria-label="Path">${crumbs}</nav><span class="shbtns">${btns}</span></div><div class="dpbody">${sharedBody(at)}</div></div>`,
+          `<div class="dpback" data-act="sharedclose"></div><div class="dpop shpop${S.diffWrap ? " wrap" : ""}" role="dialog" aria-label="${isLocal(at.path) ? "Files" : "Shared files"}"><div class="dpbar"><nav class="crumbs" aria-label="Path">${crumbs}</nav><span class="shbtns">${btns}</span></div><div class="dpbody">${sharedBody(at)}</div></div>`,
         );
       }
 
@@ -5275,7 +5547,7 @@
       // arrow from each open thread to what it waits on now: the members of its blocked_by that are
       // still open, running or not yet heard from (blockersOf). A thread is a box; a question, a
       // background task or scheduled job, and another Claude session are small nodes that name what
-      // they are. Closed threads show when the person asks, those whose last change (updatedAt) is
+      // they are, and a subagent that another subagent started hangs from it. Closed threads show when the person asks, those whose last change (updatedAt) is
       // within the age the slider picks, each with dashed arrows to what its last "Blocked on …"
       // status event named. The threads with no arrow in or out are drawn apart, below, in rows.
       // A press on a thread's node, or a question's, opens it as a link to it does.
@@ -5383,6 +5655,7 @@
             if (to !== from)
               edges.push({ from, to, dashed: t.status !== "open" });
         }
+        nestSubagents(book, edges);
         const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
         const keys = shown.map((t) => `t:${t.id}`);
         // The nodes of the graph: the linked threads shown, then whatever else the arrows reach,
@@ -5395,6 +5668,45 @@
           edges,
           lone: keys.filter((k) => !linked.has(k)),
         };
+      }
+      // Draws the work subagents started under them: from each task node the graph reaches, an arrow to
+      // each subagent, background command or monitor it started that is still running, and on down. An arrow from
+      // a thread straight to such a subagent goes when the thread has an arrow to one that started it.
+      function nestSubagents(book, edges) {
+        const tasks = book.tasks || [];
+        const parentOf = (id) => tasks.find((x) => x.id === id)?.parent;
+        const ancestors = (id) => {
+          const found = [];
+          for (let p = parentOf(id); p && !found.includes(p); p = parentOf(p))
+            found.push(p);
+          return found;
+        };
+        const reached = new Set(
+          edges.map((e) => e.to).filter((k) => /^k:[^~]/.test(k)),
+        );
+        const queue = [...reached];
+        while (queue.length) {
+          const from = queue.shift();
+          for (const x of tasks) {
+            if (x.parent !== from.slice(2) || x.ended !== undefined) continue;
+            const to = `k:${x.id}`;
+            edges.push({ from, to, dashed: false });
+            if (!reached.has(to)) {
+              reached.add(to);
+              queue.push(to);
+            }
+          }
+        }
+        const direct = new Set(edges.map((e) => `${e.from} ${e.to}`));
+        for (let i = edges.length - 1; i >= 0; i--) {
+          const e = edges[i];
+          if (
+            e.from.startsWith("t:") &&
+            /^k:[^~]/.test(e.to) &&
+            ancestors(e.to.slice(2)).some((a) => direct.has(`${e.from} k:${a}`))
+          )
+            edges.splice(i, 1);
+        }
       }
       // A node as Mermaid draws it: its label, whether it is a box (a thread) or a small node, its
       // classes, and what a press on it opens.
@@ -6677,6 +6989,7 @@
           .filter((q) => (q.sent === undefined && !q.hold) || q.onItsWay)
           .map((q) => q.id);
         if (ids.length) return namedStatus("Waiting on", ids);
+        if (t.state !== undefined) return undefined;
         const blockers = blockersOf(book, t);
         return blockers.length
           ? namedStatus(
@@ -6692,10 +7005,25 @@
           ? text
           : `${text.slice(0, STATUS_MAX - 1).trimEnd()}…`;
       }
+      // A blocked thread Claude gave a status this turn: active, its status Claude's and then what it
+      // still waits on (isActive and activeStatus in hooks/model.ts).
+      const isActive = (book, t) =>
+        t.status === "open" &&
+        t.state !== undefined &&
+        blockersOf(book, t).length > 0 &&
+        waitingOn(book, t.id).length === 0;
+      const ACTIVE_WAITS = "; waits on ";
+      const ownPart = (state) => state.replace(/\.\s*$/, "");
+      const activeStatus = (book, t) =>
+        `${ownPart(t.state)}; ${namedStatus(
+          "waits on",
+          blockersOf(book, t).map((id) => blockerRef(book, id)),
+        )}`;
       const stateOf = (book, t) =>
         t.status === "closed"
           ? (t.outcome ?? t.state ?? "")
           : (derivedStatus(book, t) ??
+            (isActive(book, t) ? activeStatus(book, t) : undefined) ??
             t.state ??
             (t.unblocked !== undefined ? unblockedStatus(t.unblocked) : ""));
       const statusParts = (text) => {
@@ -6925,6 +7253,11 @@
         sessionId: (/^\/s\/([^/]+)/.exec(location.pathname) || [])[1] || null,
         // A reload of the plugins this page asked the session for: {session, version, at}.
         reloadAsked: {},
+        // When the page asked each session to restart, by session id.
+        restartAsked: {},
+        // The box that changes the session's model and effort, while open: the alias and level picked, and
+        // a model typed by its full id.
+        modelPick: null,
         // When this page last asked the session to stop Claude's turn, in ms; 0, not lately.
         interruptAt: 0,
         list: null,
@@ -6968,6 +7301,8 @@
         // The compactions the person opened, by transcript row n: {open, text, failed}. Their text is
         // fetched when first opened.
         cmp: {},
+        // The subagent reports the person opened in threads, by message id (replyBody), for the visit.
+        reports: {},
         convShow: 300,
         peek: null,
         uf: {},
@@ -7239,6 +7574,29 @@
           ? `${text ? " " : ""}<span class="onhold">${text ? "· " : ""}${held.map((q) => qchip(q.id)).join(" ")} on hold</span>`
           : "";
         if (!text) return after;
+        if (isActive(BOOK, t)) {
+          // Claude's status as any other, then what the thread waits on, each blocker as in a blocked status.
+          const own = statusParts(ownPart(t.state));
+          const blockers = blockersOf(BOOK, t);
+          const waits = text.slice(
+            ownPart(t.state).length + ACTIVE_WAITS.length,
+          );
+          const shown = full
+            ? blockers
+            : blockers.slice(
+                0,
+                (
+                  waits.match(
+                    /\[\[[^\]]+\]\]|q\d+|"[^"]*"|\bthe session [^,\s]+/g,
+                  ) || []
+                ).length,
+              );
+          const left = blockers.slice(shown.length);
+          const more = left.length
+            ? ` <span class="moreblk" title="${esc(left.map(blockerFull).join(", "))}">and ${left.length} more</span>`
+            : "";
+          return `${own.verb ? `<span class="verb" style="${verbStyle(own.verb)}">${esc(own.verb)}</span>` : ""}${inline(own.rest)}<span class="waits">; waits on ${shown.map((id) => blockerHtml(id, full, t.id)).join(" ")}${more}</span>${after}`;
+        }
         const { verb, rest } = statusParts(text);
         const v = verb
           ? `<span class="verb" style="${verbStyle(verb)}">${esc(verb)}</span>`
@@ -7346,6 +7704,228 @@
       const commandsOn = () => S.data?.commands === true;
       const isCommand = (text) => commandsOn() && /^\s*!/.test(text);
       const commandOf = (text) => text.replace(/^\s*!\s*/, "").trim();
+      // ---------------------------------------------------------------- slash commands
+      // A message that opens with the name of a slash command the session offers, such as /compact, runs in
+      // the session as if typed there; any other text that starts with / is a message. A command that would
+      // open a panel in the terminal is marked `terminal` by the hooks, always or when it has no argument:
+      // nobody at the page could answer it, so the box says so and does not run it.
+      S.slashSel = 0;
+      // The box and text whose list of commands the person closed.
+      S.slashShut = null;
+      // The commands sent from this page, by outbox id, whose output it shows; and the output closed.
+      S.slashSent = new Set();
+      S.ranShut = null;
+      // Set once this page ran a command that moves the process to another session, such as /clear.
+      S.following = false;
+      const slashList = () => S.data?.slash || [];
+      function slashOf(text) {
+        const m = /^\s*\/([\w][\w:.-]*)(?:\s+([\s\S]*))?$/.exec(text || "");
+        const cmd = m && slashList().find((c) => c.name === m[1]);
+        return cmd ? { cmd, args: (m[2] || "").trim() } : null;
+      }
+      // Why the page cannot run a command as typed, or null.
+      const slashStop = ({ cmd, args }) =>
+        cmd.name === "model" || cmd.name === "effort"
+          ? null
+          : cmd.terminal === "always"
+            ? `/${cmd.name} opens in the terminal, so the page can't run it.`
+            : cmd.terminal === "bare" && !args
+              ? `/${cmd.name} needs something after it here: alone, it opens in the terminal.`
+              : null;
+      // The commands a box's text may become while its name is typed, the closest first.
+      function slashMatches(bind, text) {
+        const m = /^\/([\w:.-]*)$/.exec(text || "");
+        if (!m || S.slashShut === `${bind} ${text}`) return [];
+        const typed = m[1].toLowerCase();
+        const rank = (c) => {
+          const n = c.name.toLowerCase();
+          return n.startsWith(typed)
+            ? 0
+            : n.split(/[:-]/).some((w) => w.startsWith(typed))
+              ? 1
+              : n.includes(typed)
+                ? 2
+                : 3;
+        };
+        return slashList()
+          .filter(
+            (c) =>
+              c.terminal !== "always" &&
+              rank(c) < 3 &&
+              c.name.toLowerCase() !== typed,
+          )
+          .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+          .slice(0, 50);
+      }
+      function slashHtml(bind, text) {
+        const found = slashMatches(bind, text);
+        const typed = slashOf(text);
+        const stop = typed && slashStop(typed);
+        const tip = typed
+          ? `<div class="tip${stop ? "" : " muted"}">${stop ? esc(stop) : `Runs <code>/${esc(typed.cmd.name)}</code> in the session${S.data?.working ? " once Claude is idle" : ""}.`}</div>`
+          : "";
+        if (!found.length && !tip) return "";
+        const sel = Math.min(S.slashSel, found.length - 1);
+        return `<div class="slashpop" data-k="slashpop">${tip}${found
+          .map(
+            (c, i) =>
+              `<button type="button" tabindex="-1" data-act="slashpick" data-bind-to="${esc(bind)}" data-v="${esc(c.name)}" aria-selected="${!typed && i === sel}"><code>/${esc(c.name)}</code><span>${esc(c.description || "")}</span></button>`,
+          )
+          .join("")}</div>`;
+      }
+      const boxText = (bind) =>
+        bind === "conv"
+          ? S.convText
+          : bind.startsWith("chat:")
+            ? S.chat[bind.slice(5)]
+            : S.compose[bind.slice(8)];
+      function setBoxText(bind, text) {
+        if (bind === "conv") S.convText = text;
+        else if (bind.startsWith("chat:")) S.chat[bind.slice(5)] = text;
+        else S.compose[bind.slice(8)] = text;
+      }
+      function pickSlash(bind, name) {
+        const text = `/${name} `;
+        setBoxText(bind, text);
+        S.slashSel = 0;
+        render();
+        const el = document.querySelector(`textarea[data-bind="${bind}"]`);
+        if (!el) return;
+        el.value = text;
+        el.focus();
+        el.setSelectionRange(text.length, text.length);
+      }
+      // The keys the list of commands takes from its box: true when it took this one.
+      function slashKey(e, bind) {
+        const text = boxText(bind) || "";
+        const found = slashMatches(bind, text);
+        if (!found.length) return false;
+        const sel = Math.min(S.slashSel, found.length - 1);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          const by = e.key === "ArrowDown" ? 1 : -1;
+          S.slashSel = (sel + by + found.length) % found.length;
+          render();
+          $('.slashpop [aria-selected="true"]')?.scrollIntoView({
+            block: "nearest",
+          });
+        } else if (e.key === "Escape") {
+          S.slashShut = `${bind} ${text}`;
+          render();
+        } else if (
+          e.key === "Tab" ||
+          // Enter runs a command typed whole, and otherwise takes the one picked out.
+          (e.key === "Enter" &&
+            !e.shiftKey &&
+            !e.isComposing &&
+            text !== "/" &&
+            !slashOf(text))
+        )
+          pickSlash(bind, found[sel].name);
+        else return false;
+        e.preventDefault();
+        return true;
+      }
+      async function runSlash(text, box) {
+        const typed = slashOf(text);
+        const stop = slashStop(typed);
+        if (stop) return toast(stop);
+        const { cmd, args } = typed;
+        // The model box runs these two: it asks first when a switch would send a grown context again.
+        if (cmd.name === "model" || cmd.name === "effort") {
+          if (!S.data?.models)
+            return toast(
+              "Reload the session's plugins to change its model here.",
+            );
+          box.clear();
+          if (!args) return openModelPick();
+          S.modelPick = { model: null, effort: null, other: "", models: [] };
+          S.modelPick[cmd.name] = args;
+          return applyModelPick();
+        }
+        if (
+          cmd.name === "exit" &&
+          !confirm(
+            `End ${S.data.name}?\n\nThe page can't start it again: run claude --resume in a terminal.`,
+          )
+        )
+          return;
+        S.sending.add(box.from);
+        box.clear();
+        render();
+        try {
+          const m = await post(`/s/${encodeURIComponent(S.sessionId)}/slash`, {
+            command: text.trim(),
+          });
+          if (m?.id !== undefined) S.slashSent.add(m.id);
+          if (cmd.name === "clear" || cmd.name === "branch") S.following = true;
+          loadSession();
+        } catch (e) {
+          box.restore();
+          toast(
+            e.status === 409
+              ? cmd.name === "exit"
+                ? "Claude is working or has background work: exit once that ends."
+                : "The session is not running, or its plugins need a reload."
+              : "Could not run the command.",
+          );
+        } finally {
+          S.sending.delete(box.from);
+          render();
+        }
+      }
+      // Goes on to the session that this page's /clear moved the process to.
+      async function followOn() {
+        for (let i = 0; i < 20 && S.following; i++) {
+          const { next } = await api(
+            `/api/s/${encodeURIComponent(S.sessionId)}/next`,
+          ).catch(() => ({}));
+          if (next) {
+            S.following = false;
+            location.href = `/s/${encodeURIComponent(next)}`;
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      // Above a message box: the command the page asked for that has not run, or runs, and what one printed.
+      const RAN_SLOW_MS = 8000;
+      function ranHtml() {
+        const d = S.data;
+        const row = (k, body, act = "") =>
+          `<div class="ranbar" data-k="${k}" role="status"><div>${body}</div>${act}</div>`;
+        const line = (c) =>
+          `<code>/${esc(c.command)}${c.args ? ` ${esc(c.args.length > 80 ? `${c.args.slice(0, 80)}…` : c.args)}` : ""}</code>`;
+        const waits = (d?.slashing || []).map((c) =>
+          row(
+            `slashing-${c.id}`,
+            `${line(c)} runs once Claude is idle. Messages you send now wait for it.`,
+          ),
+        );
+        const r = d?.ran;
+        if (!r) return waits.join("");
+        if (r.state === "running") {
+          const slow = Date.now() - r.at > RAN_SLOW_MS;
+          if (!slow) {
+            clearTimeout(S.ranTimer);
+            S.ranTimer = setTimeout(render, RAN_SLOW_MS + 100);
+          }
+          if (slow || S.slashSent.has(r.id))
+            waits.unshift(
+              row(
+                `ran-${r.id}`,
+                `${line(r)} is running.${slow && r.command !== "compact" && !d.working ? " If it opened something in the terminal, it waits for an answer there, and messages you send wait for it." : ""}`,
+              ),
+            );
+        } else if (S.slashSent.has(r.id) && S.ranShut !== r.id)
+          waits.unshift(
+            row(
+              `ran-${r.id}`,
+              `${line(r)} ${r.state === "failed" ? "did not run." : r.text ? "printed:" : "ran."}${r.text ? `<pre>${esc(r.text)}</pre>` : ""}`,
+              `<button type="button" class="linkish" data-act="ranshut" data-id="${r.id}">Close</button>`,
+            ),
+          );
+        return waits.join("");
+      }
       const loadRuns = coalesced(async () => {
         try {
           S.runs = await api(`/api/s/${encodeURIComponent(S.sessionId)}/runs`);
@@ -7356,6 +7936,10 @@
       // command, tagged as the box's messages are (a thread, a question's discussion, or null for
       // none), and the box's own send goes no further.
       function runTyped(text, tag, box) {
+        if (slashOf(text)) {
+          runSlash(text, box);
+          return true;
+        }
         if (!isCommand(text)) return false;
         runCommand(commandOf(text), tag, box);
         return true;
@@ -7622,11 +8206,17 @@
           const st = taskState(x);
           const isOpen = x.id === open;
           const threads = taskThreads(x.id);
+          // A subagent another subagent started links to that one, which the threads that wait on it watch
+          // it through.
+          const parent = x.parent
+            ? `<span>· started by</span><a class="tasklink" href="${taskHref(x.parent)}" title="${esc(`Open the background task ${x.parent}`)}"><code>${esc(x.parent)}</code></a>`
+            : "";
           const where = threads.length
-            ? `<span>· ${x.ended === undefined ? "blocks" : "for"}</span>${threads.map((t) => tchip(t.id)).join(" ")}`
-            : x.ended === undefined && !x.scheduled
-              ? '<span class="tnone">· no thread is blocked on it</span>'
-              : "";
+            ? `<span>· ${x.ended === undefined ? "blocks" : "for"}</span>${threads.map((t) => tchip(t.id)).join(" ")}${parent}`
+            : parent ||
+              (x.ended === undefined && !x.scheduled
+                ? '<span class="tnone">· no thread is blocked on it</span>'
+                : "");
           const started = x.startedAt
             ? `<span>· ${x.scheduled ? "set" : "started"} ${clock(x.startedAt)}</span>`
             : "";
@@ -7740,7 +8330,10 @@
           S.data = d;
           S.error = null;
           prune(d);
+          if (S.following && !d.running) followOn();
+          clearNotices().catch(() => {});
         } catch (e) {
+          if (S.following && e.status === 404) followOn();
           if (!S.data)
             S.error =
               e.status === 404
@@ -7848,6 +8441,15 @@
             loadSession();
           if (kinds.includes("runs")) loadRuns();
           if (kinds.includes("transcript") && S.tr.loaded) loadTranscript();
+          // What some commands print comes only with the conversation.
+          const { ran } = S.data || {};
+          if (
+            kinds.includes("transcript") &&
+            ran?.state === "done" &&
+            !ran.text &&
+            S.slashSent.has(ran.id)
+          )
+            loadSession();
         });
         es.onopen = () => {
           if (!S.sessionId) return loadList();
@@ -8237,7 +8839,7 @@
               );
             const body = mine
               ? promptBody(x.text, { skip: q.id, about: false })
-              : `<div class="prose">${mdWith(stripTagLines(x.text), x.files)}</div>`;
+              : replyBody(x);
             out.push(
               `<div class="dm${mine ? " mine" : ""}${isAnswer ? " answer" : ""}${!mine && uf.ids.has(x.id) ? " isnew" : ""}" data-mid="${x.id}"${dataUnread(unr ? [x.id] : [])}><span class="wh"><strong>${esc(whoOf(x))}</strong>${phone ? " · " : ""}${shortClock(x.at)}</span><span class="tx">${body}</span></div>`,
             );
@@ -8294,7 +8896,7 @@
         );
       }
       function discBox(q, id) {
-        return `${chatBox(q, "chat")}${filesHtml(`chat:${q.id}`)}<button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "csend")}</div>`;
+        return `${chatBox(q, "chat")}${slashHtml(`chat:${q.id}`, S.chat[q.id])}${filesHtml(`chat:${q.id}`)}<button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "csend")}</div>`;
       }
 
       function cardHtml(q) {
@@ -8349,6 +8951,43 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `<div class="ev stub${unread || isNew ? " unr" : ""}" data-k="stub-${m.id}" data-mid="${m.id}"${unread ? " data-qunread" : ""}><span>${clock(m.at)}</span><span class="evb"><i class="bul"></i><span>${mine ? "You wrote" : m.kind === "relayed" ? `A message from ${esc(m.source || "elsewhere")}` : "Claude replied"} about ${qchip(qid)}</span><button type="button" class="stubgo" data-act="goqm" data-q="${qid}" data-m="${m.id}">${esc(words)}</button></span></div>`;
       }
 
+      // A subagent's report, filed under a thread as a message from elsewhere: background work's output,
+      // which the Background view shows in full. In a thread it is folded by default to its first line,
+      // with a button that shows the whole report for the visit, and a link to its task.
+      const isReport = (m) =>
+        m.kind === "relayed" &&
+        /^(?:the subagent "|a subagent$)/.test(m.source || "");
+      function reportTask(m) {
+        const said = /^the subagent "([\s\S]*)"$/.exec(m.source || "")?.[1];
+        return said === undefined
+          ? undefined
+          : (BOOK.tasks || []).find(
+              (x) =>
+                x.kind === "subagent" && (x.description || "").trim() === said,
+            );
+      }
+      // The body of a message that is not the person's: Claude's reply section, or a message from elsewhere.
+      function replyBody(m) {
+        const text = stripTagLines(m.text);
+        if (!isReport(m))
+          return `<div class="prose">${mdWith(text, m.files)}</div>`;
+        const open = !!S.reports[m.id];
+        const task = reportTask(m);
+        const first =
+          text
+            .split("\n")
+            .map((l) => l.replace(/^[#>*\-\s`]+|[*`]+/g, "").trim())
+            .find(Boolean) || "";
+        const size =
+          text.length >= 1000
+            ? ` · ${Math.round(text.length / 1000)}k characters`
+            : "";
+        const bar = `<div class="report"><button type="button" class="btn light sm" data-act="report" data-m="${m.id}" aria-expanded="${open}">${open ? "Hide the report" : "Show the report"}</button>${task ? ` <a class="taskname" href="${taskHref(task.id)}">Its task</a>` : ""}${open ? "" : ` <span class="muted rpreview">${esc(clip(first, 160))}${size}</span>`}</div>`;
+        return open
+          ? `${bar}<div class="prose">${mdWith(text, m.files)}</div>`
+          : bar;
+      }
+
       function msgHtml(t, m, afterLine, uf) {
         const mine = m.kind === "prompt";
         const others = (m.threads || []).filter(
@@ -8374,9 +9013,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const also = parts.length
           ? `<div class="also">${parts.join(" ")}</div>`
           : "";
-        const body = mine
-          ? promptBody(m.text)
-          : `<div class="prose">${mdWith(stripTagLines(m.text), m.files)}</div>`;
+        const body = mine ? promptBody(m.text) : replyBody(m);
         if (S.phone)
           return `<div class="pm${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-k="m-${m.id}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><div class="hd"><strong>${esc(whoOf(m))}</strong> · ${clock(m.at)}</div>${body}${also}</div>`;
         return `<div class="msg${mine ? " mine" : ""}${isNew ? " isnew" : ""}" data-k="m-${m.id}" data-mid="${m.id}"${dataUnread(unr ? [m.id] : [])}><strong class="who">${esc(whoOf(m))}</strong><span class="when">${clock(m.at)}</span><div class="body">${body}${also}</div></div>`;
@@ -8549,7 +9186,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const cmd = isCommand(text);
         const empty =
           (!text.trim() && !n && !hasFiles(bind)) || (!cmd && uploading(bind));
-        return `<div class="compose${cmd ? " cmd" : ""}">${BOX_GRIP}${cmdHint(cmd)}${filesHtml(bind)}<div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="${esc(bind)}" placeholder="${commandsOn() ? "Chat in this thread, or ! to run a command…" : "Chat in this thread…"}"`, text)}${attachButton(bind)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty || (cmd && !commandOf(text)), cmd ? "Run" : n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
+        return `<div class="compose${cmd ? " cmd" : ""}">${BOX_GRIP}${slashHtml(bind, text)}${ranHtml()}${cmdHint(cmd)}${filesHtml(bind)}<div class="in"><div class="stack"><label class="sr" for="compose">Message ${esc(titleOf(t))}</label>${textBox(`id="compose" rows="1" data-bind="${esc(bind)}" placeholder="${commandsOn() ? "Chat in this thread, / for commands, ! for a shell command…" : "Chat in this thread, or / for commands…"}"`, text)}${attachButton(bind)}</div>${sendButton(`t:${t.id}`, "btn", 'data-act="send"', empty || (cmd && !commandOf(text)), cmd || slashOf(text) ? "Run" : n ? `Send ${plural(n, "answer", "answers")}` : "Send")}</div></div>`;
       }
 
       // Above a box that holds a command: what Run does.
@@ -8648,9 +9285,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           unread: unreadOf(BOOK, t).length,
           derived: derivedStatus(BOOK, t),
           // Blocked, with no question of its own waiting on the user, which comes first.
+          // An active one (isActive), which Claude works on while it waits, is not: it shows with Claude's work.
           blocked:
             waitingOn(BOOK, t.id).length === 0 &&
-            blockersOf(BOOK, t).length > 0,
+            blockersOf(BOOK, t).length > 0 &&
+            t.state === undefined,
         }));
         const hit = (r) => {
           if (!q) return true;
@@ -9032,7 +9671,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!S.tr.loaded && !items.length)
           out.push('<div class="loading">Loading the conversation…</div>');
         const text = S.convText;
-        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose${isCommand(text) ? " cmd" : ""}">${BOX_GRIP}${cmdHint(isCommand(text))}${filesHtml("conv")}<div class="in"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="${commandsOn() ? "Write to Claude, or ! to run a command…" : "Write to Claude…"}"`, text)}${attachButton("conv")}</div>${sendButton("conv", "btn", 'data-act="sendconv"', isCommand(text) ? !commandOf(text) : (!text.trim() && !hasFiles("conv")) || uploading("conv"), isCommand(text) ? "Run" : "Send")}</div></div></div>`;
+        return `<div class="conv" data-k="conv"><div class="cbar"><strong>Whole conversation</strong><span class="muted">· everything in order, including text in no thread, tool runs and notices</span><span class="sp"></span><button type="button" data-act="tools" aria-pressed="${S.tools}">Tool runs: ${S.tools ? "shown" : "folded"}</button><button type="button" data-act="notices" aria-pressed="${S.notices}">Notices: ${S.notices ? "shown" : "hidden"}</button></div><div class="scroll" id="flow" data-k="flow-conv"><div class="cflow">${out.join("")}</div></div><div class="compose${isCommand(text) ? " cmd" : ""}">${BOX_GRIP}${slashHtml("conv", text)}${ranHtml()}${cmdHint(isCommand(text))}${filesHtml("conv")}<div class="in"><div class="stack">${textBox(`id="compose-conv" rows="1" data-bind="conv" aria-label="Message to Claude" placeholder="${commandsOn() ? "Write to Claude, / for commands, ! for a shell command…" : "Write to Claude, or / for commands…"}"`, text)}${attachButton("conv")}</div>${sendButton("conv", "btn", 'data-act="sendconv"', isCommand(text) ? !commandOf(text) : (!text.trim() && !hasFiles("conv")) || uploading("conv"), isCommand(text) || slashOf(text) ? "Run" : "Send")}</div></div></div>`;
       }
 
       // ---------------------------------------------------------------- the pages
@@ -9051,8 +9690,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       };
       const themeNow = () => document.documentElement.dataset.theme || "auto";
       function setTheme(t) {
-        if (t === "auto") delete document.documentElement.dataset.theme;
-        else document.documentElement.dataset.theme = t;
+        applyTheme(t);
         try {
           if (t === "auto") localStorage.removeItem("threads-theme");
           else localStorage.setItem("threads-theme", t);
@@ -9062,6 +9700,183 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const t = themeNow();
         const next = THEMES[(THEMES.indexOf(t) + 1) % THEMES.length];
         return `<button type="button" class="themebtn" data-act="theme" data-v="${next}" title="Theme: ${THEME_WORDS[t]}. Click for ${THEME_WORDS[next]}." aria-label="Theme: ${THEME_WORDS[t]}">${THEME_ICONS[t]}</button>`;
+      }
+
+      // ---------------------------------------------------------------- notifications
+      // Each browser is notified on its own, by Web Push, which reaches it with no page open: the button
+      // subscribes this browser with its push service and tells the server the endpoint. The server
+      // pushes when a question starts waiting or Claude finishes, and sw.js shows what it was.
+      const BELL = {
+        on: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0" fill="none"/></svg>',
+        off: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>',
+      };
+      const NOTICE_WORDS = {
+        question: "A question starts waiting on you",
+        finished: "Claude finishes, with no background work left",
+      };
+      // This browser's subscription as the server knows it ({kinds, error}), or null while it has none.
+      S.bell = null;
+      // The box, while it is open: {kinds, busy}.
+      S.bellBox = null;
+      // Why this browser cannot be notified, in words for the box; null when it can.
+      function bellBar() {
+        if (!window.isSecureContext)
+          return "Browsers allow notifications only on a page served over HTTPS, or opened at localhost on this computer.";
+        const apple =
+          /iPhone|iPad/.test(navigator.userAgent) ||
+          (/Macintosh/.test(navigator.userAgent) &&
+            navigator.maxTouchPoints > 1);
+        if (!("serviceWorker" in navigator) || !("PushManager" in window))
+          return apple && !navigator.standalone
+            ? "On an iPhone or iPad, add this page to the Home Screen first: press Share, then Add to Home Screen. Then open it from there and press the bell again."
+            : "This browser cannot be notified by a page, or not in a private window.";
+        if (Notification.permission === "denied")
+          return "This browser blocks notifications from this page. Allow them in the browser's settings for this site, then load the page again.";
+        return null;
+      }
+      const bellSub = async () =>
+        (await navigator.serviceWorker?.getRegistration("/"))?.pushManager
+          ?.getSubscription()
+          .catch(() => null);
+      async function loadBell() {
+        try {
+          const sub = await bellSub();
+          S.bell =
+            sub && Notification.permission === "granted"
+              ? await post("/api/push/state", { endpoint: sub.endpoint })
+              : null;
+        } catch {
+          return;
+        }
+        render();
+      }
+      function bellHtml() {
+        const words = S.bell
+          ? "Notifications are on in this browser"
+          : "Notifications are off in this browser";
+        return `<button type="button" class="themebtn${S.bell ? " on" : ""}" data-act="bell" title="${words}" aria-label="${words}">${S.bell ? BELL.on : BELL.off}</button>`;
+      }
+      function renderBell() {
+        const host = $("#bellbox");
+        const box = S.bellBox;
+        if (!box) {
+          if (host.firstChild) host.replaceChildren();
+          return;
+        }
+        const bar = bellBar();
+        const off = box.busy ? ' aria-disabled="true"' : "";
+        const kinds = Object.entries(NOTICE_WORDS)
+          .map(
+            ([k, words]) =>
+              `<label class="check"><input type="checkbox" data-act="bellkind" data-v="${k}"${box.kinds.includes(k) ? " checked" : ""}>${words}</label>`,
+          )
+          .join("");
+        const body = bar
+          ? `<p>${esc(bar)}</p>`
+          : `<p class="muted">Notify me in this browser, even while the page is closed, when:</p>${kinds}${S.bell?.error ? `<p class="muted">The last push failed. ${esc(S.bell.error)}.</p>` : ""}`;
+        const btns = bar
+          ? '<button type="button" class="btn" data-act="bellclose">Close</button>'
+          : S.bell
+            ? `<button type="button" class="btn light" data-act="belloff"${off}>Turn off</button><button type="button" class="btn light" data-act="belltest"${off}>Send a test</button><button type="button" class="btn" data-act="bellclose">Done</button>`
+            : `<button type="button" class="btn light" data-act="bellclose">Cancel</button><button type="button" class="btn" data-act="bellon"${box.busy || !box.kinds.length ? ' aria-disabled="true"' : ""}>${box.busy ? "Turning on…" : "Turn on"}</button>`;
+        morph(
+          host,
+          `<div class="dpback" data-act="bellclose"></div><div class="askpop" role="dialog" aria-label="Notifications" aria-modal="true"><h2>Notifications</h2>${body}<div class="askbtns">${btns}</div></div>`,
+        );
+      }
+      const keyBytes = (text) =>
+        Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) =>
+          c.charCodeAt(0),
+        );
+      async function bellOn() {
+        const { kinds } = S.bellBox;
+        // Asked first, in the press itself, as Safari wants it.
+        if ((await Notification.requestPermission()) !== "granted") return;
+        const { key } = await api("/api/push/key");
+        await navigator.serviceWorker.register("/sw.js");
+        const { pushManager } = await navigator.serviceWorker.ready;
+        const wanted = keyBytes(key);
+        let sub = await pushManager.getSubscription();
+        const has = new Uint8Array(sub?.options?.applicationServerKey || []);
+        // A subscription made with another key of the server's takes none of its pushes.
+        if (sub && String(has) !== String(wanted)) {
+          await sub.unsubscribe();
+          sub = null;
+        }
+        sub ||= await pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: wanted,
+        });
+        S.bell = await post("/api/push/subscribe", {
+          endpoint: sub.endpoint,
+          kinds,
+        });
+      }
+      async function bellOff() {
+        const sub = await bellSub();
+        if (sub) {
+          await post("/api/push/unsubscribe", { endpoint: sub.endpoint });
+          await sub.unsubscribe();
+        }
+        S.bell = null;
+        S.bellBox = null;
+      }
+      async function bellTest() {
+        const sub = await bellSub();
+        S.bell = await post("/api/push/test", { endpoint: sub.endpoint });
+        if (S.bell && !S.bell.error)
+          toast("Sent a test. It should show in a moment.");
+      }
+      // Runs one of these with the box's buttons held, and says so when it fails.
+      async function withBell(act, failed) {
+        if (!S.bellBox || S.bellBox.busy) return;
+        S.bellBox.busy = true;
+        render();
+        try {
+          await act();
+        } catch (e) {
+          toast(`${failed}${e?.message ? ` (${e.message})` : ""}`);
+        }
+        if (S.bellBox) S.bellBox.busy = false;
+        render();
+      }
+      async function bellKind(kind, on) {
+        const box = S.bellBox;
+        box.kinds = Object.keys(NOTICE_WORDS).filter((k) =>
+          k === kind ? on : box.kinds.includes(k),
+        );
+        render();
+        if (!S.bell) return;
+        try {
+          S.bell = await post("/api/push/subscribe", {
+            endpoint: (await bellSub()).endpoint,
+            kinds: box.kinds,
+          });
+        } catch {
+          toast("Could not save that.");
+        }
+        render();
+      }
+      // Takes away the notifications that are old news once the page shows the session: that Claude
+      // finished, and each question that waits no more.
+      async function clearNotices() {
+        if (!S.bell || !S.data || document.hidden) return;
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        for (const n of (await reg?.getNotifications?.()) || []) {
+          const { kind, session, question } = n.data || {};
+          if (session !== S.sessionId) continue;
+          if (
+            kind === "finished" ||
+            !(S.data.book.questions || []).some(
+              (q) =>
+                q.id === question &&
+                q.status === "open" &&
+                q.sent == null &&
+                q.hold == null,
+            )
+          )
+            n.close();
+        }
       }
       // Opens the graph of the threads and what they wait on: with its name on a desk, as an icon
       // beside the theme's on a phone.
@@ -9094,6 +9909,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       // the session loaded is older than its folder holds now, the button that reloads them, in its header
       // and in its row of the list of sessions alike. A session that named no version shows the button alone.
       function versionHtml(s) {
+        return modelHtml(s) + pluginVersionHtml(s) + restartHtml(s);
+      }
+      function pluginVersionHtml(s) {
         const button = reloadHtml(s);
         if (!s.version) return button;
         if (!s.versionBehind)
@@ -9101,6 +9919,66 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         // Beside the button, the version in the warning colour says enough; alone it says what to do.
         // Without the button (hooks too old to reload from here), it says how to bring it up to date.
         return `<span class="svline"><span class="sver behind" title="This session runs an older threads than the server.">threads ${esc(s.version)}${button ? "" : " · run /reload-plugins in it"}</span>${button}</span>`;
+      }
+
+      // How long the page says Restarting… after it asked for a restart, until the session's record says
+      // more; and how long a restart that waits for its session to exit is shown as one under way.
+      const RESTART_ASK_MS = 15_000;
+      const RESTART_WAIT_MS = 600_000;
+      // The Claude Code a running session runs, when a newer one is installed, with the button that restarts
+      // the session on it; and how the session's last restart from the page went. The session comes back
+      // in a detached tmux session, which the person reaches with `tmux attach -t <name>`.
+      function restartHtml(s) {
+        const r = s.restart;
+        const asked = S.restartAsked[s.session];
+        if (
+          s.restarting ||
+          (asked !== undefined && Date.now() - asked < RESTART_ASK_MS) ||
+          (r?.state === "waiting" && Date.now() - r.at * 1000 < RESTART_WAIT_MS)
+        )
+          return `<span class="sreload pending" role="status" title="The session restarts once its turn ends">Restarting…</span>`;
+        let note = "";
+        if (r?.state === "failed")
+          note = `<span class="sver behind" title="${esc(r.error || "")}">Restart failed: ${esc(r.error || "")}</span>`;
+        else if (r?.state === "started" && s.running)
+          note = `<span class="sver" title="Attach to its terminal with: tmux attach -t ${esc(r.tmux)}">in tmux ${esc(r.tmux)}</span>`;
+        if (!s.running || !s.claudeBehind) return note;
+        const version = `<span class="sver behind" title="Claude Code ${esc(s.claudeInstalled)} is installed${s.restarts ? "" : ": reload this session's plugins to restart it from here"}">Claude Code ${esc(s.claude)}</span>`;
+        if (!s.restarts) return note + version;
+        const busy = s.working || s.background?.length;
+        return `${note}<span class="svline">${version}<button type="button" class="sreload behind" data-act="restart" data-s="${esc(s.session)}"${busy ? ' aria-disabled="true"' : ""} title="${busy ? "Restart once Claude's turn and background work end" : `Restart this session on Claude Code ${esc(s.claudeInstalled)}: it resumes in a detached tmux session`}">Restart</button></span>`;
+      }
+      async function askRestart(session) {
+        const s =
+          S.data?.session === session
+            ? S.data
+            : (S.list || []).find((x) => x.session === session);
+        if (!s) return;
+        if (s.working || s.background?.length) {
+          toast(
+            "Restart the session once Claude's turn and background work end.",
+          );
+          return;
+        }
+        if (
+          !confirm(
+            `Restart ${s.name} on Claude Code ${s.claudeInstalled}?\n\nClaude Code exits in its terminal, and the session resumes in a detached tmux session, which you can reach with tmux attach.`,
+          )
+        )
+          return;
+        S.restartAsked[session] = Date.now();
+        render();
+        try {
+          await post(`/s/${encodeURIComponent(session)}/restart`, {});
+        } catch (e) {
+          delete S.restartAsked[session];
+          toast(
+            e?.status === 409
+              ? "The session can't restart now: it is not running, Claude is working, or its plugins need a reload."
+              : "Could not ask the session to restart.",
+          );
+          render();
+        }
       }
 
       // How long the page waits, after a reload it asked for was taken, for the session to name a new
@@ -9175,10 +10053,137 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
       }
 
+      // The models the box offers by alias, as Claude Code's /model takes them; another, by its full id, goes
+      // in the box's field. The effort levels /effort takes.
+      const MODEL_ALIASES = ["opus", "fable", "sonnet", "haiku"];
+      const EFFORTS = ["auto", "low", "medium", "high", "xhigh", "max"];
+      // A model change asks first once the context is at least this many times its size at the session's
+      // first request: the change sends it all again uncached.
+      const CACHE_WARN_RATIO = 2;
+      // A model id as people say it: claude-opus-5-6 as Opus 5.6, with a [1m] suffix kept.
+      function modelName(id) {
+        const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[1m\])?$/.exec(
+          id || "",
+        );
+        if (!m) return id || "";
+        return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}${m[4] ? " (1M)" : ""}`;
+      }
+      // The model and effort a running session runs, as its hooks noted them: in its header a button
+      // that opens the box to change them, where its hooks run the page's /model and /effort; in the list
+      // of sessions, text. A choice not yet run shows after an arrow.
+      function modelHtml(s) {
+        if (!s.running || !s.model) return "";
+        const now = `${esc(modelName(s.model))}${s.effort ? ` · ${esc(s.effort)}` : ""}`;
+        const choosing = S.data?.session === s.session ? s.choosing || [] : [];
+        const model = choosing.filter((c) => c.command === "model").at(-1);
+        const effort = choosing.filter((c) => c.command === "effort").at(-1);
+        const to = [model && model.args, effort && effort.args]
+          .filter(Boolean)
+          .join(" · ");
+        const pending = to
+          ? ` <span class="to">→ ${esc(to)} when idle</span>`
+          : "";
+        const inHeader =
+          S.data?.session === s.session && S.sessionId === s.session;
+        if (!inHeader || !s.models)
+          return `<span class="smodel" title="The model and effort this session runs">${now}${pending}</span>`;
+        return `<button type="button" class="smodel" data-act="modelpick" title="Change this session's model or effort">${now}${pending}</button>`;
+      }
+      function openModelPick() {
+        const d = S.data;
+        if (!d) return;
+        S.modelPick = { model: null, effort: null, other: "", models: null };
+        render();
+        // The exact models, from Claude Code's cached catalog and the transcripts, which the server finds.
+        fetch("/api/models")
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => [])
+          .then((models) => {
+            if (!S.modelPick) return;
+            S.modelPick.models = Array.isArray(models) ? models : [];
+            render();
+          });
+      }
+      function renderModelPick() {
+        const host = $("#modelpick");
+        if (!host) return;
+        const p = S.modelPick;
+        const d = S.data;
+        if (!p || !d) {
+          if (host.firstChild) host.replaceChildren();
+          return;
+        }
+        const models = MODEL_ALIASES.map(
+          (a) =>
+            `<button type="button" data-act="pickmodel" data-v="${a}" aria-pressed="${p.model === a}">${a[0].toUpperCase()}${a.slice(1)}</button>`,
+        ).join("");
+        const exact = (p.models || [])
+          .map(
+            (m) =>
+              `<button type="button" data-act="pickmodel" data-v="${esc(m.id)}" aria-pressed="${p.model === m.id}" title="${esc(m.id)}">${esc(m.name || modelName(m.id))}</button>`,
+          )
+          .join("");
+        // The levels the model picked takes, where the catalog names them.
+        const takes = (p.models || []).find((m) => m.id === p.model)?.efforts;
+        const efforts = EFFORTS.map((e) => {
+          const off = takes && e !== "auto" && !takes.includes(e);
+          return `<button type="button" data-act="pickeffort" data-v="${e}" aria-pressed="${p.effort === e}"${off ? ` aria-disabled="true" title="${esc(modelName(p.model))} does not take this effort"` : ""}>${e}</button>`;
+        }).join("");
+        const c = d.context;
+        const grown = c && c.start ? c.now / c.start : 0;
+        const size = c
+          ? `<p class="muted">The context is ${tokens(c.now)} tokens, ${grown >= 1.05 ? `${grown.toFixed(1)}× ` : ""}its ${tokens(c.start)} at the session's first request.</p>`
+          : "";
+        const chosen = p.model || p.other.trim() || p.effort;
+        morph(
+          host,
+          `<div class="dpback" data-act="pickcancel"></div><div class="askpop" role="dialog" aria-label="Model and effort" aria-modal="true"><h2>Model and effort</h2><p class="muted">Now ${esc(modelName(d.model))}${d.effort ? ` at ${esc(d.effort)} effort` : ""}. A change runs <code>/model</code> or <code>/effort</code> in the session once it is idle, as if typed there, so it also becomes your default for new sessions.</p>${size}<h3>Model</h3><div class="pickrow">${models}</div>${p.models === null ? '<p class="muted">Looking for exact versions…</p>' : exact ? `<h3>Exact version</h3><div class="pickrow">${exact}</div>` : ""}<div class="pickrow"><input type="text" data-bind="pickother" aria-label="Another model, by its full id" placeholder="Another, by its full id" value="${esc(p.other)}" autocomplete="off" spellcheck="false"></div><h3>Effort</h3><div class="pickrow">${efforts}</div><div class="askbtns"><button type="button" class="btn light" data-act="pickcancel">Cancel</button><button type="button" class="btn" data-act="pickapply"${chosen ? "" : ' aria-disabled="true"'}>Apply</button></div></div>`,
+        );
+      }
+      // Tokens as 46k or 1.2M.
+      function tokens(n) {
+        return n >= 1e6
+          ? `${(n / 1e6).toFixed(1)}M`
+          : `${Math.round(n / 1000)}k`;
+      }
+      async function applyModelPick() {
+        const p = S.modelPick;
+        const d = S.data;
+        if (!p || !d) return;
+        const model = p.other.trim() || p.model;
+        const c = d.context;
+        if (
+          model &&
+          c &&
+          c.start &&
+          c.now >= CACHE_WARN_RATIO * c.start &&
+          !confirm(
+            `Switch ${d.name} to ${model}?\n\nThe context is ${tokens(c.now)} tokens, ${(c.now / c.start).toFixed(1)}× its ${tokens(c.start)} at the session's first request. Switching models loses the prompt cache, so the next request sends all of it again uncached.`,
+          )
+        )
+          return;
+        S.modelPick = null;
+        render();
+        const session = encodeURIComponent(S.sessionId);
+        try {
+          if (model) await post(`/s/${session}/model`, { model });
+          if (p.effort)
+            await post(`/s/${session}/effort`, { effort: p.effort });
+        } catch (e) {
+          toast(
+            e?.status === 400
+              ? "That is not a model name Claude Code takes."
+              : e?.status === 409
+                ? "The session can't change its model now: it is not running, or its plugins need a reload."
+                : "Could not ask the session to change its model.",
+          );
+        }
+      }
+
       function desktopPage() {
         const d = S.data;
         const meta = [d.cwd, startedText()].filter(Boolean).join(" · ");
-        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs && !S.route.tasks}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}<button type="button" data-act="view" data-v="tasks" aria-pressed="${S.route.tasks}">Background${runningTasks().length ? ` · ${runningTasks().length}` : ""}</button></div><div class="hright">${workingHtml()}${themeHtml()}</div></header>`;
+        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs && !S.route.tasks}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}<button type="button" data-act="view" data-v="tasks" aria-pressed="${S.route.tasks}">Background${runningTasks().length ? ` · ${runningTasks().length}` : ""}</button></div><div class="hright">${workingHtml()}${bellHtml()}${themeHtml()}</div></header>`;
         if (S.route.conv)
           return `<div class="shell" data-k="shell">${header}${convHtml()}</div>`;
         if (S.route.runs)
@@ -9192,11 +10197,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 
       function entryPage() {
         const rows = S.list;
-        const head = `<header class="hdr"><div class="left"><a class="logo" href="/">${LOGO}<span>threads</span></a></div>${themeHtml()}</header>`;
+        const head = `<header class="hdr"><div class="left"><a class="logo" href="/">${LOGO}<span>threads</span></a></div><div class="hright">${bellHtml()}${themeHtml()}</div></header>`;
         let body;
         if (rows === null) body = '<div class="loading">Loading…</div>';
         else if (!rows.length)
-          body = `<div class="stable"><div class="empty">${S.error ? esc(S.error) : "No session has threads yet."}</div></div>`;
+          body = `<div class="stable"><div class="empty">${S.error ? esc(S.error) : "No session is running, and none has threads yet."}</div></div>`;
         else
           body = `<div class="stable"><div class="sthead"><span class="c1">Session</span><span class="c2">State</span><span class="c3">Waits on you</span><span class="c4">Unread threads</span></div>${rows
             .map(
@@ -9210,7 +10215,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function sessionPage() {
         if (!S.data)
           return S.error
-            ? `<div class="entry" data-k="entry"><header class="hdr"><div class="left"><a class="logo" href="/">${LOGO}<span>threads</span></a></div>${themeHtml()}</header><main><h1>Session</h1><p class="muted">${esc(S.error)}</p><p><a href="/">All sessions</a></p></main></div>`
+            ? `<div class="entry" data-k="entry"><header class="hdr"><div class="left"><a class="logo" href="/">${LOGO}<span>threads</span></a></div><div class="hright">${bellHtml()}${themeHtml()}</div></header><main><h1>Session</h1><p class="muted">${esc(S.error)}</p><p><a href="/">All sessions</a></p></main></div>`
             : '<div class="loading">Loading…</div>';
         return S.phone ? phonePage() : desktopPage();
       }
@@ -9228,7 +10233,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function phoneInbox() {
         const d = S.data;
         const groups = listHtml(null);
-        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${themeHtml()}</span></div><div class="psess"><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div></div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}<a class="more" href="#/tasks" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Background work${runningTasks().length ? ` · ${runningTasks().length} running` : ""} →</a></div>${listFoot()}</div>`;
+        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${bellHtml()}${themeHtml()}</span></div><div class="psess"><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div></div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}<a class="more" href="#/tasks" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Background work${runningTasks().length ? ` · ${runningTasks().length} running` : ""} →</a></div>${listFoot()}</div>`;
       }
 
       function phoneThread(t) {
@@ -9262,7 +10267,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const body =
           tab === "q"
             ? `<div class="scroll" id="flow" data-k="qtab">${note ? `<div class="cnote">${esc(note)}</div>` : ""}<div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}" style="overflow:visible">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${noteHtml(q, view, true)}</div></div></div><div class="sendbar"><span class="aline">${esc(answerLine(q))}</span>${send}</div>`
-            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div>${chatBox(q, "chatbar")}${filesHtml(`chat:${q.id}`)}<label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "btn")}</div>`;
+            : `<div class="scroll disc" data-disc="${q.id}" data-k="dtab">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div>${chatBox(q, "chatbar")}${slashHtml(`chat:${q.id}`, S.chat[q.id])}${filesHtml(`chat:${q.id}`)}<label class="sr" for="chat-${q.id}-p">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}-p" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "btn")}</div>`;
         return `<div class="ph qscreen" data-k="ph-q" style="--sbg:${st.sbg};--sfg:${st.sfg}"><header class="qhead"><a class="back" href="#/t/${esc(t.id)}">${BACK}${GLYPH_T}${esc(t.id)}</a><span class="row2"><span><span class="qn" style="display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-weight:500;color:var(--ox)">${GLYPH_Q}${qnum(q)}</span> · asked ${clock(q.askedAt)}</span><span class="slabel" style="text-align:right">${esc(st.label)}</span></span><div class="tabs" role="group" aria-label="Show"><button type="button" data-act="tab" data-v="q" aria-pressed="${tab === "q"}">Question</button><button type="button" data-act="tab" data-v="d" aria-pressed="${tab === "d"}">Discussion${disc.unread ? ` · <span class="new">${disc.unread} new</span>` : ""}</button></div></header>${body}</div>`;
       }
 
@@ -9555,8 +10560,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         prepare();
         const root = $("#app");
         morph(root, S.sessionId ? sessionPage() : entryPage());
-        document.title =
-          S.sessionId && S.data ? `${S.data.name} · threads` : "threads";
+        // The questions that wait on the person lead the tab's title: the session's, or every running one's.
+        const waits = S.sessionId
+          ? S.data?.waiting || 0
+          : (S.list || []).reduce((n, s) => n + (s.running ? s.waiting : 0), 0);
+        document.title = `${waits ? `(${waits}) ` : ""}${S.sessionId && S.data ? `${S.data.name} · ` : ""}threads`;
         afterRender();
       }
       // A text box grows with its words, up to 40% of the window, then scrolls. It is sized again after
@@ -9590,6 +10598,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         renderDiffPop();
         renderShared();
         renderCmdAsk();
+        renderModelPick();
+        renderBell();
         renderNewThread();
         scrollRuns();
         measureCharts();
@@ -10432,7 +11442,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             break;
           case "shared":
             e.preventDefault();
-            openShared(el.dataset.path ?? "");
+            openShared(
+              el.dataset.path ?? "",
+              el.dataset.line ? Number(el.dataset.line) : undefined,
+            );
             break;
           case "sharedclose":
             closeShared(false);
@@ -10471,6 +11484,74 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "cmdcancel":
             S.ask = null;
             render();
+            break;
+          case "modelpick":
+            openModelPick();
+            break;
+          case "bell":
+            S.bellBox = {
+              kinds: S.bell ? S.bell.kinds : Object.keys(NOTICE_WORDS),
+              busy: false,
+            };
+            render();
+            loadBell();
+            break;
+          case "bellclose":
+            S.bellBox = null;
+            render();
+            break;
+          case "bellkind":
+            bellKind(el.dataset.v, el.checked);
+            break;
+          case "bellon":
+            if (el.getAttribute("aria-disabled") !== "true")
+              withBell(bellOn, "Could not turn on notifications");
+            break;
+          case "belloff":
+            withBell(bellOff, "Could not turn off notifications");
+            break;
+          case "belltest":
+            withBell(bellTest, "Could not send a test");
+            break;
+          case "pickcancel":
+            S.modelPick = null;
+            render();
+            break;
+          case "pickmodel":
+            if (S.modelPick) {
+              S.modelPick.model =
+                S.modelPick.model === el.dataset.v ? null : el.dataset.v;
+              S.modelPick.other = "";
+              // An effort the model picked does not take is picked no more.
+              const takes = (S.modelPick.models || []).find(
+                (m) => m.id === S.modelPick.model,
+              )?.efforts;
+              if (
+                takes &&
+                S.modelPick.effort &&
+                S.modelPick.effort !== "auto" &&
+                !takes.includes(S.modelPick.effort)
+              )
+                S.modelPick.effort = null;
+              render();
+            }
+            break;
+          case "pickeffort":
+            if (S.modelPick && el.getAttribute("aria-disabled") !== "true") {
+              S.modelPick.effort =
+                S.modelPick.effort === el.dataset.v ? null : el.dataset.v;
+              render();
+            }
+            break;
+          case "slashpick":
+            pickSlash(el.dataset.bindTo, el.dataset.v);
+            break;
+          case "ranshut":
+            S.ranShut = +el.dataset.id;
+            render();
+            break;
+          case "pickapply":
+            if (el.getAttribute("aria-disabled") !== "true") applyModelPick();
             break;
           case "newthread":
             openNewThread();
@@ -10613,6 +11694,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             e.preventDefault();
             askReload(el.dataset.s);
             break;
+          case "restart":
+            e.preventDefault();
+            askRestart(el.dataset.s);
+            break;
           case "chat":
             if (el.getAttribute("aria-disabled") !== "true")
               sendChat(el.dataset.q);
@@ -10623,6 +11708,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             break;
           case "compaction":
             toggleCompaction(Number(el.dataset.n));
+            break;
+          case "report":
+            S.reports[el.dataset.m] = !S.reports[el.dataset.m];
+            render();
             break;
           case "notices":
             S.notices = !S.notices;
@@ -10689,7 +11778,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         else if (kind === "newthread" && S.newThread)
           S.newThread.text = el.value;
         else if (kind === "chat") S.chat[id] = el.value;
-        else if (kind === "dagage" && S.dag) {
+        else if (kind === "pickother" && S.modelPick) {
+          // A model typed by its id takes the place of an alias picked.
+          S.modelPick.other = el.value;
+          if (el.value.trim()) S.modelPick.model = null;
+        } else if (kind === "dagage" && S.dag) {
           S.dag.age = +el.value;
           S.dag.hl = null;
         } else if (kind === "note") {
@@ -10718,6 +11811,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         if (e.key === "Escape" && S.ask) {
           S.ask = null;
+          return render();
+        }
+        if (e.key === "Escape" && S.bellBox) {
+          S.bellBox = null;
+          render();
+          return;
+        }
+        if (e.key === "Escape" && S.modelPick) {
+          S.modelPick = null;
           return render();
         }
         if (e.key === "Escape" && S.newThread) {
@@ -10753,6 +11855,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           return;
         }
         const b = el.dataset?.bind || "";
+        if (/^(conv$|chat:|compose:)/.test(b) && slashKey(e, b)) return;
         // Every message box sends on Enter, as Claude Code's prompt does, and starts a new line on
         // Shift-Enter. On a touch screen, whose keyboard has no Shift-Enter, Enter starts a new line and
         // the Send button sends. Ctrl-Enter or Cmd-Enter sends on either. An answer's note waits for
@@ -10921,6 +12024,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       if (S.sessionId) loadSession();
       else loadList();
       connect();
+      loadBell();
+      // A notification pressed while this page shows its session.
+      navigator.serviceWorker?.addEventListener("message", (e) => {
+        if (typeof e.data?.go === "string" && e.data.go) go(e.data.go);
+      });
+      document.addEventListener("visibilitychange", () =>
+        clearNotices().catch(() => {}),
+      );
       setInterval(() => {
         if (!document.hidden && !S.peek) render();
       }, 60000);
