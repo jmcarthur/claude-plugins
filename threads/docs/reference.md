@@ -594,10 +594,10 @@ server already runs).
   the version it runs (it was updated or removed; a manifest unreadable for a
   moment is read again a second later), it exits, and a session's next check
   starts a server from that session's own copy.
-- Each session's hooks write the plugin version they loaded to the store. A
-  session's header shows it as `threads <version>`, in the warning colour while
-  the session runs a version older than the server's, and then the entry page's
-  list marks its row too. A session that wrote no version shows none.
+- Each session's hooks write the plugin version they loaded to the store. The
+  box behind the session's name shows it. While the session runs a version older
+  than the server's, a mark says so on its row in the entry page's list and in
+  its header. A session that wrote no version shows none.
 - The hooks also write the versions of the plugins the session loaded from the
   marketplace folder threads sits in (`plugins:<session id>` in the store):
   threads, and each plugin that the `marketplace.json` in the folder above
@@ -607,57 +607,56 @@ server already runs).
   beside it, so only its own version counts. The list covers every plugin the
   marketplace lists, whether or not the session enabled it.
 - While a running session's threads is behind the server's, or another plugin it
-  loaded is older than its folder holds now, a **Reload plugins** button follows
-  the version, naming those plugins in its tooltip, in the box behind its row's
-  mark on the entry page and in the session's header, when the session's hooks
-  say they run a reload the page asks for (`reloads:<session id>` in the store);
-  a session whose hooks do not say so gets `run /reload-plugins in it` instead.
-  The button runs `/reload-plugins` in the session as if typed there: at once
-  while the session is idle, and once the turn ends while Claude works. Until
-  then the button reads _Reloading when idle…_; a second press asks for nothing
-  more. The messages you send meanwhile wait in the queue until the reload has
-  run, so the reloaded hooks take them in. A `/reload-plugins` typed in the
-  terminal holds nothing back: Claude Code queues it until the session is idle
-  without telling any hook, so the page's messages go in under the hooks that
-  run until then.
+  loaded is older than its folder holds now, the box behind its mark names those
+  plugins, with a **Reload plugins** button when the session's hooks say they
+  run a reload the page asks for (`reloads:<session id>` in the store); a
+  session whose hooks do not say so is told to run `/reload-plugins` in its
+  terminal. The button runs `/reload-plugins` in the session as if typed there:
+  at once while the session is idle, and once the turn ends while Claude works.
+  Until then the button reads _Reloading when idle…_; a second press asks for
+  nothing more. The messages you send meanwhile wait in the queue until the
+  reload has run, so the reloaded hooks take them in. A `/reload-plugins` typed
+  in the terminal holds nothing back: Claude Code queues it until the session is
+  idle without telling any hook, so the page's messages go in under the hooks
+  that run until then.
 - A running session shows the model and effort it runs, as its hooks note them
   (`model:<session id>` in the store): the model as the session starts, and both
-  from each request of the main conversation. In the session's header it is a
-  button, when its hooks say they run the page's choice (`models:<session id>`),
-  that opens a box to pick a model (Opus, Fable, Sonnet, Haiku, an exact
-  version, or another by its full id) and an effort (`auto`, `low`, `medium`,
-  `high`, `xhigh`, `max`). Apply runs `/model <name>` and `/effort <level>` in
-  the session as if typed there, so each also becomes your default for new
-  sessions: at once while the session is idle, and once the turn ends while
-  Claude works. Until then the header shows the choice after an arrow, and the
-  messages you send meanwhile wait for it. The box shows the context's size now
-  and at the session's first request, from its transcript: each the prompt
-  tokens of a main-conversation response and its output tokens, which the next
-  request sends again. Switching models loses the prompt cache, so once the
-  context is at least twice its size at the first request, Apply asks before it
-  changes the model. In a session with a conversation on another model, Claude
-  Code asks in the terminal whether to switch (as of 2.1.354); the session's
-  hooks answer yes for the model the page asked for while its `/model` runs (a
-  `PreModelSwitch` hook), so the switch needs nobody at the terminal. A `/model`
-  typed in the terminal still asks.
+  from each request of the main conversation. In the box behind the session's
+  name it is a button, when its hooks say they run the page's choice
+  (`models:<session id>`), that opens a box to pick a model (Opus, Fable,
+  Sonnet, Haiku, an exact version, or another by its full id) and an effort
+  (`auto`, `low`, `medium`, `high`, `xhigh`, `max`). Apply runs `/model <name>`
+  and `/effort <level>` in the session as if typed there, so each also becomes
+  your default for new sessions: at once while the session is idle, and once the
+  turn ends while Claude works. Until then the box shows the choice after an
+  arrow, and the messages you send meanwhile wait for it. The box shows the
+  context's size now and at the session's first request, from its transcript:
+  each the prompt tokens of a main-conversation response and its output tokens,
+  which the next request sends again. Switching models loses the prompt cache,
+  so once the context is at least twice its size at the first request, Apply
+  asks before it changes the model. In a session with a conversation on another
+  model, Claude Code asks in the terminal whether to switch (as of 2.1.354); the
+  session's hooks answer yes for the model the page asked for while its `/model`
+  runs (a `PreModelSwitch` hook), so the switch needs nobody at the terminal. A
+  `/model` typed in the terminal still asks.
 - A running session that runs an older Claude Code than the one installed now
-  shows `Claude Code <version>` in the warning colour, with a **Restart**
-  button, in the box behind its row's mark on the entry page and in its header.
-  The version it runs comes from Claude Code's registry of its processes; the
-  one installed is the versioned file that `claude` on the server's `PATH` links
-  to, as Claude Code's own installer lays it out, so another install shows no
-  button. The button shows only when the session's hooks say they restart it
-  (`restarts:<session id>` in the store), and it works only while the session is
-  idle and has no background work, since ending the process would end them.
-  After you confirm, the hooks run `threads-server relaunch`, then `/exit`:
-  `relaunch` reads the session's Claude Code process (its command line,
-  environment and working folder, from `/proc`, so it works on Linux), waits for
-  it to exit, then starts `claude --resume <session id>` with the same flags in
-  a detached tmux session named after the session. Reach its terminal with
-  `tmux attach -t <name>`. The terminal the session ran in is left at its shell.
-  Until the session comes back the page shows _Restarting…_, then
-  `in tmux <name>`, or `Restart failed:` and why, for a day. Messages you send
-  meanwhile wait in the queue for the restarted session.
+  has a mark on its row on the entry page and in its header. The box behind it
+  names both versions, with a **Restart** button. The version it runs comes from
+  Claude Code's registry of its processes; the one installed is the versioned
+  file that `claude` on the server's `PATH` links to, as Claude Code's own
+  installer lays it out, so another install shows no button. The button shows
+  only when the session's hooks say they restart it (`restarts:<session id>` in
+  the store), and it works only while the session is idle and has no background
+  work, since ending the process would end them. After you confirm, the hooks
+  run `threads-server relaunch`, then `/exit`: `relaunch` reads the session's
+  Claude Code process (its command line, environment and working folder, from
+  `/proc`, so it works on Linux), waits for it to exit, then starts
+  `claude --resume <session id>` with the same flags in a detached tmux session
+  named after the session. Reach its terminal with `tmux attach -t <name>`. The
+  terminal the session ran in is left at its shell. Until the session comes back
+  the box shows _Restarting…_, then the `tmux attach` command, or why the
+  restart failed, for a day. Messages you send meanwhile wait in the queue for
+  the restarted session.
 - The bell at the top of the page turns on notifications in that browser, even
   while the page is closed: when a question starts waiting on you, when Claude
   finishes, or both. A press on one opens its question or its session.
@@ -690,61 +689,72 @@ Routes:
 
 - `/`: the web UI's entry page, which lists the sessions, each linking to
   `/s/<session id>`, that session's inbox: its threads grouped by what they wait
-  on, each with how many questions of its own wait on you. **New thread**, in
-  the bar at the foot of the inbox, opens a box for a new thread's first
-  message: sent, it goes to Claude marked as starting a thread, and its context
-  tells Claude to open a thread for it, with an id and a title Claude chooses,
-  and file it there. Until Claude does, the list shows a placeholder for it
-  under **New, waiting for Claude**, and the page shows the placeholder with the
-  message; once Claude files the message, a page showing the placeholder shows
-  the thread it is in. The inbox shows one thread read at a time with its
-  question cards (a question's discussion shows in its card, and the thread
-  draws each message of it as one line that leads there), and an Inbox |
-  Conversation switch to the whole conversation. The whole conversation shows
-  each compaction where it came, as a rule naming its trigger (manual or auto),
-  its time and the first line of what it left in Claude's context: Claude Code's
-  summary, or a text that another plugin put in its place, such as a handoff.
-  **Show the text** under the rule opens that whole text, and **Hide the text**
-  closes it. Grips resize the layout, each by drag or by arrow keys once
-  focused. On a wide screen, one is the divider between the thread list and the
-  open thread, one the divider between a card's question and its discussion, and
-  one the bar under a card, which makes every card taller or shorter. The top
-  edge of a message box sets its height at rest: one for the thread's and the
-  whole conversation's boxes, one for the discussions'. The page remembers each
-  of these in the browser. An image or video has a grip in its corner, shown on
-  hover, that drags it taller or shorter for the visit. A thread's or the whole
-  conversation's message box is centered, up to 900 pixels wide, with its Send
-  button beside it on the right; where both do not fit, the box moves left, then
-  narrows. Every message box (a thread's, a question's discussion and the whole
-  conversation's) sends on Enter and starts a new line on Shift-Enter. On a
-  touch screen, Enter starts a new line and the Send button sends. Ctrl-Enter or
-  Cmd-Enter sends on any device. An entry that has been in view for a second is
-  read. An unread thread's blue dot in the inbox is a button that marks all of
-  that thread read, and with two or more closed threads unread, a **Mark all N
-  read** row under them marks them all read at once. What was unread when a view
-  opened keeps a blue bar at its left for the visit. While the view holds unread
-  entries, a **↓ N unread** button, at the foot of the pane or in a phone's
-  header, or the `n` key, goes to the next one in order, inside a question's
-  discussion as well, and puts it in view; a press marks read the entry the last
-  press showed. After a scroll by hand it starts again from the first unread
-  entry below the top of the view. It stays within the thread and hides when the
-  thread has none left. On a phone it follows the thread's line to a question's
-  discussion page, and from there leads back to the thread while it has more. A
-  message or answer sent there shows from the press on: its box empties, its
-  Send button says **Sending…** and does nothing more until the server has it,
-  and the message is listed as **Sending…**, then as **Waiting to be
-  delivered**, until the session takes it, and then as **Going in…**, in its
-  thread, on its question's card and in the whole conversation. While Claude
-  works, it reads **Goes in at Claude's next step, after any message typed in
-  the terminal** instead: the session hands it to Claude Code at once, and
-  Claude reads it after the tool calls under way, once no message typed in the
-  terminal waits to go first (below). A **Send interruptively** button beside it
-  stops Claude's turn, so that the message goes in now, and reads _Stopping
-  Claude…_ until the session takes the request. Until the session takes the
-  message, a **Discard** button beside it takes it out of the queue, so that it
-  never goes in; a discarded message stays where it was sent, dim, marked
-  **Discarded** with the time. A send that fails gives the text and the drafts
-  back and says so.
+  on. A thread that waits on you shows the text of each question that waits, a
+  link to it, with a purple mark while your answer is not sent yet; any other
+  shows its status. **New thread**, in the bar at the foot of the inbox, opens a
+  box for a new thread's first message: sent, it goes to Claude marked as
+  starting a thread, and its context tells Claude to open a thread for it, with
+  an id and a title Claude chooses, and file it there. Until Claude does, the
+  list shows a placeholder for it under **New, waiting for Claude**, and the
+  page shows the placeholder with the message; once Claude files the message, a
+  page showing the placeholder shows the thread it is in. The inbox shows one
+  thread read at a time with its question cards (a question's discussion shows
+  in its card, and the thread draws each message of it as one line that leads
+  there). Two or more events in a row that only say how the thread is kept
+  (opened, renamed, a summary, a status) show as one line, such as **3
+  updates**, which opens on a press. A session's header is one row: its name,
+  the views (**Inbox**, **Conversation**, the whole conversation, and
+  **Background**), a mark when it needs a reload or a restart, and whether
+  Claude works. A press on the name opens a box with its folder, when it
+  started, its model and effort, the versions of threads and Claude Code it
+  runs, and how to attach to its terminal after a restart. On a phone the views
+  are in a bar at the foot of the inbox, the conversation and the Background
+  view. The whole conversation shows each compaction where it came, as a rule
+  naming its trigger (manual or auto), its time and the first line of what it
+  left in Claude's context: Claude Code's summary, or a text that another plugin
+  put in its place, such as a handoff. **Show the text** under the rule opens
+  that whole text, and **Hide the text** closes it. Grips resize the layout,
+  each by drag or by arrow keys once focused. On a wide screen, one is the
+  divider between the thread list and the open thread, and one the divider
+  between a card's question and its discussion. A card shows both in full, and
+  the shorter one stays in view while you scroll through the longer one. The box
+  for your note, under the options, and the discussion's message box stay at the
+  foot of the view meanwhile. The top edge of a message box sets its height at
+  rest: one for the thread's and the whole conversation's boxes, one for the
+  discussions'. The page remembers each of these in the browser. An image or
+  video has a grip in its corner, shown on hover, that drags it taller or
+  shorter for the visit. A thread's or the whole conversation's message box is
+  centered, up to 900 pixels wide, with its Send button beside it on the right;
+  where both do not fit, the box moves left, then narrows. Every message box (a
+  thread's, a question's discussion and the whole conversation's) sends on Enter
+  and starts a new line on Shift-Enter. On a touch screen, Enter starts a new
+  line and the Send button sends. Ctrl-Enter or Cmd-Enter sends on any device.
+  An entry that has been in view for a second is read. An unread thread's blue
+  dot in the inbox is a button that marks all of that thread read, and with two
+  or more closed threads unread, a **Mark all N read** row under them marks them
+  all read at once. What was unread when a view opened keeps a blue bar at its
+  left for the visit. While the view holds unread entries, a **↓ N unread**
+  button, in the thread's header or at the foot of the whole conversation, or
+  the `n` key, goes to the next one in order, inside a question's discussion as
+  well, and puts it in view; a press marks read the entry the last press showed.
+  After a scroll by hand it starts again from the first unread entry below the
+  top of the view. It stays within the thread and hides when the thread has none
+  left. On a phone it follows the thread's line to a question's discussion page,
+  and from there leads back to the thread while it has more. A message or answer
+  sent there shows from the press on: its box empties, its Send button says
+  **Sending…** and does nothing more until the server has it, and the message is
+  listed as **Sending…**, then as **Waiting to be delivered**, until the session
+  takes it, and then as **Going in…**, in its thread, on its question's card and
+  in the whole conversation. While Claude works, it reads **Goes in at Claude's
+  next step, after any message typed in the terminal** instead: the session
+  hands it to Claude Code at once, and Claude reads it after the tool calls
+  under way, once no message typed in the terminal waits to go first (below). A
+  **Send interruptively** button beside it stops Claude's turn, so that the
+  message goes in now, and reads _Stopping Claude…_ until the session takes the
+  request. Until the session takes the message, a **Discard** button beside it
+  takes it out of the queue, so that it never goes in; a discarded message stays
+  where it was sent, dim, marked **Discarded** with the time. A send that fails
+  gives the text and the drafts back and says so.
 
   A message that opens with the name of a slash command the session offers, such
   as `/compact`, runs in the session as if typed there, once Claude is idle. As
@@ -781,48 +791,48 @@ Routes:
   output, stdout and stderr together. Output of at most 10,000 characters goes
   whole; longer output goes as its first and last 5,000 characters, with how
   much was left out between them and the path of the whole log, which Claude can
-  read. The **Commands** view, beside Inbox and Conversation (on a phone, at the
-  bottom of the inbox), lists the session's commands, newest first: each with
-  its thread, when it started and how long it took, its state, the last 16 KiB
-  of its output as it comes, a link to its log in the shared folder, and, while
-  it runs, **Stop**, which sends its process group SIGTERM and SIGKILL 5 seconds
-  later. A session keeps its last 50 commands that ended, and their logs. The
-  **Background** view, beside them (on a phone, at the bottom of the inbox too),
-  lists the main conversation's background work: background commands, monitors,
-  workflows, subagents, cron jobs and the wakeup, those running first. Each
-  shows its kind, its description, its id, whether it runs or how it ended, when
-  it started and ended, and the threads blocked on it; a running one that no
-  thread is blocked on says so. A press on one opens it, at `#/tasks/<id>`, with
-  what it wrote: a command's or a monitor's output, its first 100 lines and its
-  last 300 (each at most 32 KiB) with how much lies between them, read again
-  every 2 seconds while it runs; a subagent's whole transcript, its prompt, its
-  replies and its tool calls; a cron job's prompt. Each place the page names a
-  task links to it there: its name in a blocked status and in a thread's
-  history, its node in the graph, and inline code that holds just its id. The
-  book keeps every task still running or named by an open thread, and the 1000
-  that ended most recently. With the setting off, a message that starts with `!`
-  is a message, and `! cmd` is code. Read marks, drafted answers and messages
-  made there go to the session through the outbox (below), so the browser and
-  the terminal agree. The page follows the system's light or dark theme; the
-  theme button in its header cycles Auto, Light and Dark, and the browser keeps
-  the choice. A unified diff (a ` ```diff ` or ` ```patch ` block, an unlabeled
-  block that starts like one, or an option's preview that is one) draws as a
-  diff: a header per file with its added and removed counts, line numbers where
-  hunk headers give them, removed and added lines colored, and the words that
-  changed marked. The words of each run of removed lines are compared with those
-  of the added lines after it as one stream by histogram diff (below), line
-  breaks read as spaces, so a paragraph that was edited and wrapped again marks
-  only the words that changed, wherever they moved. The text both sides share is
-  dimmed on the removed rows and kept at full strength on the added ones, so the
-  changed words stand out. In a run of as many added lines as removed ones, each
-  removed line and the added line in its place draw as one row, marked ±, with
-  the removed words struck out beside the added ones and the rest of the line at
-  full strength, when the two keep the same unchanged words in the same order; a
-  pair that does not, such as one where text moved to another line, draws as two
-  rows, and so does a run whose two sides share too little to read as one. Side
-  by side always draws two. A wrapped line's continuation hangs under its start.
-  A diff longer than 60 lines shows its first 40 and a button for the rest, and
-  each file's lines scroll within a sixth of the window's height, which the grip
+  read. The **Background** view lists the session's commands, marked **Yours**,
+  each with its thread, when it started and how long it took, its state, a link
+  to its log in the shared folder, and, while it runs, **Stop**, which sends its
+  process group SIGTERM and SIGKILL 5 seconds later. The last 16 KiB of its
+  output show as they come while it runs, and once you open it after that. A
+  session keeps its last 50 commands that ended, and their logs. Among them, the
+  view lists the main conversation's background work: background commands,
+  monitors, workflows, subagents, cron jobs and the wakeup. Those running come
+  first, then the rest by when they ended. Each task shows its kind, its
+  description, its id, whether it runs or how it ended, when it started and
+  ended, and the threads blocked on it; a running one that no thread is blocked
+  on says so. A press on one opens it, at `#/tasks/<id>`, with what it wrote: a
+  command's or a monitor's output, its first 100 lines and its last 300 (each at
+  most 32 KiB) with how much lies between them, read again every 2 seconds while
+  it runs; a subagent's whole transcript, its prompt, its replies and its tool
+  calls; a cron job's prompt. Each place the page names a task links to it
+  there: its name in a blocked status and in a thread's history, its node in the
+  graph, and inline code that holds just its id. The book keeps every task still
+  running or named by an open thread, and the 1000 that ended most recently.
+  With the setting off, a message that starts with `!` is a message, and `! cmd`
+  is code. Read marks, drafted answers and messages made there go to the session
+  through the outbox (below), so the browser and the terminal agree. The page
+  follows the system's light or dark theme; the theme button in its header
+  cycles Auto, Light and Dark, and the browser keeps the choice. A unified diff
+  (a ` ```diff ` or ` ```patch ` block, an unlabeled block that starts like one,
+  or an option's preview that is one) draws as a diff: a header per file with
+  its added and removed counts, line numbers where hunk headers give them,
+  removed and added lines colored, and the words that changed marked. The words
+  of each run of removed lines are compared with those of the added lines after
+  it as one stream by histogram diff (below), line breaks read as spaces, so a
+  paragraph that was edited and wrapped again marks only the words that changed,
+  wherever they moved. The text both sides share is dimmed on the removed rows
+  and kept at full strength on the added ones, so the changed words stand out.
+  In a run of as many added lines as removed ones, each removed line and the
+  added line in its place draw as one row, marked ±, with the removed words
+  struck out beside the added ones and the rest of the line at full strength,
+  when the two keep the same unchanged words in the same order; a pair that does
+  not, such as one where text moved to another line, draws as two rows, and so
+  does a run whose two sides share too little to read as one. Side by side
+  always draws two. A wrapped line's continuation hangs under its start. A diff
+  longer than 60 lines shows its first 40 and a button for the rest, and each
+  file's lines scroll within a sixth of the window's height, which the grip
   below them drags taller or shorter. **Pop out** shows any diff whole in a
   window over the page, nearly as wide as it, with the same controls, each
   file's header staying at the top while its lines scroll by; Escape, Close, a

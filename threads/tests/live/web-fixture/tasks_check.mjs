@@ -8,12 +8,15 @@
 // that ended (a7f3e1) with a transcript, a command still running that no thread is blocked on (b8q4), and
 // a subagent still running (a9c4d2) whose transcript shows it started root cause analysis rc-20300114-5e2d7a,
 // and a subagent that ended (a2e8b0) whose analysis rc-20300113-0c9e41 the book keeps.
-// On a desktop: the header's Background tab counts the three running (the cron job aside); a press on the
+// On a desktop: the header's Background tab counts the three running (the cron job aside) and the command the
+// page ran that runs still; that command's card shows its output, while one that ended shows its own once
+// opened, and #/runs leads to the view; a press on the
 // task's name in the announce thread's status opens the task in the view, showing the first and last
 // lines of its output with the middle left out; the task's name in the thread's history and a code span
 // holding a task's id link to it; the subagent shows its prompt and its reports; and the command that no
 // thread is blocked on says so, and its output follows what it writes; the running subagent's card and its name
-// as a blocker link to its analysis, and so do the ended one's card and its name in an event's text. On a phone, the inbox links to the view and the view opens a task.
+// as a blocker link to its analysis, and so do the ended one's card and its name in an event's text. On a phone, the bar
+// at the foot of the screen leads to the view and the view opens a task.
 // TASKS_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by default. It prints
 // what failed and exits 1, or prints "ok".
 import { appendFileSync } from "node:fs";
@@ -44,9 +47,10 @@ for (const name of browsers) {
       .locator('.switch [data-v="tasks"]')
       .evaluate(text)
       .catch(() => "");
-    if (tab !== "Background · 3")
+    if (tab !== "Background · 4")
       problems.push(`${name}: the Background tab reads ${JSON.stringify(tab)}`);
-    // The history's status event links each task it names.
+    // The history's status event, in a run of updates to open, links each task it names.
+    for (const fold of await page.locator(".evfold").all()) await fold.click();
     const evLinks = await page.evaluate(() =>
       [...document.querySelectorAll(".ev a.taskname")].map((a) =>
         a.getAttribute("href"),
@@ -173,14 +177,27 @@ for (const name of browsers) {
           `${name}: the running command's output did not update: ${JSON.stringify(await page.locator("#task-b8q4 pre.rout").textContent())}`,
         ),
       );
+    // The commands the page ran, among the tasks.
+    await page.goto(`${base}/s/${SESSION}#/runs`);
+    await page.locator("#task-run-3 pre.rout").waitFor();
+    if (await page.locator("#task-run-1 pre.rout").count())
+      problems.push(`${name}: a command that ended shows its output unopened`);
+    await page.locator("#task-run-1 a.tdesc").click();
+    const passed = await page.locator("#task-run-1 pre.rout").textContent();
+    if (!passed.includes("40 passed"))
+      problems.push(
+        `${name}: the opened command shows ${JSON.stringify(passed)}`,
+      );
+    if (!(await page.locator('#task-run-3 [data-act="runstop"]').isVisible()))
+      problems.push(`${name}: the running command has no Stop button`);
     if (errors.length)
       problems.push(`${name}: page errors: ${errors.join("; ")}`);
-    // On a phone, the inbox links to the view, and a task opens there.
+    // On a phone, the bar at the foot leads to the view, and a task opens there.
     const phone = await browser.newPage({
       viewport: { width: 390, height: 844 },
     });
     await phone.goto(`${base}/s/${SESSION}#/`);
-    await phone.locator('a.more[href="#/tasks"]').click();
+    await phone.locator('.vbar [data-v="tasks"]').click();
     await phone.locator('[data-k="ph-tasks"] #task-b2x9 a.tdesc').click();
     await phone.locator("#task-b2x9 pre.rout").waitFor();
     const built = await phone

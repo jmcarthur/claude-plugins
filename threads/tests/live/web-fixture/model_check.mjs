@@ -4,7 +4,8 @@
 //   NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/model_check.mjs http://127.0.0.1:7493
 //
 // In a session's page, it gives the session an invented model, effort and context, and checks the
-// model's name as the header shows it, and a choice not yet run after an arrow. It opens the box, picks
+// model's name as the box behind the session's name shows it, and a choice not yet run after an arrow.
+// From there it opens the box for the model, picks
 // Sonnet and high, and presses Apply: with the context under twice its start, the page posts the model
 // and the effort with no question; at twice its start or more, it asks first, and a dismissed question
 // posts nothing. Then it picks max, then an exact version whose catalog efforts leave max out, which
@@ -80,14 +81,20 @@ for (const name of browsers) {
     await fake({ start: 40_000, now: 60_000 }, [
       { command: "effort", args: "max" },
     ]);
+    const openPick = async () => {
+      if (!(await page.isVisible('button[data-act="modelpick"]')))
+        await page.click(".hdr .sname");
+      await page.click('button[data-act="modelpick"]');
+    };
+    await page.click(".hdr .sname");
     const label = await page.textContent('button[data-act="modelpick"]');
     if (
       label.replace(/\s+/g, " ").trim() !==
       "Opus 9.1 (1M) · high → max when idle"
     )
-      problems.push(`${name}: the header shows ${JSON.stringify(label)}`);
+      problems.push(`${name}: the box shows ${JSON.stringify(label)}`);
     const pick = async () => {
-      await page.click('button[data-act="modelpick"]');
+      await openPick();
       await page.click('button[data-act="pickmodel"][data-v="sonnet"]');
       await page.click('button[data-act="pickeffort"][data-v="high"]');
       await page.click('button[data-act="pickapply"]');
@@ -134,7 +141,7 @@ for (const name of browsers) {
     // the others.
     posts.length = 0;
     await fake({ start: 40_000, now: 50_000 });
-    await page.click('button[data-act="modelpick"]');
+    await openPick();
     await page.click('button[data-act="pickeffort"][data-v="max"]');
     await page.click('button[data-act="pickmodel"][data-v="claude-opus-9-1"]');
     const exact = await page.$$eval(

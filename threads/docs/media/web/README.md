@@ -67,7 +67,8 @@ the state it reaches shows, and a step without one shows no frame of its own.
   and are not recorded.
 - `{ goto: "/" }` opens a page of the server.
 - `{ click }`, `{ hover }`: a Playwright selector. The runner scrolls the panes
-  holding it into view first, as a person would.
+  holding it into view first, as a person would, and stops when something else
+  lies over the element's center, where it presses.
 - `{ type, into }` types the text into the field, or into the focused one.
 - `{ key }` presses a key, such as `"n"` or `"Control+A"`.
 - `{ back: true }` presses the browser's Back.

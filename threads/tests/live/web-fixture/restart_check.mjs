@@ -3,11 +3,12 @@
 //   python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
 //   NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/restart_check.mjs http://127.0.0.1:7493
 //
-// In the page, it gives restartHtml invented sessions: one idle on an older Claude Code than the one
-// installed, whose hooks restart it, which gets the version and an enabled Restart button; the same while
-// Claude works, whose button is disabled; one whose hooks cannot restart it, which gets the version alone;
-// one on the installed Claude Code, which gets nothing; one whose restart is queued, which says
-// Restarting…; and ones whose last restart started in tmux or failed, which say so. Then it opens
+// In the page, it gives updateRows, which fills the box about a session, invented sessions: one idle on an
+// older Claude Code than the one installed, whose hooks restart it, which gets both versions and an enabled
+// Restart button; the same while Claude works, whose button is disabled; one whose hooks cannot restart it,
+// which gets no button; one on the installed Claude Code, which gets nothing; one whose restart is queued,
+// which says Restarting…; and one whose last restart failed, which says so. aboutHtml says how to reach one
+// that restarted in tmux. Then it opens
 // the box behind the mark on the first one's row in the list of sessions, presses the button there, dismisses the confirmation, and checks that the page asked
 // for nothing. RESTART_CHECK_BROWSERS lists the Playwright browsers to run, `chromium` by default. It
 // prints what failed and exits 1, or prints "ok".
@@ -45,6 +46,7 @@ for (const name of browsers) {
         restart: null,
         ...extra,
       });
+      const rows = (x) => updateRows(x).join("");
       const text = (html) => {
         const div = document.createElement("div");
         div.innerHTML = html;
@@ -60,20 +62,18 @@ for (const name of browsers) {
         };
       };
       return {
-        idle: text(restartHtml(s({}))),
-        working: text(restartHtml(s({ working: true }))),
+        idle: text(rows(s({}))),
+        working: text(rows(s({ working: true }))),
         background: text(
-          restartHtml(
+          rows(
             s({ background: [{ type: "local_bash", description: "Watch" }] }),
           ),
         ),
-        oldHooks: text(restartHtml(s({ restarts: false }))),
-        current: text(
-          restartHtml(s({ claude: "2.1.41", claudeBehind: false })),
-        ),
-        queued: text(restartHtml(s({ restarting: true }))),
+        oldHooks: text(rows(s({ restarts: false }))),
+        current: text(rows(s({ claude: "2.1.41", claudeBehind: false }))),
+        queued: text(rows(s({ restarting: true }))),
         started: text(
-          restartHtml(
+          aboutHtml(
             s({
               claudeBehind: false,
               restart: { at: now - 60, state: "started", tmux: "billing-api" },
@@ -81,7 +81,7 @@ for (const name of browsers) {
           ),
         ),
         failed: text(
-          restartHtml(
+          rows(
             s({
               restart: {
                 at: now - 60,
@@ -93,22 +93,29 @@ for (const name of browsers) {
         ),
       };
     });
+    const behind = "Claude Code. It runs 2.1.40, and 2.1.41 is installed.";
     const want = {
-      idle: { text: "Claude Code 2.1.40Restart", button: "enabled" },
-      working: { text: "Claude Code 2.1.40Restart", button: "disabled" },
-      background: { text: "Claude Code 2.1.40Restart", button: "disabled" },
-      oldHooks: { text: "Claude Code 2.1.40", button: "none" },
+      idle: { text: `${behind} A restart brings it back`, button: "enabled" },
+      working: {
+        text: `${behind} It can restart once Claude's turn`,
+        button: "disabled",
+      },
+      background: {
+        text: `${behind} It can restart once Claude's turn`,
+        button: "disabled",
+      },
+      oldHooks: { text: `${behind} Reload its plugins`, button: "none" },
       current: { text: "", button: "none" },
-      queued: { text: "Restarting…", button: "none" },
-      started: { text: "in tmux billing-api", button: "none" },
+      queued: { text: "Claude Code. It restarts once", button: "none" },
+      started: { text: "tmux attach -t billing-api", button: "none" },
       failed: {
-        text: "Restart failed: tmux is not installed",
+        text: "The last restart failed: tmux is not installed.",
         button: "enabled",
       },
     };
     for (const [k, w] of Object.entries(want)) {
       const g = got[k];
-      if (!g.text.startsWith(w.text) || g.button !== w.button)
+      if ((w.text ? !g.text.includes(w.text) : g.text) || g.button !== w.button)
         problems.push(
           `${name}: ${k} shows ${JSON.stringify(g)}, not ${JSON.stringify(w)}`,
         );

@@ -1,4 +1,5 @@
 """Tests of bin/haskell-ghcid against a fake ghcid that speaks the server protocol."""
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import unittest.mock
@@ -315,6 +317,56 @@ class Check(Fake):
                 self.check()
         self.assertIn('ghcid is not installed', str(caught.exception))
         self.assertIn(hg.FORK_URL, str(caught.exception))
+
+    def test_a_start_is_not_lost_when_a_lock_test_overlaps_it(self):
+        self.give({'state': 'ok', 'modules': 1, 'messages': []})
+        caller, flock = os.getpid(), fcntl.flock
+
+        # This process keeps each lock it tests for a while, and any other tries for the lock a while
+        # after it opened the file, so that the two attempts overlap whenever they can.
+        def slow(fd, operation):
+            if operation & fcntl.LOCK_NB and os.getpid() != caller:
+                time.sleep(0.1)
+            flock(fd, operation)
+            if operation & fcntl.LOCK_NB and os.getpid() == caller:
+                time.sleep(0.2)
+
+        with unittest.mock.patch.object(fcntl, 'flock', slow):
+            self.assertEqual(self.check(timeout=5.0), 'All good (1 module)')
+
+    def test_a_lock_test_does_not_make_an_acquire_fail(self):
+        self.server.make()
+        self.server.lock.touch()
+        testing, flock = threading.Event(), fcntl.flock
+
+        def slow(fd, operation):
+            flock(fd, operation)
+            if operation & fcntl.LOCK_NB and threading.current_thread() is tester:
+                testing.set()
+                time.sleep(0.2)
+
+        tester = threading.Thread(target=self.server.is_running)
+        with unittest.mock.patch.object(fcntl, 'flock', slow):
+            tester.start()
+            self.assertTrue(testing.wait(5))
+            fd = self.server.acquire()
+            tester.join()
+        self.assertIsNotNone(fd)
+        self.assertTrue(self.server.is_running())
+        os.close(fd)
+        self.assertFalse(self.server.is_running())
+
+    def test_a_request_with_no_server_running_fails_at_once(self):
+        began = time.monotonic()
+        with self.assertRaises(hg.Failure) as caught:
+            hg.request(self.server, 20.0)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertIn('ghcid is not running', str(caught.exception))
+
+    def test_a_stop_right_after_a_start_stops_it(self):
+        hg.start(self.server, None)
+        self.assertTrue(hg.stop(self.server))
+        self.assertFalse(self.server.is_running())
 
     def test_stop_ends_ghcid_and_removes_the_socket(self):
         self.give({'state': 'ok', 'modules': 1, 'messages': []})

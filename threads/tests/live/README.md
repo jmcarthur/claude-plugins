@@ -227,6 +227,20 @@ NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/markup
 `MARKUP_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS`
 does.
 
+`web-fixture/layout_check.mjs` checks how a session's page is laid out. At
+desktop width: a header of one row, the box behind the session's name, the
+questions' text in the inbox, a run of updates that folds, and question cards in
+which nothing scrolls. At phone width: the bar of views at the foot of the
+screen. It prints what failed and exits 1, or prints `ok`:
+
+```
+python3 -I threads/tests/live/web-fixture/serve.py --port 7493 &
+NODE_PATH=<folder holding playwright> node threads/tests/live/web-fixture/layout_check.mjs http://127.0.0.1:7493
+```
+
+`LAYOUT_CHECK_BROWSERS` lists the browsers to run, as `TYPE_CHECK_BROWSERS`
+does.
+
 `web-fixture/align_check.mjs` checks that your messages line up with Claude's.
 In the fixture's db-choice thread, at desktop width, the text of every message
 must start level with its time. At phone width, the text of each of your

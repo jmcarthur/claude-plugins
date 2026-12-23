@@ -119,7 +119,8 @@ for (const name of browsers) {
         `${name}: the thread's preview does not name the task in full: ${peek}`,
       );
     await page.keyboard.press("Escape");
-    // The thread's history names each task by its whole description.
+    // The thread's history, its runs of updates opened, names each task by its whole description.
+    for (const fold of await page.locator(".evfold").all()) await fold.click();
     const event = await page.evaluate(
       () =>
         [...document.querySelectorAll(".ev")]

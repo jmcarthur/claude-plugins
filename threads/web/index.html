@@ -197,20 +197,55 @@
       .logo:hover {
         color: var(--ink);
       }
+      /* A session's header: its name at the left, the views in the middle, what goes on at the right. */
+      .hdr.insess {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      }
+      .hdr.insess .left {
+        flex-wrap: nowrap;
+      }
+      .hdr.insess .hright {
+        justify-content: flex-end;
+        white-space: nowrap;
+      }
+      @media (max-width: 900px) {
+        .hdr.insess {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+        .hdr.insess .switch {
+          grid-row: 2;
+          grid-column: 1 / -1;
+          justify-self: start;
+        }
+      }
+      /* The session's name, a button that opens the box about the session (renderUpdates). */
       .sname {
-        font-family: var(--mono);
-        font-size: 13px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        min-height: 32px;
+        padding: 0 8px;
+        margin-left: -8px;
+        border: none;
+        border-radius: var(--r);
+        background: transparent;
         color: var(--ink);
-        text-decoration: underline;
-        text-decoration-color: var(--input);
-        text-underline-offset: 3px;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .sname > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sname svg {
+        flex: none;
       }
       .sname:hover {
-        color: var(--ink);
-      }
-      .hdr .meta {
-        color: var(--t3);
-        font-size: 13px;
+        background: var(--light);
       }
       .switch {
         display: inline-flex;
@@ -387,14 +422,17 @@
         white-space: nowrap;
       }
       /* A mark on a session that needs a reload or a restart, which opens the box about it (.upds). */
+      .marks {
+        display: flex;
+        flex: none;
+        gap: 6px;
+      }
       .srow .marks {
         grid-column: 2;
-        display: flex;
-        gap: 6px;
         align-self: center;
         margin: -4px 0;
       }
-      .srow .mark {
+      .mark {
         position: relative;
         display: inline-flex;
         align-items: center;
@@ -407,14 +445,30 @@
         background: var(--ox-bg);
         color: var(--ox);
       }
-      .srow .mark:hover {
+      .mark:hover {
         background: var(--ox);
         color: var(--on-accent);
       }
-      .srow .mark.pending {
+      .mark.pending {
         border: 1px dashed var(--line2);
         background: transparent;
         color: var(--t3);
+      }
+      /* What a session runs and where, in the box its name opens. */
+      .about {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 8px 16px;
+        margin: 0 0 14px;
+      }
+      .about dt {
+        color: var(--t3);
+        font-size: 13px;
+      }
+      .about dd {
+        margin: 0;
+        overflow-wrap: anywhere;
       }
       .upds {
         margin: 0 0 14px;
@@ -453,14 +507,18 @@
         font-weight: 600;
         white-space: nowrap;
       }
-      .srow .asks {
-        grid-column: 1 / -1;
+      /* The questions that wait on the person, in a session's row and in a thread's. */
+      .asks {
         display: flex;
         flex-direction: column;
         align-items: flex-start;
+        min-width: 0;
+      }
+      .srow .asks {
+        grid-column: 1 / -1;
         margin-top: 2px;
       }
-      .srow .asks a {
+      .asks a {
         position: relative;
         max-width: 100%;
         padding: 2px 0;
@@ -470,15 +528,26 @@
         color: var(--t2);
         font-size: 13px;
         text-decoration: none;
+        pointer-events: auto;
       }
-      .srow .asks a::before {
+      .asks a::before {
         content: "? ";
         color: var(--ox);
         font-weight: 700;
       }
-      .srow .asks a:hover {
+      .asks a:hover {
         color: var(--ink);
         text-decoration: underline;
+      }
+      /* One the person has answered in part, or whose answer is on its way. */
+      .asks a.st-unsent::before {
+        color: var(--pu);
+      }
+      .asks a.st-sent::before {
+        color: var(--t3);
+      }
+      .asks a.st-sent {
+        color: var(--t3);
       }
       /* Too narrow for columns: the counts and the time follow the name, and the folder goes below it. */
       @media (max-width: 700px) {
@@ -499,7 +568,7 @@
           order: 1;
           flex: 1 1 100%;
         }
-        .srow .mark {
+        .mark {
           width: 32px;
           height: 32px;
         }
@@ -552,23 +621,6 @@
       .sstate.on i {
         background: var(--gr);
         border-color: var(--gr);
-      }
-      .sver {
-        display: block;
-        font-size: 12px;
-        color: var(--t3);
-      }
-      .sver.behind {
-        color: var(--ox);
-        font-weight: 700;
-      }
-      .hdr .sver,
-      .phead .sver {
-        display: inline;
-      }
-      .hdr .sver {
-        margin-left: 10px;
-        font-size: 13px;
       }
       /* Runs /reload-plugins in a session that runs older code than the server. */
       .sreload {
@@ -813,14 +865,10 @@
         gap: 2px;
         pointer-events: none;
       }
-      .rtop,
-      .rbot {
+      .rtop {
         display: flex;
         justify-content: space-between;
         gap: 8px;
-      }
-      .rbot {
-        align-items: center;
       }
       .rtitle {
         font-weight: 500;
@@ -857,15 +905,6 @@
       .rstatus a.taskname {
         color: inherit;
         text-decoration: none;
-      }
-      .forme {
-        flex: none;
-        font-size: 11.5px;
-        font-weight: 700;
-        color: var(--ox);
-        background: var(--ox-bg);
-        padding: 0 7px;
-        border-radius: var(--r);
       }
       .hashtag {
         display: none;
@@ -1108,7 +1147,6 @@
         display: flex;
         gap: 8px;
         align-items: center;
-        flex-wrap: wrap;
         min-width: 0;
         overflow-wrap: anywhere;
       }
@@ -1137,6 +1175,23 @@
       .ev.stub .stubgo:hover {
         color: var(--ink);
         text-decoration: underline;
+      }
+      /* A run of small events as one line, which opens. */
+      .evfold {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin: -4px -6px;
+        padding: 4px 6px;
+        border: 0;
+        border-radius: var(--r);
+        background: none;
+        color: inherit;
+        font: inherit;
+      }
+      .evfold:hover {
+        color: var(--ink);
+        background: var(--light);
       }
       .ev.stub.unr .stubgo {
         color: var(--ink);
@@ -1367,7 +1422,7 @@
       /* The grip on a message box's top edge sets the box's resting height (S.boxH), for the thread's
          and the conversation's boxes together, and for the discussions' boxes together. */
       .compose,
-      .chat {
+      .chat:not(.pin) {
         position: relative;
       }
       .tgrip {
@@ -1440,7 +1495,8 @@
       .card {
         border: var(--rule) solid var(--ink);
         border-radius: var(--r);
-        overflow: hidden;
+        /* Not hidden, which would keep the card's columns from staying in view as the thread scrolls. */
+        overflow: clip;
         background: var(--card);
         scroll-margin-top: 16px;
       }
@@ -1476,46 +1532,47 @@
         background: var(--page);
         border-bottom: 1px solid var(--line2);
       }
-      /* --cdy is how much taller (or shorter) than its default the grip under a card dragged every
-         card (S.cardDy). */
+      /* The question and its discussion side by side, each at its whole height. While the longer one
+         scrolls by, the shorter one stays in view (stickCards sets its top). */
       .cbody {
         display: flex;
-        height: calc(560px + var(--cdy, 0px));
       }
-      .cbody.short {
-        height: max(200px, calc(380px + var(--cdy, 0px)));
-      }
-      .cgrip {
-        display: block;
-        position: relative;
-        width: 100%;
-        height: 9px;
-        padding: 0;
-        border: none;
-        border-top: 1px solid var(--line2);
-        background: var(--list);
-        cursor: ns-resize;
-        touch-action: none;
-      }
-      .cgrip::after {
-        content: "";
-        position: absolute;
-        left: 50%;
-        top: 3px;
-        width: 32px;
-        margin-left: -16px;
-        border-top: 3px double var(--t3);
-      }
-      .cgrip:hover::after,
-      .cgrip:focus-visible::after {
-        border-top-color: var(--ink);
-      }
-      .cleft {
-        flex: 0 0 calc(var(--split) - 5px);
-        min-width: 0;
-        overflow-y: auto;
+      .cstick {
+        position: sticky;
+        top: 0;
         display: flex;
         flex-direction: column;
+      }
+      /* A column's contents, over its box to type in: the box ends the column, flush with the card's
+         bottom, and stays at the foot of the view while the card scrolls by. */
+      .cmain {
+        flex: 1;
+      }
+      .pin {
+        position: sticky;
+        bottom: 0;
+        z-index: 3;
+      }
+      .qnote {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 16px 12px;
+        border-top: 1px solid var(--line2);
+        background: var(--card);
+      }
+      /* A box further up, focused, shows above the one pinned below it. */
+      .cstick textarea {
+        scroll-margin-bottom: 140px;
+      }
+      .qbody > .qnote {
+        margin: 0 -16px -16px;
+      }
+      .cleft {
+        display: flex;
+        flex-direction: column;
+        flex: 0 0 calc(var(--split) - 5px);
+        min-width: 0;
       }
       .csep {
         flex: 0 0 10px;
@@ -1545,10 +1602,10 @@
         border: var(--rule) solid var(--ink);
       }
       .cright {
-        flex: 1 1 0;
-        min-width: 0;
         display: flex;
         flex-direction: column;
+        flex: 1 1 0;
+        min-width: 0;
         background: var(--page);
       }
       .verbar {
@@ -1795,6 +1852,7 @@
         color: var(--t2);
         margin-top: 4px;
       }
+      .qnote textarea,
       .qbody textarea {
         font-size: 13px;
         padding: 8px 10px;
@@ -1805,6 +1863,7 @@
         min-height: 56px;
         width: 100%;
       }
+      .qnote textarea[readonly],
       .qbody textarea[readonly] {
         background: var(--page);
         color: var(--t2);
@@ -1829,12 +1888,9 @@
         color: var(--blue);
       }
       .disc {
-        flex: 1;
-        overflow-y: auto;
         position: relative;
         display: flex;
         flex-direction: column;
-        min-height: 0;
       }
       .dn {
         padding: 6px 16px;
@@ -2226,11 +2282,6 @@
           sans-serif;
         white-space: nowrap;
       }
-      span.smodel {
-        border-color: transparent;
-        background: transparent;
-        color: var(--t3);
-      }
       .smodel .to {
         color: var(--t3);
       }
@@ -2549,6 +2600,10 @@
         font: 12px/1.45 var(--mono);
         white-space: pre-wrap;
         word-break: break-word;
+      }
+      /* A command that runs shows the last of its output before it is opened. */
+      .taskcard:not(.open) pre.rout {
+        max-height: 130px;
       }
       .taskcard.open {
         border-color: var(--line);
@@ -2978,8 +3033,46 @@
         flex: none;
       }
       .ph .lfoot {
-        padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+        padding: 8px 16px;
         background: var(--page);
+      }
+      /* The views, at the foot of the phone's screen. */
+      .vbar {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: 1fr;
+        flex: none;
+        padding-bottom: env(safe-area-inset-bottom);
+        border-top: var(--rule) solid var(--ink);
+        background: var(--page);
+      }
+      .vbar button {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        min-height: 52px;
+        padding: 4px;
+        border: none;
+        background: transparent;
+        color: var(--t3);
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .vbar button[aria-pressed="true"] {
+        color: var(--ink);
+        font-weight: 700;
+      }
+      .vbar button[aria-pressed="true"]::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 20%;
+        right: 20%;
+        height: 3px;
+        background: var(--ink);
       }
       .dagbtn {
         display: inline-flex;
@@ -3594,19 +3687,22 @@
         }
         .cbody {
           flex-direction: column;
-          height: auto;
+        }
+        .cstick {
+          position: static;
+        }
+        .pin {
+          position: relative;
         }
         .cleft {
           flex: none;
-          overflow: visible;
         }
-        .csep,
-        .cgrip {
+        .csep {
           display: none;
         }
         .cright {
+          flex: none;
           border-top: var(--rule) solid var(--ink);
-          height: 420px;
         }
         .hdr {
           padding: 10px 16px;
@@ -3666,12 +3762,19 @@
         margin: -12px 0;
       }
       .ph h1.sess {
+        display: flex;
+        flex: 1 1 0;
         margin: 0;
-        font-size: 26px;
+        min-width: 0;
+        font-size: 20px;
+      }
+      .ph h1.sess .sname {
+        max-width: 100%;
+        min-height: 44px;
+        margin-top: -8px;
+        margin-bottom: -8px;
+        font-size: 20px;
         font-weight: 700;
-        letter-spacing: -0.02em;
-        font-family: var(--mono);
-        overflow-wrap: anywhere;
       }
       .ph .psess {
         display: flex;
@@ -3714,8 +3817,9 @@
       .ph .age {
         font-size: 13px;
       }
-      .ph .forme {
-        font-size: 12px;
+      .ph .rbody .asks a {
+        padding: 5px 0;
+        font-size: 14px;
       }
       .ph .more {
         font-size: 14px;
@@ -5066,7 +5170,10 @@
           morph(host, html);
           dagRestore(before);
           dagAfterDraw();
-          return dagMove(before);
+          dagMove(before);
+          // The redraw reset what a motion under way had set, which would show until its next frame.
+          for (const m of new Set(Object.values(DAG_MOTION))) m.show();
+          return;
         }
         if (S.diffPop?.startsWith("mmd:"))
           return morph(host, diagramPopHtml(S.diffPop.slice(4)));
@@ -6288,13 +6395,13 @@
       // (by a CSS translate, in the coordinates of the node's parent) and the arrows, so that each
       // arrow's ends stay on its nodes, and fades out the copies of what the new drawings left out;
       // the Web Animations API fades in what they added. A drawing that fits its room shows what
-      // moves outside it (dagmoving); one that scrolls sideways keeps its scroll and clips. The loop
-      // sets its values again at each frame, as a redraw of the page in between resets the
-      // attributes it sets and removes the copies.
+      // moves outside it (dagmoving); one that scrolls sideways keeps its scroll and clips. A redraw of
+      // the page resets the attributes the loop sets and removes the copies, so renderDiffPop calls the
+      // motion's show after each, which sets them again before the browser paints.
       function dagMove(before) {
         const drawn = [];
         for (const [which, old] of Object.entries(before.parts)) {
-          DAG_MOTION[which]?.();
+          DAG_MOTION[which]?.end();
           const svg = $(`.dagpop .dag-${which} svg`);
           if (old.nodes && svg && svg !== old.svg)
             drawn.push({ which, old, svg });
@@ -6361,12 +6468,11 @@
           for (const [p, , d] of courses) p.setAttribute("d", d);
           for (const [wrap] of leaving) wrap.remove();
           for (const { which } of drawn)
-            if (DAG_MOTION[which] === end) delete DAG_MOTION[which];
+            if (DAG_MOTION[which]?.end === end) delete DAG_MOTION[which];
         };
-        const step = (now) => {
-          const t = (now - start) / DAG_MOTION_MS;
-          if (t >= 1) return end();
-          const e = easeInOut(Math.max(0, t));
+        // How far the motion is, from 0 to 1, as of its last frame.
+        let e = 0;
+        const show = () => {
           for (const w of open) w.classList.add("dagmoving");
           for (const [g, dx, dy] of slides)
             g.style.translate = `${dx * (1 - e)}px ${dy * (1 - e)}px`;
@@ -6375,9 +6481,15 @@
             if (!wrap.isConnected) into.append(wrap);
             wrap.style.opacity = String(1 - e);
           }
+        };
+        const step = (now) => {
+          const t = (now - start) / DAG_MOTION_MS;
+          if (t >= 1) return end();
+          e = easeInOut(Math.max(0, t));
+          show();
           frame = requestAnimationFrame(step);
         };
-        for (const { which } of drawn) DAG_MOTION[which] = end;
+        for (const { which } of drawn) DAG_MOTION[which] = { end, show };
         step(start);
       }
 
@@ -7346,10 +7458,7 @@
       }
 
       // ---------------------------------------------------------------- state
-      // How far a card's grip may move it from its default height, in pixels: down to 200px tall, up
-      // to 1600px taller.
-      const CARD_DY = [-360, 1600];
-      // The least and most height in pixels of what else a grip sizes: a message box at rest, and an
+      // The least and most height in pixels of what a grip sizes: a message box at rest, and an
       // image or video.
       const BOX_H = [44, 600];
       const MEDIA_H = [80, 2000];
@@ -7362,6 +7471,8 @@
         restartAsked: {},
         // The session whose box about its reload or restart is open in the list of sessions, by its id.
         updates: null,
+        // The runs of small events the person opened, each by its first event's id.
+        evOpen: new Set(),
         // The box that changes the session's model and effort, while open: the alias and level picked, and
         // a model typed by its full id.
         modelPick: null,
@@ -7373,8 +7484,6 @@
         route: { conv: false, thread: null, q: null, m: null },
         phone: matchMedia("(max-width: 700px)").matches,
         listW: 340,
-        // How much taller than its default every question card is, in pixels, as its grip dragged it.
-        cardDy: 0,
         // The resting heights of the message boxes, as the grips on their top edges dragged them: the
         // thread's and the conversation's (compose), and a question's discussion's (chat).
         boxH: { compose: null, chat: null },
@@ -7440,7 +7549,6 @@
         if (saved.listW >= 240 && saved.listW <= 560) S.listW = saved.listW;
         if (saved.split >= 30 && saved.split <= 70) S.split = saved.split;
         const fits = (b, v) => typeof v === "number" && within(b, v) === v;
-        if (fits(CARD_DY, saved.cardDy)) S.cardDy = saved.cardDy;
         for (const k of ["compose", "chat"])
           if (fits(BOX_H, saved.boxH?.[k])) S.boxH[k] = saved.boxH[k];
         if (saved.diffWrap === true) S.diffWrap = true;
@@ -7453,7 +7561,6 @@
             JSON.stringify({
               listW: S.listW,
               split: S.split,
-              cardDy: S.cardDy,
               boxH: S.boxH,
               diffWrap: S.diffWrap,
               diffSpace: S.diffSpace,
@@ -7578,11 +7685,6 @@
         };
       }
       const qnum = (q) => q.id.replace(/^q/, "");
-      const forYou = (thread) =>
-        openQuestions(BOOK, thread).filter(
-          (q) => q.sent === undefined && !q.hold && !isPending(q),
-        ).length;
-
       // How many notes an answer holds, in words: ", with your note", ", with 2 notes", or nothing.
       const withNotes = (n) =>
         n === 0 ? "" : n === 1 ? ", with your note" : `, with ${n} notes`;
@@ -7674,12 +7776,15 @@
       // `full`, as in a thread's own header, names every blocker, each background task by its whole
       // description; else, as in the list, as many as the status holds, each task's description cut, with
       // the whole one shown on hover.
-      function statusHtml(t, full = false) {
+      function heldHtml(t, lead = "") {
         const held = t.status === "open" ? heldQuestions(BOOK, t.id) : [];
-        const text = stateOf(BOOK, t);
-        const after = held.length
-          ? `${text ? " " : ""}<span class="onhold">${text ? "· " : ""}${held.map((q) => qchip(q.id)).join(" ")} on hold</span>`
+        return held.length
+          ? `${lead ? " " : ""}<span class="onhold">${lead}${held.map((q) => qchip(q.id)).join(" ")} on hold</span>`
           : "";
+      }
+      function statusHtml(t, full = false) {
+        const text = stateOf(BOOK, t);
+        const after = heldHtml(t, text ? "· " : "");
         if (!text) return after;
         if (isActive(BOOK, t)) {
           // Claude's status as any other, then what the thread waits on, each blocker as in a blocked status.
@@ -7802,7 +7907,7 @@
       // Where the session's hooks allow it (the plugin's commands setting), the page runs shell commands
       // in the session's folder: a message that starts with !, or a `! cmd` in Claude's text, confirmed.
       // The server runs each apart from itself and, when it ends, queues its output for Claude as a
-      // message. The Commands view lists them, with their output as it comes, and stops one.
+      // message. The Background view lists them, with their output as it comes, and stops one.
       S.runs = [];
       S.ask = null;
       // The box New thread opens, while it is open: {text}. Its message goes with newThread, which tells
@@ -8109,7 +8214,7 @@
           .reverse()
           .map((r) => {
             const st = runState(r);
-            const also = `<div class="also"><span class="rstate ${st.cls}">${esc(st.label)}</span><span>since ${clock(r.at)}</span><a href="#/runs">Commands</a>${r.ended ? "" : `<button type="button" class="linkish" data-act="runstop" data-id="${r.id}">Stop</button>`}</div>`;
+            const also = `<div class="also"><span class="rstate ${st.cls}">${esc(st.label)}</span><span>since ${clock(r.at)}</span><a href="${taskHref(runKey(r))}">Its output</a>${r.ended ? "" : `<button type="button" class="linkish" data-act="runstop" data-id="${r.id}">Stop</button>`}</div>`;
             const body = `<code class="cmdline">$ ${esc(r.command)}</code>${also}`;
             return disc !== undefined
               ? `<div class="dm mine pending" data-k="drun-${r.id}"><span class="wh"><strong>You</strong>${disc ? " · " : ""}${shortClock(r.at)}</span><span class="tx">${body}</span></div>`
@@ -8129,31 +8234,38 @@
             ? `${Math.round(s / 60)} min`
             : `${Math.round(s / 3600)} h`;
       };
-      function runsView() {
-        const d = S.data;
-        const cards = S.runs.map((r) => {
-          const st = runState(r);
-          const q = r.thread && questionOf(r.thread);
-          const t = r.thread && !q && threadOf(r.thread);
-          const where = q
-            ? `<a href="#/t/${esc(q.thread)}/${q.id}">${GLYPH_Q}${qnum(q)}</a>`
-            : t
-              ? `<a href="#/t/${esc(t.id)}">${GLYPH_T}${esc(t.id)}</a>`
-              : "<span>no thread</span>";
-          const took = r.ended ? ` · took ${elapsed(r.at, r.ended)}` : "";
-          const stop =
-            r.ended || r.lost
-              ? ""
-              : `<button type="button" class="btn light sm" data-act="runstop" data-id="${r.id}"${r.stopped ? ' aria-disabled="true"' : ""}>${r.stopped ? "Stopping…" : "Stop"}</button>`;
-          const log = r.size
-            ? `<a class="shlink" href="#" data-act="shared" data-path="${esc(r.log)}" title="Open the whole log">Log</a>`
-            : "";
-          return `<section class="runcard" data-k="runc-${r.id}"><div class="rhead"><code class="cmdline">$ ${esc(r.command)}</code><span class="rstate ${st.cls}">${esc(st.label)}</span>${stop}</div><div class="rmeta">${where}<span>· started ${clock(r.at)}${took}</span>${st.note ? `<span>· ${esc(st.note)}</span>` : ""}${log ? `<span>·</span>${log}` : ""}</div>${r.tail ? `<pre class="rout" data-k="rout-${r.id}" data-size="${r.size}">${esc(r.tail)}</pre>` : r.ended ? '<div class="rnone">It printed nothing.</div>' : ""}</section>`;
-        });
-        const off = commandsOn()
-          ? `<p class="muted">A message that starts with <code>!</code> runs as a shell command in <code>${esc(d.cwd || "")}</code>. When it ends, its output goes to Claude.</p>`
-          : `<p class="muted">Commands are off for this session: turn on the threads plugin's <code>commands</code> setting to run them from here.</p>`;
-        return `<div class="runs" data-k="runs"><div class="scroll" id="flow" data-k="flow-runs"><div class="rflow"><h2>Commands</h2>${off}${cards.join("") || '<p class="muted">No commands yet.</p>'}</div></div></div>`;
+      const isRunning = (r) => !r.ended && !r.lost;
+      // Where a command the page ran shows in the Background view, among Claude's tasks.
+      const runKey = (r) => `run-${r.id}`;
+      // A command the page ran, as a card: opened, or while it runs, it shows the end of its output.
+      function runCard(r) {
+        const st = runState(r);
+        const isOpen = S.route.task === runKey(r);
+        const shown = isOpen || isRunning(r);
+        const q = r.thread && questionOf(r.thread);
+        const t = r.thread && !q && threadOf(r.thread);
+        const where = q
+          ? `<a href="#/t/${esc(q.thread)}/${q.id}">${GLYPH_Q}${qnum(q)}</a>`
+          : t
+            ? tchip(t.id)
+            : "<span>no thread</span>";
+        const took = r.ended
+          ? `<span>· ended ${clock(r.ended)}, after ${elapsed(r.at, r.ended)}</span>`
+          : r.lost
+            ? ""
+            : `<span>· running for ${elapsed(r.at, Date.now())}</span>`;
+        const stop = isRunning(r)
+          ? `<button type="button" class="btn light sm" data-act="runstop" data-id="${r.id}"${r.stopped ? ' aria-disabled="true"' : ""}>${r.stopped ? "Stopping…" : "Stop"}</button>`
+          : "";
+        const log = r.size
+          ? `<span>·</span><a class="shlink" href="#" data-act="shared" data-path="${esc(r.log)}" title="Open the whole log">Log</a>`
+          : "";
+        const output = !shown
+          ? ""
+          : r.tail
+            ? `<pre class="rout" data-k="rout-${r.id}" data-size="${r.size}">${esc(r.tail)}</pre>`
+            : `<div class="rnone">${r.ended ? "It printed nothing." : "It has printed nothing yet."}</div>`;
+        return `<section class="runcard taskcard${isOpen ? " open" : ""}" id="task-${runKey(r)}" data-k="runc-${r.id}"><div class="rhead"><span class="tkind">Yours</span><a class="tdesc" href="${isOpen ? "#/tasks" : taskHref(runKey(r))}" title="${isOpen ? "Hide its output" : "Show its output"}"><code class="cmdline">$ ${esc(r.command)}</code></a><span class="rstate ${st.cls}">${esc(st.label)}</span>${stop}</div><div class="rmeta">${where}<span>· started ${clock(r.at)}</span>${took}${st.note ? `<span>· ${esc(st.note)}</span>` : ""}${log}</div>${output}</section>`;
       }
       // ---------------------------------------------------------------- background work
       // The main conversation's background work the book keeps (book.tasks): running first, by when it
@@ -8301,51 +8413,64 @@
         return `<pre class="rout" data-k="${k}-head">${esc(out.head)}</pre><div class="tgap">… ${left} left out …</div><pre class="rout" data-k="${k}" data-size="${out.size}">${esc(out.tail)}</pre>`;
       }
       function tasksView() {
-        const all = [...(BOOK.tasks || [])];
-        const running = all
-          .filter((x) => x.ended === undefined)
-          .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
-        const ended = all
-          .filter((x) => x.ended !== undefined)
-          .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+        // Claude's work and the commands the person ran here, in one list.
+        const all = [
+          ...(BOOK.tasks || []).map((x) => ({
+            on: x.ended === undefined,
+            from: x.startedAt ?? 0,
+            to: x.endedAt ?? 0,
+            card: () => taskCard(x),
+          })),
+          ...S.runs.map((r) => ({
+            on: isRunning(r),
+            from: r.at,
+            to: r.ended ?? r.at,
+            card: () => runCard(r),
+          })),
+        ];
+        const cards = [
+          ...all.filter((x) => x.on).sort((a, b) => b.from - a.from),
+          ...all.filter((x) => !x.on).sort((a, b) => b.to - a.to),
+        ].map((x) => x.card());
+        const yours = commandsOn()
+          ? ` A message that starts with <code>!</code> runs as a command of yours in <code>${esc(S.data.cwd || "")}</code>.`
+          : "";
+        return `<div class="runs" data-k="tasks"><div class="scroll" id="flow" data-k="flow-tasks"><div class="rflow"><h2>Background work</h2><p class="muted">What Claude runs in the background, and the commands you run from this page: those running, then those that ended most recently. Open one to see what it wrote.${yours}</p>${cards.join("") || '<p class="muted">No background work yet.</p>'}</div></div></div>`;
+      }
+      function taskCard(x) {
         const open = S.route.task;
-        const cards = [...running, ...ended].map((x) => {
-          const st = taskState(x);
-          const isOpen = x.id === open;
-          const threads = taskThreads(x.id);
-          // A subagent another subagent started links to that one, which the threads that wait on it watch
-          // it through.
-          const parent = x.parent
-            ? `<span>· started by</span><a class="tasklink" href="${taskHref(x.parent)}" title="${esc(`Open the background task ${x.parent}`)}"><code>${esc(x.parent)}</code></a>`
-            : "";
-          const where = threads.length
-            ? `<span>· ${x.ended === undefined ? "blocks" : "for"}</span>${threads.map((t) => tchip(t.id)).join(" ")}${parent}`
-            : parent ||
-              (x.ended === undefined && !x.scheduled
-                ? '<span class="tnone">· no thread is blocked on it</span>'
-                : "");
-          const started = x.startedAt
-            ? `<span>· ${x.scheduled ? "set" : "started"} ${clock(x.startedAt)}</span>`
-            : "";
-          const took =
-            x.ended === undefined
-              ? x.startedAt && !x.scheduled
-                ? `<span>· running for ${elapsed(x.startedAt, Date.now())}</span>`
-                : ""
-              : x.endedAt
-                ? `<span>· ended ${clock(x.endedAt)}${x.startedAt ? `, after ${elapsed(x.startedAt, x.endedAt)}` : ""}</span>`
-                : "";
-          const repeat = x.scheduled?.recurring
-            ? "<span>· recurring</span>"
-            : "";
-          const desc = x.description.trim() || x.id;
-          const rc = taskAnalyses(x.id);
-          const analyses = rc.length
-            ? `<span>· root cause ${rc.length > 1 ? "analyses" : "analysis"}</span>${rc.map((a) => rcLink(a, `<code>${esc(a)}</code>`)).join(" ")}`
-            : "";
-          return `<section class="runcard taskcard${isOpen ? " open" : ""}" id="task-${esc(x.id)}" data-k="taskc-${esc(x.id)}"><div class="rhead"><span class="tkind">${esc(taskKind(x))}</span><a class="tdesc" href="${isOpen ? "#/tasks" : taskHref(x.id)}" title="${isOpen ? "Hide its output" : "Show its output"}">${esc(clip(desc.replace(/\s+/g, " "), 200))}</a><span class="rstate ${st.cls}">${esc(st.label)}</span></div><div class="rmeta"><code>${esc(x.id)}</code>${started}${took}${repeat}${where}${analyses}</div>${isOpen ? (x.scheduled ? `<pre class="rout" data-k="tprompt-${esc(x.id)}">${esc(x.scheduled.prompt)}</pre>` : taskOutputHtml(x)) : ""}</section>`;
-        });
-        return `<div class="runs" data-k="tasks"><div class="scroll" id="flow" data-k="flow-tasks"><div class="rflow"><h2>Background work</h2><p class="muted">The background commands, monitors, workflows, subagents and scheduled jobs of the main conversation: those running, and those that ended most recently. Open one to see what it wrote.</p>${cards.join("") || '<p class="muted">No background work yet.</p>'}</div></div></div>`;
+        const st = taskState(x);
+        const isOpen = x.id === open;
+        const threads = taskThreads(x.id);
+        // A subagent another subagent started links to that one, which the threads that wait on it watch
+        // it through.
+        const parent = x.parent
+          ? `<span>· started by</span><a class="tasklink" href="${taskHref(x.parent)}" title="${esc(`Open the background task ${x.parent}`)}"><code>${esc(x.parent)}</code></a>`
+          : "";
+        const where = threads.length
+          ? `<span>· ${x.ended === undefined ? "blocks" : "for"}</span>${threads.map((t) => tchip(t.id)).join(" ")}${parent}`
+          : parent ||
+            (x.ended === undefined && !x.scheduled
+              ? '<span class="tnone">· no thread is blocked on it</span>'
+              : "");
+        const started = x.startedAt
+          ? `<span>· ${x.scheduled ? "set" : "started"} ${clock(x.startedAt)}</span>`
+          : "";
+        const took =
+          x.ended === undefined
+            ? x.startedAt && !x.scheduled
+              ? `<span>· running for ${elapsed(x.startedAt, Date.now())}</span>`
+              : ""
+            : x.endedAt
+              ? `<span>· ended ${clock(x.endedAt)}${x.startedAt ? `, after ${elapsed(x.startedAt, x.endedAt)}` : ""}</span>`
+              : "";
+        const repeat = x.scheduled?.recurring ? "<span>· recurring</span>" : "";
+        const desc = x.description.trim() || x.id;
+        const rc = taskAnalyses(x.id);
+        const analyses = rc.length
+          ? `<span>· root cause ${rc.length > 1 ? "analyses" : "analysis"}</span>${rc.map((a) => rcLink(a, `<code>${esc(a)}</code>`)).join(" ")}`
+          : "";
+        return `<section class="runcard taskcard${isOpen ? " open" : ""}" id="task-${esc(x.id)}" data-k="taskc-${esc(x.id)}"><div class="rhead"><span class="tkind">${esc(taskKind(x))}</span><a class="tdesc" href="${isOpen ? "#/tasks" : taskHref(x.id)}" title="${isOpen ? "Hide its output" : "Show its output"}">${esc(clip(desc.replace(/\s+/g, " "), 200))}</a><span class="rstate ${st.cls}">${esc(st.label)}</span></div><div class="rmeta"><code>${esc(x.id)}</code>${started}${took}${repeat}${where}${analyses}</div>${isOpen ? (x.scheduled ? `<pre class="rout" data-k="tprompt-${esc(x.id)}">${esc(x.scheduled.prompt)}</pre>` : taskOutputHtml(x)) : ""}</section>`;
       }
 
       // The confirmation a `! cmd` link opens: the command, where it runs, and Run.
@@ -8863,10 +8988,17 @@
       const BOX_GRIP =
         '<button type="button" class="tgrip" data-drag="box" data-box="compose" aria-label="Resize message boxes (arrow keys)"></button>';
 
+      // Whether the version shown of a question takes a note no more.
+      function noteDone(q, view) {
+        const { q: vq, sent } = asViewed(q, view);
+        return vq.status !== "open" || sent !== undefined;
+      }
+      const noteLocked = (q, view) =>
+        noteDone(q, view) || view.old || OUTIDS.has(q.id);
       function noteHtml(q, view, phone) {
         const { q: vq, sent } = asViewed(q, view);
-        const done = vq.status !== "open" || sent !== undefined;
-        const ro = done || view.old || OUTIDS.has(q.id);
+        const done = noteDone(q, view);
+        const ro = noteLocked(q, view);
         // A note of only spaces and new lines is no draft, but stays in the box as typed.
         let value = DRAFTS[q.id]?.note || S.noteTyped[q.id] || "";
         if (done)
@@ -8882,7 +9014,10 @@
             ? "Note, or an answer in your own words"
             : "Note with your answer, or an answer in your own words"
           : "Your answer";
-        return `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label>${textBox(`id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}`, value)}${phone ? "" : `<span class="aline">${esc(view.settled ? settledLine(view.settled) : answerLine(q))}</span>`}`;
+        const box = `<label class="notel" for="note-${q.id}${phone ? "-p" : ""}">${label}</label>${textBox(`id="note-${q.id}${phone ? "-p" : ""}" rows="2" data-bind="note:${q.id}"${ro ? " readonly" : ""}${view.options.length ? "" : ' placeholder="Type your answer"'}`, value)}${phone ? "" : `<span class="aline">${esc(view.settled ? settledLine(view.settled) : answerLine(q))}</span>`}`;
+        return phone
+          ? box
+          : `<div class="qnote${ro ? "" : " pin"}" data-k="qnote">${box}</div>`;
       }
 
       function stateNote(q, st) {
@@ -9003,7 +9138,7 @@
         );
       }
       function discBox(q, id) {
-        return `${chatBox(q, "chat")}${slashHtml(`chat:${q.id}`, S.chat[q.id])}${filesHtml(`chat:${q.id}`)}<button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "csend")}</div>`;
+        return `${chatBox(q, "chat pin")}${slashHtml(`chat:${q.id}`, S.chat[q.id])}${filesHtml(`chat:${q.id}`)}<button type="button" class="tgrip" data-drag="box" data-box="chat" aria-label="Resize message boxes in discussions (arrow keys)"></button><label class="sr" for="chat-${q.id}${id || ""}">Write in question ${qnum(q)}'s thread</label>${textBox(`id="chat-${q.id}${id || ""}" rows="1" data-bind="chat:${q.id}" placeholder="${chatPlaceholder()}"`, S.chat[q.id] || "")}${attachButton(`chat:${q.id}`)}${chatSend(q, "csend")}</div>`;
       }
 
       function cardHtml(q) {
@@ -9012,16 +9147,18 @@
         const view = qView(q);
         const note = stateNote(q, st);
         const disc = discItems(q, t, false);
-        const hasOpts = view.options.length > 0;
+        const written = noteHtml(q, view, false);
+        // A note that takes no more words scrolls by with the question.
+        const locked = noteLocked(q, view);
         const head = `<div class="dhead"><span>Discussion${disc.count ? ` · ${disc.count}` : ""}</span>${disc.unread ? `<span class="new">${disc.unread} new</span>` : ""}</div>`;
         return `<section class="card" data-k="card-${q.id}" id="card-${q.id}" aria-label="Question ${qnum(q)}">
 <div class="cstrip" style="--sbg:${st.sbg};--sfg:${st.sfg}"><span><span class="qn">${GLYPH_Q}${qnum(q)}</span> · asked ${clock(q.askedAt)}</span><span class="slabel">${esc(st.chip || st.label)}</span></div>
 ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
-<div class="cbody${hasOpts || q.multiSelect ? "" : " short"}">
-<div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${noteHtml(q, view, false)}</div></div>
+<div class="cbody">
+<div class="cleft${view.multi ? " multi" : ""}${view.old ? " old" : ""}"><div class="cmain"><div class="cstick">${versionBar(q, view)}<div class="qbody"><h2>${inline(view.text)}</h2>${view.context ? `<div class="ctx"><span class="k">Context</span><div class="prose">${mdWith(view.context, view.files)}</div></div>` : ""}${optionsHtml(q, view)}${previewHtml(q, view)}${locked ? written : ""}</div></div></div>${locked ? "" : written}</div>
 <button type="button" class="csep" data-drag="split" aria-label="Resize question and discussion (arrow keys)"><span></span><span class="grip"></span></button>
-<div class="cright">${head}<div class="disc" data-disc="${q.id}" data-k="disc-${q.id}">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div>${discBox(q)}</div>
-</div><button type="button" class="cgrip" data-drag="card" aria-label="Resize question cards (arrow keys)"></button></section>`;
+<div class="cright"><div class="cmain"><div class="cstick">${head}<div class="disc" data-disc="${q.id}" data-k="disc-${q.id}">${disc.html || '<div class="nochat">Nothing yet.</div>'}</div></div></div>${discBox(q)}</div>
+</div></section>`;
       }
 
       // ---------------------------------------------------------------- thread view
@@ -9180,6 +9317,38 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           : `<div class="msg mine gone" data-k="gone-${m.id}"><strong class="who">You</strong><span class="when">${clock(m.at)}</span><div class="body">${promptBody(m.text)}<div class="also">${goneNote(m)}</div></div></div>`;
       }
 
+      // Events that say only how the thread is kept, a run of which draws as one line until it is opened.
+      const SMALL_EVENTS = new Set(["opened", "renamed", "summary", "status"]);
+      function foldEvents(evs) {
+        const out = [];
+        let run = [];
+        const flush = () => {
+          if (run.length < 2) out.push(...run.map((e) => e.html));
+          else {
+            const id = run[0].x.id;
+            const open = S.evOpen.has(id);
+            // Folded, its line stands for the entries it hides: seen, it marks them read.
+            const unread = open
+              ? []
+              : run.filter((e) => e.unr).map((e) => e.x.id);
+            out.push(
+              `<div class="ev${!open && run.some((e) => e.isNew) ? " isnew" : ""}" data-k="evf-${id}"${dataUnread(unread)}><span>${clock(run[0].x.at)}</span><span class="evb"><i class="bul"></i><button type="button" class="evfold" data-act="evfold" data-id="${id}" aria-expanded="${open}">${run.length} updates${open ? CHEV_D : CHEV_R}</button></span></div>`,
+            );
+            if (open) out.push(...run.map((e) => e.html));
+          }
+          run = [];
+        };
+        for (const e of evs) {
+          if (e.x && SMALL_EVENTS.has(e.x.event)) run.push(e);
+          else {
+            flush();
+            out.push(e.html);
+          }
+        }
+        flush();
+        return out.join("");
+      }
+
       function flowHtml(t, cardFn) {
         const entries = historyOf(BOOK, t.id);
         const un = entries.filter((x) => !isRead(BOOK, t, x));
@@ -9195,7 +9364,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const flush = () => {
           if (evs.length)
             out.push(
-              `<div class="evs" data-k="evs-${evsKey}">${evs.join("")}</div>`,
+              `<div class="evs" data-k="evs-${evsKey}">${foldEvents(evs)}</div>`,
             );
           evs = [];
         };
@@ -9254,9 +9423,12 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           if (x.kind === "event") {
             const unr = !isRead(BOOK, t, x);
             if (!evs.length) evsKey = x.id;
-            evs.push(
-              `<div class="ev${uf.ids.has(x.id) ? " isnew" : ""}" data-k="ev-${x.id}"${dataUnread(unr ? [x.id] : [])}><span>${clock(x.at)}</span><span class="evb"><i class="bul"></i><span>${eventHtml(x, rev[x.id])}</span></span></div>`,
-            );
+            evs.push({
+              x,
+              unr,
+              isNew: uf.ids.has(x.id),
+              html: `<div class="ev${uf.ids.has(x.id) ? " isnew" : ""}" data-k="ev-${x.id}"${dataUnread(unr ? [x.id] : [])}><span>${clock(x.at)}</span><span class="evb"><i class="bul"></i><span>${eventHtml(x, rev[x.id])}</span></span></div>`,
+            });
             const q = x.event === "asked" ? questionOf(x.question) : undefined;
             if (q && !done.has(q.id)) {
               flush();
@@ -9266,9 +9438,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           } else if (aboutQuestion(t, x)) {
             const unr = x.kind !== "prompt" && !isRead(BOOK, t, x);
             if (!evs.length) evsKey = x.id;
-            evs.push(
-              stubHtml(x, aboutQuestion(t, x), unr, unr || uf.ids.has(x.id)),
-            );
+            evs.push({
+              html: stubHtml(
+                x,
+                aboutQuestion(t, x),
+                unr,
+                unr || uf.ids.has(x.id),
+              ),
+            });
           } else {
             flush();
             out.push(msgHtml(t, x, after, uf));
@@ -9300,7 +9477,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       // Keyed, so the drawing that adds or drops it keeps the box after it, which holds the focus.
       const cmdHint = (cmd) =>
         cmd
-          ? `<div class="cmdhint" data-k="cmdhint">Runs as a shell command in <code>${esc(S.data?.cwd || "")}</code>; its output goes to Claude when it ends. <a href="#/runs">Commands</a></div>`
+          ? `<div class="cmdhint" data-k="cmdhint">Runs as a shell command in <code>${esc(S.data?.cwd || "")}</code>; its output goes to Claude when it ends.</div>`
           : "";
 
       function metaLine(t) {
@@ -9360,7 +9537,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         return `<div class="ghead g-new" data-k="gh-new"><span>New, waiting for Claude</span><span>${ps.length}</span></div>${ps
           .map(
             (p) =>
-              `<div class="row${S.route.newId === p.id ? " sel" : ""}" data-k="newrow-${p.id}"><a class="rowlink" href="#/new/${p.id}" aria-label="${esc(newTitle(p))}"${S.route.newId === p.id ? ' aria-current="page"' : ""}></a><span class="dot"></span><span class="rbody"><span class="rtop"><span class="rtitle">${esc(newTitle(p))}</span><span class="age">${ago(p.at || 0)}</span></span><span class="rbot"><span class="rstatus">Waiting for Claude to open and name it</span></span></span><span class="hashtag" aria-hidden="true">new</span></div>`,
+              `<div class="row${S.route.newId === p.id ? " sel" : ""}" data-k="newrow-${p.id}"><a class="rowlink" href="#/new/${p.id}" aria-label="${esc(newTitle(p))}"${S.route.newId === p.id ? ' aria-current="page"' : ""}></a><span class="dot"></span><span class="rbody"><span class="rtop"><span class="rtitle">${esc(newTitle(p))}</span><span class="age">${ago(p.at || 0)}</span></span><span class="rstatus">Waiting for Claude to open and name it</span></span><span class="hashtag" aria-hidden="true">new</span></div>`,
           )
           .join("")}`;
       }
@@ -9468,12 +9645,22 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         ];
       }
 
+      function askLine(q) {
+        const st = qState(q);
+        const text = plain(q.text);
+        const note = { unsent: "not sent yet", sent: "sent" }[st.key];
+        return `<a class="st-${st.key}" href="#/t/${esc(q.thread)}/${esc(q.id)}" title="${esc(text)}${note ? ` (your answer is ${note})` : ""}">${esc(text)}</a>`;
+      }
       function rowHtml(r, sel, first) {
         const t = r.t;
-        const n = forYou(t.id);
-        const status = statusHtml(t);
+        // A thread that waits on the person shows its questions, as the list of sessions does.
+        const asks =
+          t.status === "open" && !r.blocked && r.derived !== undefined
+            ? waitingOn(BOOK, t.id)
+            : [];
+        const status = asks.length ? heldHtml(t) : statusHtml(t);
         const unread = r.unread > 0;
-        return `<div class="row${sel ? " sel" : ""}${unread ? " unread" : ""}${first ? " firstread" : ""}" data-k="row-${esc(t.id)}"><a class="rowlink" href="#/t/${esc(t.id)}" aria-label="${esc(titleOf(t))}"${sel ? ' aria-current="page"' : ""}></a>${unread ? `<button type="button" class="dot" data-act="markread" data-id="${esc(t.id)}" title="Mark read" aria-label="Mark ${esc(titleOf(t))} read"></button><span class="sr">Unread.</span>` : '<span class="dot"></span>'}<span class="rbody"><span class="rtop"><span class="rtitle">${esc(titleOf(t))}</span><span class="age">${ago(t.updatedAt || 0)}</span></span><span class="rbot"><span class="rstatus">${status}</span>${n ? `<span class="forme">${n} for you</span>` : ""}</span></span><span class="hashtag" aria-hidden="true">${esc(t.id)}</span></div>`;
+        return `<div class="row${sel ? " sel" : ""}${unread ? " unread" : ""}${first ? " firstread" : ""}" data-k="row-${esc(t.id)}"><a class="rowlink" href="#/t/${esc(t.id)}" aria-label="${esc(titleOf(t))}"${sel ? ' aria-current="page"' : ""}></a>${unread ? `<button type="button" class="dot" data-act="markread" data-id="${esc(t.id)}" title="Mark read" aria-label="Mark ${esc(titleOf(t))} read"></button><span class="sr">Unread.</span>` : '<span class="dot"></span>'}<span class="rbody"><span class="rtop"><span class="rtitle">${esc(titleOf(t))}</span><span class="age">${ago(t.updatedAt || 0)}</span></span>${asks.length ? `<span class="asks">${asks.map(askLine).join("")}</span>` : ""}${status || !asks.length ? `<span class="rstatus">${status}</span>` : ""}</span><span class="hashtag" aria-hidden="true">${esc(t.id)}</span></div>`;
       }
 
       function listHtml(sel) {
@@ -10009,32 +10196,15 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const times = BOOK.threads.map((t) => t.createdAt).filter(Boolean);
         if (!times.length) return "";
         const s = Math.min(...times);
-        return `since ${sameDay(s, Date.now()) ? "" : new Intl.DateTimeFormat([], { weekday: "short" }).format(s) + " "}${clock(s)}`;
-      }
-
-      // The plugin version the session's hooks loaded, and when it or another plugin of the marketplace
-      // the session loaded is older than its folder holds now, the button that reloads them, for its header.
-      // A session that named no version shows the button alone.
-      function versionHtml(s) {
-        return modelHtml(s) + pluginVersionHtml(s) + restartHtml(s);
-      }
-      function pluginVersionHtml(s) {
-        const button = reloadHtml(s);
-        if (!s.version) return button;
-        if (!s.versionBehind)
-          return `<span class="sver">threads ${esc(s.version)}</span>${button}`;
-        // Beside the button, the version in the warning colour says enough; alone it says what to do.
-        // Without the button (hooks too old to reload from here), it says how to bring it up to date.
-        return `<span class="svline"><span class="sver behind" title="This session runs an older threads than the server.">threads ${esc(s.version)}${button ? "" : " · run /reload-plugins in it"}</span>${button}</span>`;
+        return `${sameDay(s, Date.now()) ? "" : new Intl.DateTimeFormat([], { weekday: "short" }).format(s) + " "}${clock(s)}`;
       }
 
       // How long the page says Restarting… after it asked for a restart, until the session's record says
       // more; and how long a restart that waits for its session to exit is shown as one under way.
       const RESTART_ASK_MS = 15_000;
       const RESTART_WAIT_MS = 600_000;
-      // The Claude Code a running session runs, when a newer one is installed, with the button that restarts
-      // the session on it; and how the session's last restart from the page went. The session comes back
-      // in a detached tmux session, which the person reaches with `tmux attach -t <name>`.
+      // Whether a restart the page asked for is under way. The session comes back in a detached tmux
+      // session, which the person reaches with `tmux attach -t <name>`.
       function isRestarting(s) {
         const r = s.restart;
         const asked = S.restartAsked[s.session];
@@ -10043,20 +10213,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           (asked !== undefined && Date.now() - asked < RESTART_ASK_MS) ||
           (r?.state === "waiting" && Date.now() - r.at * 1000 < RESTART_WAIT_MS)
         );
-      }
-      function restartHtml(s) {
-        const r = s.restart;
-        if (isRestarting(s))
-          return `<span class="sreload pending" role="status" title="The session restarts once its turn ends">Restarting…</span>`;
-        let note = "";
-        if (r?.state === "failed")
-          note = `<span class="sver behind" title="${esc(r.error || "")}">Restart failed: ${esc(r.error || "")}</span>`;
-        else if (r?.state === "started" && s.running)
-          note = `<span class="sver" title="Attach to its terminal with: tmux attach -t ${esc(r.tmux)}">in tmux ${esc(r.tmux)}</span>`;
-        if (!s.running || !s.claudeBehind) return note;
-        const version = `<span class="sver behind" title="Claude Code ${esc(s.claudeInstalled)} is installed${s.restarts ? "" : ": reload this session's plugins to restart it from here"}">Claude Code ${esc(s.claude)}</span>`;
-        if (!s.restarts) return note + version;
-        return `${note}<span class="svline">${version}${restartButton(s)}</span>`;
       }
       function restartButton(s) {
         const busy = s.working || s.background?.length;
@@ -10182,8 +10338,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (!m) return id || "";
         return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}${m[4] ? " (1M)" : ""}`;
       }
-      // The model and effort a running session runs, as its hooks noted them: in its header a button
-      // that opens the box to change them, where its hooks run the page's /model and /effort. A choice not yet run shows after an arrow.
+      // The model and effort a running session runs, as its hooks noted them, in the box about it: a button
+      // that opens the box to change them, where its hooks run the page's /model and /effort. A choice not
+      // yet run shows after an arrow.
       function modelHtml(s) {
         if (!s.running || !s.model) return "";
         const now = `${esc(modelName(s.model))}${s.effort ? ` · ${esc(s.effort)}` : ""}`;
@@ -10196,16 +10353,21 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const pending = to
           ? ` <span class="to">→ ${esc(to)} when idle</span>`
           : "";
-        const inHeader =
-          S.data?.session === s.session && S.sessionId === s.session;
-        if (!inHeader || !s.models)
-          return `<span class="smodel" title="The model and effort this session runs">${now}${pending}</span>`;
+        if (!s.models) return `<span>${now}${pending}</span>`;
         return `<button type="button" class="smodel" data-act="modelpick" title="Change this session's model or effort">${now}${pending}</button>`;
       }
       function openModelPick() {
         const d = S.data;
         if (!d) return;
-        S.modelPick = { model: null, effort: null, other: "", models: null };
+        // Cancelled, it leads back to the box about the session when it was opened from there.
+        S.modelPick = {
+          model: null,
+          effort: null,
+          other: "",
+          models: null,
+          back: S.updates,
+        };
+        S.updates = null;
         render();
         // The exact models, from Claude Code's cached catalog and the transcripts, which the server finds.
         fetch("/api/models")
@@ -10216,6 +10378,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             S.modelPick.models = Array.isArray(models) ? models : [];
             render();
           });
+      }
+      function closeModelPick() {
+        S.updates = S.modelPick?.back ?? null;
+        S.modelPick = null;
+        render();
       }
       function renderModelPick() {
         const host = $("#modelpick");
@@ -10275,13 +10442,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           )
         )
           return;
-        S.modelPick = null;
-        render();
+        closeModelPick();
         const session = encodeURIComponent(S.sessionId);
         try {
           if (model) await post(`/s/${session}/model`, { model });
           if (p.effort)
             await post(`/s/${session}/effort`, { effort: p.effort });
+          // The box about the session shows the choice while it waits; typed, nothing else would.
+          if (!p.back)
+            toast(
+              `${[model && `/model ${model}`, p.effort && `/effort ${p.effort}`].filter(Boolean).join(" and ")} runs once the session is idle.`,
+            );
         } catch (e) {
           toast(
             e?.status === 400
@@ -10293,14 +10464,36 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
       }
 
+      // The views of a session: in its header on a desktop, in a bar at the foot of the screen on a phone.
+      const VIEW_ICON = {
+        inbox:
+          '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 13 6.5 5h11L20 13v6H4zM4 13h5l1.500 3h3L15 13h5"/></svg>',
+        conv: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H11l-4 4v-4H4z"/></svg>',
+        tasks:
+          '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM8 10l2.500 2L8 14M13 15h3"/></svg>',
+      };
+      function viewButtons(icons) {
+        const n = runningTasks().length + S.runs.filter(isRunning).length;
+        const now = S.route.conv ? "conv" : S.route.tasks ? "tasks" : "inbox";
+        return [
+          ["inbox", "Inbox"],
+          ["conv", "Conversation"],
+          ["tasks", `Background${n ? ` · ${n}` : ""}`],
+        ]
+          .map(
+            ([v, label]) =>
+              `<button type="button" data-act="view" data-v="${v}" aria-pressed="${v === now}">${icons ? VIEW_ICON[v] : ""}${icons ? `<span>${label}</span>` : label}</button>`,
+          )
+          .join("");
+      }
+      // The session's name, which opens the box about it.
+      const nameButton = (d) =>
+        `<button type="button" class="sname" data-act="updates" data-s="${esc(d.session)}" aria-haspopup="dialog" title="About this session"><span>${esc(d.name)}</span>${CHEV}</button>`;
       function desktopPage() {
         const d = S.data;
-        const meta = [d.cwd, startedText()].filter(Boolean).join(" · ");
-        const header = `<header class="hdr"><div class="left"><a class="logo" href="/" aria-label="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span><a class="sname" href="/" title="Back to all sessions">${esc(d.name)}</a><span class="meta">${esc(meta)}</span>${versionHtml(d)}</div><div class="switch" role="group" aria-label="View"><button type="button" data-act="view" data-v="inbox" aria-pressed="${!S.route.conv && !S.route.runs && !S.route.tasks}">Inbox</button><button type="button" data-act="view" data-v="conv" aria-pressed="${S.route.conv}">Conversation</button>${commandsOn() || S.runs.length ? `<button type="button" data-act="view" data-v="runs" aria-pressed="${S.route.runs}">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length}` : ""}</button>` : ""}<button type="button" data-act="view" data-v="tasks" aria-pressed="${S.route.tasks}">Background${runningTasks().length ? ` · ${runningTasks().length}` : ""}</button></div><div class="hright">${workingHtml()}${bellHtml()}${themeHtml()}</div></header>`;
+        const header = `<header class="hdr insess"><div class="left"><a class="logo" href="/" aria-label="All sessions" title="All sessions">${LOGO}<span>threads</span></a><span class="muted" aria-hidden="true">/</span>${nameButton(d)}</div><div class="switch" role="group" aria-label="View">${viewButtons(false)}</div><div class="hright">${marksHtml(d)}${workingHtml()}${bellHtml()}${themeHtml()}</div></header>`;
         if (S.route.conv)
           return `<div class="shell" data-k="shell">${header}${convHtml()}</div>`;
-        if (S.route.runs)
-          return `<div class="shell" data-k="shell">${header}${runsView()}</div>`;
         if (S.route.tasks)
           return `<div class="shell" data-k="shell">${header}${tasksView()}</div>`;
         const t = S.route.newId === null ? selectedThread() : null;
@@ -10389,13 +10582,43 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           ? `<span class="marks">${marks.join("")}</span>`
           : "";
       }
+      // The box about a session: on its own page, what it runs and where; and, there and in the list of
+      // sessions, what an update left it to do.
+      function aboutHtml(s) {
+        const r = s.restart;
+        const rows = [
+          ["Folder", s.cwd && `<code>${esc(s.cwd)}</code>`],
+          ["Started", startedText()],
+          ["Model", modelHtml(s)],
+          ["threads", s.version && esc(s.version)],
+          ["Claude Code", s.running && s.claude && esc(s.claude)],
+          [
+            "Terminal",
+            r?.state === "started" &&
+              s.running &&
+              `<code>tmux attach -t ${esc(r.tmux)}</code>`,
+          ],
+        ].filter(([, v]) => v);
+        return `<dl class="about">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+      }
       function renderUpdates() {
         const host = $("#updbox");
-        const s = (S.list || []).find((x) => x.session === S.updates);
+        const own = S.data?.session === S.updates;
+        const s = own
+          ? S.data
+          : (S.list || []).find((x) => x.session === S.updates);
         if (!s) {
           if (host.firstChild) host.replaceChildren();
           return;
         }
+        const rows = updateRows(s);
+        morph(
+          host,
+          `<div class="dpback" data-act="updclose"></div><div class="askpop" role="dialog" aria-label="${own ? "About" : "Updates for"} ${esc(s.name)}" aria-modal="true"><h2>${esc(s.name)}</h2>${own ? aboutHtml(s) : ""}${rows.length ? `<div class="upds">${rows.join("")}</div>` : own ? "" : "<p>It is up to date.</p>"}<div class="askbtns"><button type="button" class="btn" data-act="updclose">Close</button></div></div>`,
+        );
+      }
+      // A line for the plugins and one for Claude Code, for each that needs something or is at it.
+      function updateRows(s) {
         const rows = [];
         if (needsReload(s)) {
           const names = s.behindPlugins?.length ? s.behindPlugins : ["threads"];
@@ -10430,10 +10653,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             }</p>${isRestarting(s) ? '<span class="sreload pending" role="status">Restarting…</span>' : s.claudeBehind && s.restarts ? restartButton(s) : ""}</div>`,
           );
         }
-        morph(
-          host,
-          `<div class="dpback" data-act="updclose"></div><div class="askpop" role="dialog" aria-label="Updates for ${esc(s.name)}" aria-modal="true"><h2>${esc(s.name)}</h2>${rows.length ? `<div class="upds">${rows.join("")}</div>` : "<p>It is up to date.</p>"}<div class="askbtns"><button type="button" class="btn" data-act="updclose">Close</button></div></div>`,
-        );
+        return rows;
       }
 
       function entryPage() {
@@ -10473,9 +10693,10 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
 
       function phoneInbox() {
         const d = S.data;
-        const groups = listHtml(null);
-        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${bellHtml()}${themeHtml()}</span></div><div class="psess"><div><h1 class="sess">${esc(d.name)}</h1><span class="mono muted" style="font-size:12px">${esc(d.cwd || "")}</span> ${versionHtml(d)}</div></div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${groups}<a class="more" href="#/conv" style="display:flex;align-items:center;padding-left:16px;text-decoration:none;margin-top:auto">Whole conversation →</a>${commandsOn() || S.runs.length ? `<a class="more" href="#/runs" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Commands${S.runs.some((r) => !r.ended && !r.lost) ? ` · ${S.runs.filter((r) => !r.ended && !r.lost).length} running` : ""} →</a>` : ""}<a class="more" href="#/tasks" style="display:flex;align-items:center;padding-left:16px;text-decoration:none">Background work${runningTasks().length ? ` · ${runningTasks().length} running` : ""} →</a></div>${listFoot()}</div>`;
+        return `<div class="ph inbox" data-k="ph-inbox"><header class="phead"><div class="ptop"><a class="back" href="/">${BACK}Sessions</a><span class="hright">${workingHtml()}${bellHtml()}${themeHtml()}</span></div><div class="psess"><h1 class="sess">${nameButton(d)}</h1>${marksHtml(d)}</div><div class="psearch">${SEARCH}<input id="find-p" type="search" aria-label="Find a thread or question" placeholder="Search" data-bind="find" value="${esc(S.find)}" autocomplete="off"></div></header><div class="scroll" id="flow" data-k="ph-list" style="display:flex;flex-direction:column">${listHtml(null)}</div>${listFoot()}${viewsBar()}</div>`;
       }
+      const viewsBar = () =>
+        `<nav class="vbar" aria-label="View" data-k="vbar">${viewButtons(true)}</nav>`;
 
       function phoneThread(t) {
         const st = statusHtml(t, true);
@@ -10513,16 +10734,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       }
 
       function phoneConv() {
-        return `<div class="ph" data-k="ph-conv" style="background:var(--read)"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a></header>${convHtml()}</div>`;
+        return `<div class="ph" data-k="ph-conv" style="background:var(--read)">${convHtml()}${viewsBar()}</div>`;
       }
 
       function phonePage() {
         const r = S.route;
         if (r.conv) return phoneConv();
-        if (r.runs)
-          return `<div class="ph" data-k="ph-runs" style="background:var(--read)"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a></header>${runsView()}</div>`;
         if (r.tasks)
-          return `<div class="ph" data-k="ph-tasks" style="background:var(--read)"><header class="phead"><a class="back" href="#/">${BACK}Inbox</a></header>${tasksView()}</div>`;
+          return `<div class="ph" data-k="ph-tasks" style="background:var(--read)">${tasksView()}${viewsBar()}</div>`;
         if (r.newId !== null) {
           followNewThread();
           return phoneNew(r.newId);
@@ -10706,7 +10925,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const p = location.hash.replace(/^#\/?/, "").split("/");
         const r = {
           conv: false,
-          runs: false,
           tasks: false,
           task: null,
           thread: null,
@@ -10717,7 +10935,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (p[0] === "conv") r.conv = true;
         // A thread the person started on the page, until Claude opens it: by its message's outbox id.
         else if (p[0] === "new" && /^\d+$/.test(p[1] || "")) r.newId = +p[1];
-        else if (p[0] === "runs") r.runs = true;
+        else if (p[0] === "runs") r.tasks = true;
         else if (p[0] === "tasks") {
           r.tasks = true;
           r.task = p[1] ? decodeURIComponent(p[1]) : null;
@@ -10737,7 +10955,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function viewKey() {
         const r = S.route;
         if (r.conv) return `conv|${S.tr.loaded}`;
-        if (r.runs) return "runs";
         if (r.tasks) return "tasks";
         if (r.newId !== null) return `new|${r.newId}`;
         const t = S.phone ? r.thread && threadOf(r.thread) : selectedThread();
@@ -10754,7 +10971,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         if (
           old.thread !== S.route.thread ||
           old.conv !== S.route.conv ||
-          old.runs !== S.route.runs ||
           old.tasks !== S.route.tasks ||
           old.newId !== S.route.newId
         ) {
@@ -10775,7 +10991,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const s = document.documentElement.style;
         s.setProperty("--lw", `${S.listW}px`);
         s.setProperty("--split", `${S.split}%`);
-        s.setProperty("--cdy", `${S.cardDy}px`);
         const px = (name, v) =>
           v === null ? s.removeProperty(name) : s.setProperty(name, `${v}px`);
         px("--boxh", S.boxH.compose);
@@ -10824,10 +11039,17 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         el.style.height = `${Math.min(el.scrollHeight + 2, innerHeight * 0.4)}px`;
         for (const [a, top] of scrolled) a.scrollTop = top;
         if (document.activeElement !== el) return;
+        // A box above one pinned at the foot of its column ends above that one.
+        const pin = el.closest(".pin")
+          ? null
+          : el.closest(".cleft, .cright")?.querySelector(".pin");
+        const under = pin ? pin.getBoundingClientRect().top : Infinity;
         for (let a = el.parentElement; a; a = a.parentElement) {
           if (a.scrollHeight <= a.clientHeight) continue;
-          const bottom =
-            a === page ? innerHeight : a.getBoundingClientRect().bottom;
+          const bottom = Math.min(
+            under,
+            a === page ? innerHeight : a.getBoundingClientRect().bottom,
+          );
           const below = el.getBoundingClientRect().bottom - bottom;
           if (below > 0) a.scrollTop += below;
         }
@@ -10863,7 +11085,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
                 ?.scrollIntoView({ block: "start" });
           }
         }
-        for (const el of $$(".disc[data-disc]"))
+        stickCards();
+        for (const el of $$(".scroll.disc[data-disc]"))
           if (!inited.has(el)) {
             inited.add(el);
             const u = $(".unreadline", el);
@@ -10872,6 +11095,21 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         observeUnread();
         placeNext();
       }
+      // A card's column taller than the view, less its box, scrolls to its end before it stays put, so
+      // that every part of it comes into view.
+      function stickCards() {
+        const view = $("#flow")?.clientHeight ?? 0;
+        for (const el of $$(".cstick")) {
+          stuck.observe(el);
+          const box = el.parentElement.nextElementSibling;
+          if (box) stuck.observe(box);
+          const top = `${Math.min(0, view - (box?.offsetHeight ?? 0) - el.offsetHeight)}px`;
+          if (el.style.top !== top) el.style.top = top;
+        }
+      }
+      // An image that loads, or a window that changes its size, changes a column's height.
+      const stuck = new ResizeObserver(() => stickCards());
+      addEventListener("resize", () => stickCards());
       function initScroll(key) {
         const flow = $("#flow");
         if (!flow || !flow.querySelector(".flow,.pflow,.cflow")) return;
@@ -10936,11 +11174,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       const inView = (el, box) => {
         const r = el.getBoundingClientRect();
         const v = box.getBoundingClientRect();
-        const d = el.closest(".disc");
-        const dv = d && d !== box ? d.getBoundingClientRect() : v;
-        const seen =
-          Math.min(r.bottom, v.bottom, dv.bottom) -
-          Math.max(r.top, v.top, dv.top);
+        const seen = Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top);
         return seen >= Math.min(r.height / 2, 200);
       };
       function nextUnread() {
@@ -10957,8 +11191,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           return;
         }
         const top = flow.getBoundingClientRect().top + 24;
-        const entryTop = (x) =>
-          (x.closest(".disc") || x).getBoundingClientRect().top;
+        const entryTop = (x) => x.getBoundingClientRect().top;
         const el =
           (last &&
             els.find(
@@ -10976,10 +11209,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         const disc = el.closest(".disc");
         if (disc && disc !== flow) {
-          disc.scrollTop +=
-            el.getBoundingClientRect().top -
-            disc.getBoundingClientRect().top -
-            8;
           // The card's head shows with the entry when both fit in the pane; else the entry alone.
           const card = disc.closest(".card,.pcard");
           const fits =
@@ -11000,8 +11229,8 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           });
         } else toEl(el, 24, true);
       }
-      // At the foot of the pane on a wide screen; on a phone in the header's top row, clear of the
-      // messages.
+      // In the top row of the thread's header, clear of what the thread shows; in the whole conversation,
+      // which has no such header, at the foot of the view.
       function placeNext() {
         const b = $("#nextun");
         const flow = viewBox();
@@ -11029,14 +11258,14 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         b.title = n
           ? "Go to the next unread entry (n)"
           : "Back to the thread's next unread entry";
-        const head = S.phone ? $(".phead,.qhead") : null;
+        const head = $(S.phone ? ".phead,.qhead" : ".pane > .thead");
         if (head) {
           const h = head.getBoundingClientRect();
           b.style.left = "";
           b.style.transform = "";
-          b.style.right = "12px";
+          b.style.right = S.phone ? "12px" : `${innerWidth - h.right + 36}px`;
           b.style.bottom = "";
-          b.style.top = `${Math.max(4, h.top + 8)}px`;
+          b.style.top = `${Math.max(4, h.top + (S.phone ? 8 : 14))}px`;
         } else {
           const r = flow.getBoundingClientRect();
           b.style.right = "";
@@ -11048,6 +11277,19 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         b.hidden = false;
       }
       addEventListener("resize", () => placeNext());
+      let placing = false;
+      addEventListener(
+        "scroll",
+        () => {
+          if (placing) return;
+          placing = true;
+          requestAnimationFrame(() => {
+            placing = false;
+            if (S.sessionId && S.data) placeNext();
+          });
+        },
+        { capture: true, passive: true },
+      );
       function isTyping() {
         const a = document.activeElement;
         return (
@@ -11597,8 +11839,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         }
         if (!S.route.conv && selectedThread()?.id === q.thread) {
           const c = $(`#card-${q.id}`);
-          if (c) toEl(c, 16, true);
-          if (mid !== undefined) discTo(q.id, mid);
+          if ((mid === undefined || !discTo(q.id, mid)) && c) toEl(c, 16, true);
           return;
         }
         if (mid !== undefined) S.discTo = { q: q.id, m: mid };
@@ -11610,7 +11851,9 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
         const disc = $(`.disc[data-disc="${qid}"]`);
         const el = disc && $(`[data-mid="${mid}"]`, disc);
         if (!el) return false;
-        disc.scrollTop = Math.max(0, el.offsetTop - disc.offsetTop - 16);
+        if (disc.matches(".scroll"))
+          disc.scrollTop = Math.max(0, el.offsetTop - disc.offsetTop - 16);
+        else toEl(el, 48, true);
         el.classList.remove("flash");
         void el.offsetWidth;
         el.classList.add("flash");
@@ -11656,13 +11899,11 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             go(
               el.dataset.v === "conv"
                 ? "#/conv"
-                : el.dataset.v === "runs"
-                  ? "#/runs"
-                  : el.dataset.v === "tasks"
-                    ? "#/tasks"
-                    : S.lastThread
-                      ? `#/t/${S.lastThread}`
-                      : "#/",
+                : el.dataset.v === "tasks"
+                  ? "#/tasks"
+                  : S.lastThread
+                    ? `#/t/${S.lastThread}`
+                    : "#/",
             );
             break;
           case "nextunread":
@@ -11703,7 +11944,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
               command: el.dataset.cmd,
               thread:
                 el.closest("[data-disc]")?.dataset.disc ??
-                (S.route.conv || S.route.runs ? null : selectedThreadId()),
+                (S.route.conv || S.route.tasks ? null : selectedThreadId()),
             };
             render();
             setTimeout(() => $("#cmdrun")?.focus(), 0);
@@ -11756,8 +11997,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
             withBell(bellTest, "Could not send a test");
             break;
           case "pickcancel":
-            S.modelPick = null;
-            render();
+            closeModelPick();
             break;
           case "pickmodel":
             if (S.modelPick) {
@@ -11934,6 +12174,12 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           case "reload":
             askReload(el.dataset.s);
             break;
+          case "evfold": {
+            const id = Number(el.dataset.id);
+            if (!S.evOpen.delete(id)) S.evOpen.add(id);
+            render();
+            break;
+          }
           case "updates":
             S.updates = el.dataset.s;
             render();
@@ -12070,10 +12316,7 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
           render();
           return;
         }
-        if (e.key === "Escape" && S.modelPick) {
-          S.modelPick = null;
-          return render();
-        }
+        if (e.key === "Escape" && S.modelPick) return closeModelPick();
         if (e.key === "Escape" && S.newThread) {
           return closeNewThread();
         }
@@ -12139,13 +12382,6 @@ ${note ? `<div class="cnote">${esc(note)}</div>` : ""}
       function sizeOf(grip) {
         const kind = grip.dataset.drag;
         const height = (el) => (el ? el.getBoundingClientRect().height : 0);
-        if (kind === "card")
-          return {
-            now: () => S.cardDy,
-            set: (v) => (S.cardDy = v),
-            bounds: CARD_DY,
-            save: true,
-          };
         if (kind === "box") {
           const k = grip.dataset.box;
           return {

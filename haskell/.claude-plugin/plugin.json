@@ -1,6 +1,6 @@
 {
   "name": "haskell",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Haskell for Claude Code: navigation through haskell-language-server, and a ghcid tool that returns the latest errors and warnings when Claude asks.",
   "author": {
     "name": "jmcarthur"

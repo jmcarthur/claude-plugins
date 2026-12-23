@@ -14,7 +14,7 @@ question Claude left for you, Claude picks it up, and you catch up on the rest.
 [Tour in the browser](#tour-in-the-browser) has more.
 
 <table><tr>
-<td><img src="../media/threads-tour/1-coming-back-desktop.gif" width="560" alt="In a session's inbox, the person opens the thread waiting on them, answers Claude's question, watches Claude take it up, and reads what's new in another thread."></td>
+<td><img src="../media/threads-tour/1-coming-back-desktop.gif" width="560" alt="In a session's inbox, the person finds the question that waits on them, answers it, watches Claude take it up, and reads what's new in another thread."></td>
 <td><img src="../media/threads-tour/1-coming-back-phone.gif" width="162" alt="The same on a phone."></td>
 </tr></table>
 
@@ -48,14 +48,15 @@ Then run `/reload-plugins` in each open session. The
    [The local server](docs/reference.md#the-local-server) explains how. Press
    the bell there to be notified when a question starts waiting on you or Claude
    finishes, even with the page closed.
-6. A session's header shows its model and effort. Press it to pick another; the
-   page asks first when switching models would re-send a context that has grown
-   past twice its starting size without the prompt cache.
+6. Press a session's name in its header to see its folder, its model and effort,
+   and the versions it runs. Press the model to pick another; the page asks
+   first when switching models would re-send a context that has grown past twice
+   its starting size without the prompt cache.
 7. After an update, a session that still runs older plugins or an older Claude
-   Code has a mark on its row. Press the mark to see what it runs, with **Reload
-   plugins** or **Restart**: a restarted session exits and comes back in a
-   detached tmux session (`tmux attach -t <name>`, on Linux with tmux
-   installed).
+   Code has a mark on its row and in its header. Press the mark to see what it
+   runs, with **Reload plugins** or **Restart**: a restarted session exits and
+   comes back in a detached tmux session (`tmux attach -t <name>`, on Linux with
+   tmux installed).
 
 In the terminal, the band above the prompt lists the same threads. Press a
 thread's row to filter the conversation down to it, then pick answers on its
@@ -146,10 +147,10 @@ to see the numbers as a table.
 
 **Background work.** The **Background** view lists the commands, monitors,
 workflows, subagents and scheduled jobs that Claude runs in the background, with
-the threads that wait on each. Open one to read its output as it comes, or a
-subagent's whole transcript. Wherever the page names a task, the name links
-there. A subagent that started a root cause analysis of the rootcause plugin
-links to the analysis's page beside its name.
+the threads that wait on each, and the commands you run from the page. Open one
+to read its output as it comes, or a subagent's whole transcript. Wherever the
+page names a task, the name links there. A subagent that started a root cause
+analysis of the rootcause plugin links to the analysis's page beside its name.
 
 ## How it works
 
@@ -225,9 +226,9 @@ tag or reference in the conversation is the way to filter it.
 With `commands` on, a message in the browser that starts with `!` runs as a
 shell command, and a command Claude writes as `` `! npm test` `` is a link that
 runs it once you confirm. When the command ends, Claude gets its output. The
-**Commands** view shows each command's output as it comes, and stops one. Anyone
-who can open the page can then run commands as you, so turn it on only where
-only you can reach the page.
+**Background** view shows each command's output as it comes, and stops one.
+Anyone who can open the page can then run commands as you, so turn it on only
+where only you can reach the page.
 
 ## More
 

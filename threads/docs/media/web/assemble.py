@@ -218,7 +218,14 @@ class Gif:
         picks = [self.frames[i * (len(self.frames) - 1) // max(1, min(4, len(self.frames)) - 1)] for i in range(min(4, len(self.frames)))]
         for i, f in enumerate(picks):
             sample.paste(f, (0, i * f.height))
-        palette = sample.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+        # The captions' own colors cover too few pixels for median cut to keep, so each has a place of its own.
+        # The banner lets some of the page through and the accent may lie on a dimmed page, so each has its shades.
+        over = lambda color, alpha, under: tuple(round((c * alpha + under * (255 - alpha)) / 255) for c in color[:3])
+        own = [ACCENT[:3], over(ACCENT, 255 - DIM, 0), (255, 255, 255)]
+        own += [over(BANNER, BANNER[3], under) for under in (250, 180, 100, 20)]
+        palette = sample.quantize(colors=255 - len(own), method=Image.Quantize.MEDIANCUT)
+        colors = palette.getpalette()[: 3 * (255 - len(own))]
+        palette.putpalette(colors + [c for color in own for c in color])
         frames = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in self.frames]
         # GIF delays are in hundredths of a second.
         durations = [max(20, round(d / 10) * 10) for d in self.durations]

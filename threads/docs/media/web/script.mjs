@@ -304,7 +304,11 @@ index 9e14ad5..fb172f2 100644
  def parse_amount(text):
 `;
 
-const T = (id) => `.list a[href="#/t/${id}"]`;
+// A thread's row in the inbox, and its title: the row holds links of its own, to the questions that
+// wait and to the threads it is blocked on, so a press goes on the title.
+const R = (id) => `[data-k="row-${id}"]`;
+const T = (id) => `${R(id)} .rtitle`;
+const ASK = (id, q) => `${R(id)} a[href="#/t/${id}/${q}"]`;
 // A thread's box in the graph of the threads.
 const G = (id) =>
   `.dagpop .dag-graph g.node[aria-label="Open the thread ${id}"]`;
@@ -411,7 +415,7 @@ const steps = [
       {
         caption:
           "Threads sorts the session's work by whether it's waiting on you or on Claude",
-        at: 'a[href="#/t/budgets"]',
+        at: R("budgets"),
       },
     ],
   },
@@ -420,11 +424,7 @@ const steps = [
     at: ".row.unread .dot >> nth=0",
   },
   {
-    desktop: [{ click: T("budgets"), hold: 600 }],
-    phone: [{ click: 'a[href="#/t/budgets"]', hold: 1200 }],
-  },
-  { scroll: "#card-q2", block: "center", hold: 500 },
-  {
+    // A desktop opens the session on the thread that waits.
     desktop: [
       {
         caption: "Claude needs a decision. Type your answer right on the card",
@@ -435,11 +435,14 @@ const steps = [
     ],
     phone: [
       {
-        caption: "Claude needs a decision. You can answer right in the thread",
-        at: "#compose",
+        caption:
+          "Claude needs a decision. Press its question to go right to it",
+        at: ASK("budgets", "q2"),
       },
-      { type: "Make groceries 450 a month.", into: "#compose", hold: 600 },
-      { click: '[data-act="send"]', hold: 1400 },
+      { click: ASK("budgets", "q2"), hold: 1200 },
+      { caption: "Type your answer", at: "#note-q2-p" },
+      { type: "Make it 450 a month.", into: "#note-q2-p", hold: 600 },
+      { click: '[data-act="sendq"][data-q="q2"]', hold: 1400 },
     ],
   },
   {
@@ -459,7 +462,7 @@ const steps = [
       {
         caption:
           "Claude takes it from there, and Threads moves it out of your way",
-        at: T("budgets"),
+        at: R("budgets"),
       },
       { click: T("import-dupes"), hold: 1200 },
       {
@@ -468,13 +471,15 @@ const steps = [
       },
     ],
     phone: [
+      // Back from the question to its thread, then to the inbox.
+      { click: "a.back", hold: 1600 },
       { click: "a.back", hold: 1200 },
       {
         caption:
           "Claude takes it from there, and Threads moves it out of your way",
-        at: 'a[href="#/t/budgets"]',
+        at: R("budgets"),
       },
-      { click: 'a[href="#/t/import-dupes"]', hold: 1200 },
+      { click: T("import-dupes"), hold: 1200 },
       { caption: "Then you catch up on what you missed" },
       { click: "a.back", hold: 1200 },
     ],
@@ -487,8 +492,8 @@ const steps = [
       // Open the thread that waits.
       { click: T("html-report"), hold: 1200 },
       {
-        scroll: '[data-act="pick"][data-q="q1"][data-i="0"]',
-        block: "center",
+        scroll: '[data-act="pick"][data-q="q1"][data-i="1"]',
+        block: "end",
         hold: 600,
       },
       {
@@ -516,7 +521,7 @@ const steps = [
     ],
     phone: [
       { hold: 1200 },
-      { click: 'a[href="#/t/html-report"]', hold: 1500 },
+      { click: T("html-report"), hold: 1500 },
       { click: "#card-q1", hold: 900 },
       {
         caption:
@@ -575,7 +580,7 @@ const steps = [
     phone: [
       { click: "a.back", hold: 900 },
       { click: "a.back", hold: 1200 },
-      { click: 'a[href="#/t/import-dupes"]', hold: 1500 },
+      { click: T("import-dupes"), hold: 1500 },
     ],
   },
   { scroll: ".diff", block: "start", hold: 900 },
@@ -810,7 +815,7 @@ const steps = [
         hold: 2400,
       },
       { click: "a.back", hold: 900 },
-      { click: '[data-k="row-release-05"] .rtitle', hold: 1200 },
+      { click: T("release-05"), hold: 1200 },
     ],
   },
   {
@@ -899,7 +904,7 @@ const steps = [
       },
       { click: '[data-act="theme"][data-v="light"]' },
       { click: '[data-act="theme"][data-v="dark"]', hold: 1500 },
-      { click: 'a[href="#/t/html-report"]', hold: 1000 },
+      { click: T("html-report"), hold: 1000 },
     ],
   },
   {

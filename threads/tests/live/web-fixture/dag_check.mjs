@@ -24,7 +24,8 @@
 // publish: parser, from the unlinked threads, and each other node drawn elsewhere keep their keys
 // and slide there by a translate over several frames, with none left at the end; mirror fades out
 // and is gone at the end; the arrow from announce to publish runs through other courses and ends
-// on its own; publish keeps the focus and stays picked out. With reduced motion, nothing slides or
+// on its own; publish keeps the focus and stays picked out; and a redraw of the page during a motion
+// changes nothing of what it shows. With reduced motion, nothing slides or
 // fades. DAG_CHECK_BROWSERS lists the Playwright browsers to run, `chromium,firefox` by default. It prints what failed and exits 1, or prints "ok".
 import { createRequire } from "node:module";
 
@@ -56,60 +57,68 @@ const LAYOUTS = [
 // Each part's node labels, one line each; its arrows as drawn: how many, how many dashed, and each
 // as the labels of the nodes it joins; and its width as shown, as Mermaid drew it, and of the room
 // it has.
-const drawn = (page) =>
-  page.evaluate(() => {
-    // A node's label, its lines joined by spaces: its line breaks hold no text.
-    const label = (g) =>
-      [...g.querySelectorAll(".nodeLabel p, .nodeLabel")]
-        .slice(-1)
-        .flatMap((p) => [...p.childNodes])
-        .map((n) => (n.nodeName === "BR" ? " " : n.textContent))
-        .join("")
-        .replace(/\s+/g, " ")
-        .trim();
-    const part = (which) => {
-      const svg = document.querySelector(`.dagpop .dag-${which} svg`);
-      if (!svg) return null;
-      const nodes = [...svg.querySelectorAll("g.node")];
-      // A node by the id the page gave it in Mermaid's text (n3), which Mermaid's element id holds.
-      const node = (id) =>
-        nodes.find((g) => g.id.split("-flowchart-")[1]?.startsWith(`${id}-`));
-      return {
-        nodes: nodes.map(label),
-        arrows: svg.querySelectorAll("path.flowchart-link").length,
-        edges: [...svg.querySelectorAll("path.flowchart-link")].map((e) =>
-          /^L_([nl]\d+)_([nl]\d+)_\d+$/
-            .exec(e.dataset.id ?? "")
-            ?.slice(1)
-            .map((id) => label(node(id))),
-        ),
-        width: svg.getBoundingClientRect().width,
-        drawnAt: svg.viewBox.baseVal.width,
-        room: svg.parentElement.clientWidth,
-        dashed: svg.querySelectorAll(
-          "path.flowchart-link.edge-pattern-dotted, path.flowchart-link.edge-pattern-dashed",
-        ).length,
-      };
+const look = () => {
+  // A node's label, its lines joined by spaces: its line breaks hold no text.
+  const label = (g) =>
+    [...g.querySelectorAll(".nodeLabel p, .nodeLabel")]
+      .slice(-1)
+      .flatMap((p) => [...p.childNodes])
+      .map((n) => (n.nodeName === "BR" ? " " : n.textContent))
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+  const part = (which) => {
+    const svg = document.querySelector(`.dagpop .dag-${which} svg`);
+    if (!svg) return null;
+    const nodes = [...svg.querySelectorAll("g.node")];
+    // A node by the id the page gave it in Mermaid's text (n3), which Mermaid's element id holds.
+    const node = (id) =>
+      nodes.find((g) => g.id.split("-flowchart-")[1]?.startsWith(`${id}-`));
+    return {
+      nodes: nodes.map(label),
+      arrows: svg.querySelectorAll("path.flowchart-link").length,
+      edges: [...svg.querySelectorAll("path.flowchart-link")].map((e) =>
+        /^L_([nl]\d+)_([nl]\d+)_\d+$/
+          .exec(e.dataset.id ?? "")
+          ?.slice(1)
+          .map((id) => label(node(id))),
+      ),
+      width: svg.getBoundingClientRect().width,
+      drawnAt: svg.viewBox.baseVal.width,
+      room: svg.parentElement.clientWidth,
+      dashed: svg.querySelectorAll(
+        "path.flowchart-link.edge-pattern-dotted, path.flowchart-link.edge-pattern-dashed",
+      ).length,
     };
-    return { graph: part("graph"), lone: part("lone") };
-  });
-// Waits until the graph's drawing names `has` and not `lacks`, then returns what it drew.
-async function until(page, has, lacks = []) {
+  };
+  return { graph: part("graph"), lone: part("lone") };
+};
+const drawn = (page) => page.evaluate(look);
+// Waits until the graph's drawing names `has` and not `lacks`, and returns what that same look at it
+// read: a later one could meet the page at another moment of its motion.
+async function until(where, page, has, lacks = []) {
+  const args = JSON.stringify([has, lacks]);
   try {
-    await page.waitForFunction(
-      ([has, lacks]) => {
+    const seen = await page.waitForFunction(
+      `(([has, lacks]) => {
         const text = document.querySelector(".dagpop .dag-graph")?.textContent;
         return (
           text !== undefined &&
           has.every((x) => text.includes(x)) &&
-          lacks.every((x) => !text.includes(x))
+          lacks.every((x) => !text.includes(x)) &&
+          (${look})()
         );
-      },
-      [has, lacks],
+      })(${args})`,
+      undefined,
       { timeout: 10000 },
     );
-  } catch (e) {}
-  return drawn(page);
+    return await seen.jsonValue();
+  } catch (e) {
+    problems.push(
+      `${where}: the graph did not come to name [${has}] and not [${lacks}]: ${e.message.split("\n")[0]}`,
+    );
+    return drawn(page);
+  }
 }
 
 // The graph shrinks to its room, down to `least` of the width Mermaid drew it at (60% on a desk, 80%
@@ -179,7 +188,7 @@ for (const name of browsers) {
       await page.locator(".dagpop .dag-graph svg").waitFor();
       await page.locator(".dagpop .dag-lone svg").waitFor();
       // Open threads only.
-      let d = await until(page, ["announce", "rollout"]);
+      let d = await until(where, page, ["announce", "rollout"]);
       const graph = d.graph?.nodes.join(" | ") ?? "";
       for (const want of [
         "announce",
@@ -300,7 +309,7 @@ for (const name of browsers) {
           .querySelector(".dagpop .dag-lone")
           ?.textContent.includes("thumbnails"),
       );
-      d = await until(page, ["staging-db"]);
+      d = await until(where, page, ["staging-db"]);
       const closed = d.graph?.nodes.join(" | ") ?? "";
       for (const want of [
         "staging-db · closed",
@@ -327,7 +336,7 @@ for (const name of browsers) {
         problems.push(`${where}: logo shows, though it closed over a day ago`);
       // Within the last hour: staging-db goes. Within 3 days: logo comes.
       await slider.fill("0");
-      d = await until(page, [], ["staging-db"]);
+      d = await until(where, page, [], ["staging-db"]);
       if (d.graph?.nodes.some((x) => x.includes("staging-db")))
         problems.push(`${where}: staging-db still shows at 1 hour`);
       await slider.fill("3");
@@ -358,7 +367,7 @@ for (const name of browsers) {
           `${where}: the slider is at ${await slider.inputValue()} when the graph opens again`,
         );
       await page.locator('.dagpop [data-act="dagclosed"]').click();
-      await until(page, ["announce"], ["staging-db"]);
+      await until(where, page, ["announce"], ["staging-db"]);
 
       // A press on a thread's node opens the thread and closes the graph. A first tap only picks it
       // out.
@@ -416,7 +425,7 @@ for (const name of browsers) {
       await page.goto(`${base}/s/${SESSION}`);
       await page.locator('[data-act="dag"]').click();
       await page.locator(".dagpop .dag-lone svg").waitFor();
-      await until(page, ["announce", "rollout"]);
+      await until(where, page, ["announce", "rollout"]);
       await page.waitForTimeout(300);
       // The focus on publish, by Tab, so that it picks publish out.
       const publish = page.locator(".dagpop .dag-graph g.node", {
@@ -588,6 +597,46 @@ for (const name of browsers) {
         )
           problems.push(
             `${where}: the arrow from announce to publish does not change course over frames, or ends off its own path`,
+          );
+        // A redraw of the page during a motion leaves what moves and what fades as the motion set it.
+        const closed = page.locator('.dagpop [data-act="dagclosed"]');
+        await closed.click();
+        await until(where, page, ["staging-db"]);
+        await page.waitForTimeout(500);
+        const redrawn = await page.evaluate(async () => {
+          const now = () =>
+            JSON.stringify({
+              fading: [...document.querySelectorAll(".dagpop .daggone")].map(
+                (g) => g.style.opacity,
+              ),
+              slides: [
+                ...document.querySelectorAll(".dagpop g.node[data-key]"),
+              ].map((g) => g.style.translate),
+              courses: [
+                ...document.querySelectorAll(".dagpop path.flowchart-link"),
+              ].map((x) => x.getAttribute("d")),
+            });
+          const frame = () =>
+            new Promise((done) => requestAnimationFrame(done));
+          document.querySelector('.dagpop [data-act="dagclosed"]').click();
+          const until = performance.now() + 5000;
+          const out = { looks: 0, changed: 0 };
+          while (performance.now() < until) {
+            await frame();
+            if (!document.querySelector(".dagpop .daggone")) {
+              if (out.looks) break;
+              continue;
+            }
+            const before = now();
+            render();
+            out.looks++;
+            if (now() !== before) out.changed++;
+          }
+          return out;
+        });
+        if (redrawn.looks < 3 || redrawn.changed)
+          problems.push(
+            `${where}: ${redrawn.changed} of ${redrawn.looks} redraws during a motion change what it shows`,
           );
       }
       await page.close();

@@ -82,19 +82,34 @@ class Server:
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / 'root').write_text(str(self.root) + '\n')
 
+    def acquire(self):
+        """Takes the lock that a supervisor holds while it runs. Returns its file descriptor, or None
+        when a supervisor runs. The lock is free again once every process that has the descriptor has
+        closed it or ended."""
+        self.make()
+        return self._try_lock(keep=True)
+
     def is_running(self):
         """Whether a supervisor holds the lock."""
+        return self.lock.exists() and self._try_lock(keep=False) is None
+
+    def _try_lock(self, keep):
+        # flock tells whether a lock is held only by trying to take it. Each attempt runs under a
+        # second lock, so that one process's test never makes another's attempt fail.
+        gate = os.open(self.dir / 'gate.lock', os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fd = os.open(self.lock, os.O_RDWR)
-        except OSError:
-            return False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                return None
+            if not keep:
+                os.close(fd)
+            return fd
         finally:
-            os.close(fd)
-        return False
+            os.close(gate)
 
     def register(self, process):
         """Adds a Claude Code process (pid, start time) to the processes that keep the server up."""
@@ -348,25 +363,16 @@ def repl(root, stderr):
 
 def supervise(server):
     """Runs ghcid for the server's root until no Claude Code process that used it has run for IDLE
-    seconds, or until ghcid exits. Holds the lock while it runs."""
-    server.make()
-    fd = os.open(server.lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return 0
+    seconds, or until ghcid exits. The caller has acquired the server's lock, which this process then
+    holds until it ends."""
+    stopping = []
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     server.pid.write_text(f'{os.getpid()}\n')
     idle = float(os.environ.get('HASKELL_GHCID_IDLE') or IDLE)
-    try:
-        server.ended.unlink()
-    except OSError:
-        pass
     try:
         server.socket.unlink()
     except OSError:
         pass
-    stopping = []
-    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     try:
         command = ghcid_command(server)
     except Failure as e:
@@ -415,22 +421,18 @@ def supervise(server):
 
 def start(server, process):
     """Registers the Claude Code process, and starts the supervisor unless one runs."""
-    server.make()
     server.register(process)
-    if server.is_running():
+    # Taken before the fork, so the server counts as running from here on: the supervisor inherits
+    # the lock, and keeps it once this process closes its own copy.
+    lock = server.acquire()
+    if lock is None:
         return
-    try:
-        server.ended.unlink()
-    except OSError:
-        pass
+    clear_records(server)
     # The grandchild leaves the caller's session and pipes, so it outlives the call.
     child = os.fork()
     if child:
+        os.close(lock)
         os.waitpid(child, 0)
-        # Wait until the supervisor holds its lock, so a check right after this sees it running.
-        deadline = time.monotonic() + 5
-        while not server.is_running() and not server.ended.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
         return
     os.setsid()
     if os.fork():
@@ -444,18 +446,30 @@ def start(server, process):
         os._exit(0)
 
 
+def clear_records(server):
+    """Removes what the last supervisor left: its pid, and why it ended."""
+    for path in (server.pid, server.ended):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def stop(server):
-    try:
-        pid = int(server.pid.read_text())
-    except (OSError, ValueError):
-        return False
-    if not server.is_running():
-        return False
+    deadline = time.monotonic() + 20
+    pid = None
+    while pid is None:
+        if not server.is_running() or time.monotonic() > deadline:
+            return False
+        try:
+            pid = int(server.pid.read_text())
+        except (OSError, ValueError):
+            # The lock is taken before the supervisor writes its pid.
+            time.sleep(0.02)
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError:
         return False
-    deadline = time.monotonic() + 20
     while server.is_running() and time.monotonic() < deadline:
         time.sleep(0.1)
     return True
@@ -481,9 +495,8 @@ def request(server, timeout):
     """Sends the diagnostics request and returns the reply's payload."""
     deadline = time.monotonic() + timeout
     while True:
-        failure = ended_failure(server) if not server.is_running() else None
-        if failure:
-            raise failure
+        if not server.is_running():
+            raise ended_failure(server) or Failure('ghcid is not running: its background process ended without saying why. Check again to start it.')
         try:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.connect(str(server.socket))
@@ -626,7 +639,11 @@ def parser():
 def main(argv, stdout, stderr):
     args = parser().parse_args(argv)
     if args.command == 'supervise':
-        return supervise(Server(pathlib.Path(args.root).resolve()))
+        server = Server(pathlib.Path(args.root).resolve())
+        if server.acquire() is None:
+            return 0
+        clear_records(server)
+        return supervise(server)
     if args.command == 'repl':
         return repl(pathlib.Path.cwd(), stderr)
     server = Server(find_root(args.path))

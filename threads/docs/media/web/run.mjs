@@ -609,9 +609,34 @@ async function play(layout) {
                       : 0;
           p.scrollTop += delta;
         }
+        // A question card's boxes stay at the bottom of the view while the card scrolls, over what is
+        // under them: scroll on until the element is clear of its column's box.
+        const box = el
+          .closest(".cleft, .cright")
+          ?.querySelector(":scope > .pin");
+        const pane = el.closest("#flow");
+        if (box && pane && !box.contains(el) && block !== "start") {
+          const under =
+            el.getBoundingClientRect().bottom - box.getBoundingClientRect().top;
+          if (under > 0) pane.scrollTop += under + 12;
+        }
       },
       [block, inline],
     );
+  // What a press at the point would reach, when that is not the target: another control, or something
+  // drawn over it. A row's link lies over the row's text, so a press on the text is one on the link.
+  const covering = (target, at) =>
+    target.evaluate((el, [x, y]) => {
+      const hit = document.elementFromPoint(x, y);
+      if (
+        hit === null ||
+        el.contains(hit) ||
+        hit.contains(el) ||
+        (hit.matches(".rowlink") && hit.parentElement.contains(el))
+      )
+        return null;
+      return hit.outerHTML.slice(0, 120);
+    }, at);
   async function documentScrolled(what) {
     const y = await page.evaluate(() => document.scrollingElement.scrollTop);
     if (y === 0) return;
@@ -641,6 +666,14 @@ async function play(layout) {
         Math.round(box.y + box.height / 2),
       ],
     };
+  }
+  // As reach, for a step that presses the target: it stops the run when the press would miss it.
+  async function press(selector) {
+    const found = await reach(selector);
+    const over = await covering(found.target, found.at);
+    if (over !== null)
+      throw new Error(`A press on ${selector} would reach ${over}`);
+    return found;
   }
 
   async function step(st) {
@@ -700,7 +733,7 @@ async function play(layout) {
       return shot(hold);
     }
     if (st.click !== undefined || st.hover !== undefined) {
-      const { at } = await reach(st.click ?? st.hover);
+      const { at } = await press(st.click ?? st.hover);
       const from = pointer;
       pointer = at;
       await page.mouse.move(...at);
@@ -716,7 +749,7 @@ async function play(layout) {
     }
     if (st.type !== undefined) {
       if (st.into !== undefined) {
-        const { target, at } = await reach(st.into);
+        const { target, at } = await press(st.into);
         const from = pointer;
         pointer = at;
         await target.click();
@@ -752,7 +785,7 @@ async function play(layout) {
     }
     if (st.attach !== undefined) {
       // Picks files with the file chooser that the button opens, as a person picks them.
-      const { at } = await reach(st.via);
+      const { at } = await press(st.via);
       const from = pointer;
       pointer = at;
       await page.mouse.move(...at);
